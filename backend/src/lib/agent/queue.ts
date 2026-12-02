@@ -8,7 +8,7 @@ export type JobInput=z.input<typeof inputSchema>;
 export interface Job {
  id:string; request_key:string; owner_id:string; workspace_id:string; kind:string; payload:Record<string,unknown>;
  status:'queued'|'running'|'completed'|'failed'|'cancelled'; attempt:number; max_attempts:number;
- fence:string|null; archived_at?:string|null; next_attempt_at:string|null; checkpoint:unknown; result:unknown; error:string|null; cancel_requested:boolean;
+ fence:string|null; archived_at?:string|null; next_attempt_at:string|null; checkpoint:unknown; progress?:unknown; result:unknown; error:string|null; cancel_requested:boolean;
 }
 const lost=()=>new Error('Job lease lost, expired or cancelled');
 // PostgreSQL JSONB and different clients may serialize object keys differently.
@@ -42,6 +42,7 @@ export class AgentQueue {
   CREATE INDEX IF NOT EXISTS agent_jobs_claim ON agent_jobs(status,created_at);
   ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
   ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ;
+  ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS progress JSONB;
   CREATE INDEX IF NOT EXISTS agent_jobs_due ON agent_jobs(next_attempt_at,created_at) WHERE status='queued';
   CREATE TABLE IF NOT EXISTS agent_workers(id TEXT PRIMARY KEY,last_seen TIMESTAMPTZ NOT NULL);
   CREATE TABLE IF NOT EXISTS agent_admissions(owner_id TEXT PRIMARY KEY,window_start TIMESTAMPTZ NOT NULL,count INTEGER NOT NULL);`);
@@ -148,6 +149,12 @@ export class AgentQueue {
   const result=await this.pool.query(`UPDATE agent_jobs SET checkpoint=$3,updated_at=clock_timestamp()
    WHERE id=$1 AND fence=$2 AND status='running' AND NOT cancel_requested AND lease_until>clock_timestamp()`,[job.id,job.fence,serialized]);
   if(!result.rowCount)throw lost();
+ }
+ async reportProgress(job:Job,progress:unknown) {
+  const serialized=JSON.stringify(progress);
+  if(!serialized || Buffer.byteLength(serialized)>65536)return;
+  await this.pool.query(`UPDATE agent_jobs SET progress=$3,updated_at=clock_timestamp()
+   WHERE id=$1 AND fence=$2 AND status='running' AND NOT cancel_requested AND lease_until>clock_timestamp()`,[job.id,job.fence,serialized]);
  }
  async fail(job:Job,error:string) {
   const result=await this.pool.query(`UPDATE agent_jobs SET status='failed',error=$3,fence=NULL,lease_until=NULL,updated_at=clock_timestamp()

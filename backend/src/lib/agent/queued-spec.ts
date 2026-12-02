@@ -6,7 +6,7 @@ import { acquireWorkspace } from './store';
 import { buildBlueprint } from './blueprint';
 import { revision } from './validation';
 import type { AgentState } from './engine';
-import type { JobHandler } from './worker';
+import { createProgressReporter, type JobHandler } from './worker';
 
 export const specJobSchema=z.object({prompt:z.string().trim().min(1).max(16000),model:z.string().optional()}).strict();
 export const queuedSpecHandler:JobHandler=async(job,context)=>{
@@ -23,9 +23,14 @@ export const queuedSpecHandler:JobHandler=async(job,context)=>{
   if(checkpoint && checkpoint.sourceRevision!==sourceRevision)throw new Error('Blueprint changed since checkpoint');
   const modelId=isPremiumModel(payload.model)?resolveModelId(payload.model):undefined;
   if(modelId)assertWithinUsageLimit(await getUsageCount(job.owner_id,modelId),modelId,5);
+  const reporter = createProgressReporter(context.reportProgress);
+  const sink = {
+   status: (step: string) => reporter.emit('thinking', { step }),
+   agentEvent: (ev: { log?: string }) => { if (ev.log) reporter.emit('thinking', { step: ev.log }); },
+  };
   const blueprint=checkpoint?.blueprint?BlueprintSchema.parse(checkpoint.blueprint):await buildBlueprint(
    job.kind==='regenerate' ? `Regenerate this application specification from its original idea: ${saved.idea}. Preserve the selected stack and existing scope unless improving consistency.` : payload.prompt,
-   payload.model,original.stack,{},signal,original,undefined,
+   payload.model,original.stack,sink,signal,original,undefined,
    {resume:checkpoint?.state,checkpoint:state=>context.checkpoint({sourceRevision,state})});
   signal.throwIfAborted();
   await context.checkpoint({sourceRevision,blueprint});
