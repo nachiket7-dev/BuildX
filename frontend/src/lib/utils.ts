@@ -225,6 +225,7 @@ export const TABS = [
   { id: 'schema', label: 'Database' },
   { id: 'api', label: 'API Endpoints' },
   { id: 'security', label: 'Security' },
+  { id: 'health', label: 'Consistency' },
   { id: 'ui', label: 'UI Screens' },
   { id: 'architecture', label: 'Architecture' },
   { id: 'diagrams', label: 'Diagrams' },

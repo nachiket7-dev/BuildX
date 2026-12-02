@@ -1387,3 +1387,59 @@ test('Task 3: analyzeBlueprintSecurity and SecurityPanel generate RLS, secret ch
   assert.match(markup, /SUPABASE_SERVICE_ROLE_KEY/);
   assert.match(markup, /Sequential IDs on &quot;orders&quot;/);
 });
+
+test('Task 4: analyzeBlueprintConsistency detects orphan screens, features, endpoints, missing FKs, and renders HealthPanel', () => {
+  const { analyzeBlueprintConsistency } = require('../src/lib/blueprintConsistency.ts');
+  const { HealthPanel } = require('../src/components/BlueprintPanels.tsx');
+
+  const bpWithOrphans = {
+    appName: 'ClinicApp',
+    description: 'Medical appointments',
+    targetUsers: 'Clinics',
+    complexity: 'Medium',
+    features: {
+      authentication: [],
+      core: ['Appointments booking', 'Billing payouts'],
+      admin: [],
+      optional: [],
+    },
+    schema: [
+      {
+        table: 'appointments',
+        columns: [
+          { name: 'id', type: 'UUID', note: 'PK' },
+          { name: 'doctor_id', type: 'UUID', note: 'FK references doctors' },
+        ],
+      },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/appointments', description: 'List appointments', auth: true },
+      { method: 'POST', path: '/api/webhooks/sync', description: 'Sync ledger payload', auth: true },
+    ],
+    screens: [
+      { name: 'Appointments', icon: 'layout', components: 'Calendar list' },
+      { name: 'Analytics Gallery', icon: 'layout', components: 'Chart grid' },
+    ],
+    architecture: { frontend: 'React', backend: 'Express', database: 'Postgres', auth: 'JWT', hosting: 'Vercel', flow: 'FE -> BE' },
+    code: { frontend: '', backend: '', sql: '' },
+    effort: { time: '2 weeks', complexity: 'Medium', cost: '$5k', team: '2 devs' },
+  };
+
+  const report = analyzeBlueprintConsistency(bpWithOrphans);
+  assert.ok(report.healthScore < 100 && report.healthScore >= 0);
+  assert.ok(report.issues.some((i) => i.kind === 'missing-fk-table' && i.targetTab === 'schema'));
+  assert.ok(report.issues.some((i) => i.kind === 'orphan-screen' && i.targetTab === 'ui'));
+  assert.ok(report.issues.some((i) => i.kind === 'orphan-feature' && i.targetTab === 'features'));
+  assert.ok(report.issues.some((i) => i.kind === 'orphan-endpoint' && i.targetTab === 'api'));
+
+  const appointmentLink = report.links.find((l) => l.feature === 'Appointments booking');
+  assert.ok(appointmentLink && appointmentLink.tables.includes('appointments'));
+  assert.ok(appointmentLink && appointmentLink.screens.includes('Appointments'));
+
+  const html = renderToStaticMarkup(
+    React.createElement(HealthPanel, { blueprint: bpWithOrphans, onSelectTab: () => {} }),
+  );
+  assert.match(html, /Blueprint Health:/);
+  assert.match(html, /Open Database/);
+  assert.match(html, /Traceability Matrix/);
+});

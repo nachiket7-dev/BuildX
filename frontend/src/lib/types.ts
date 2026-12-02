@@ -222,6 +222,7 @@ export type TabId =
   | 'schema'
   | 'api'
   | 'security'
+  | 'health'
   | 'ui'
   | 'architecture'
   | 'diagrams'

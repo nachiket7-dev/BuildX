@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from "framer-motion";
 import { TABS } from "../lib/utils";
 import type { TabId } from "../lib/types";
 import {
+  Activity,
   CheckSquare,
   Database,
   GitMerge,
@@ -20,6 +21,7 @@ const TAB_ICONS: Record<TabId, typeof Sparkles> = {
   schema: Database,
   api: Terminal,
   security: ShieldCheck,
+  health: Activity,
   ui: Layout,
   architecture: Network,
   diagrams: GitMerge,

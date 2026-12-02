@@ -25,10 +25,12 @@ import {
   SchemaPanel,
   ApiPanel,
   SecurityPanel,
+  HealthPanel,
   UiPanel,
   ArchPanel,
   EffortPanel,
 } from "./BlueprintPanels";
+import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
 const DiagramsPanel = lazy(() =>
   import("./DiagramsPanel").then((m) => ({ default: m.DiagramsPanel })),
 );
@@ -110,6 +112,7 @@ export function BlueprintOutput({
   const sectionRef = useRef<HTMLElement>(null);
   const [repoExists, setRepoExists] = useState<boolean | null>(null);
   const [checkingRepo, setCheckingRepo] = useState(false);
+  const consistencyReport = analyzeBlueprintConsistency(blueprint);
 
   useEffect(() => {
     setPublicState(isPublic);
@@ -478,6 +481,14 @@ export function BlueprintOutput({
               >
                 {blueprint.complexity} complexity
               </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab("health")}
+                className="underline decoration-dotted underline-offset-4 hover:text-white transition-colors"
+                title="View blueprint consistency & traceability"
+              >
+                {consistencyReport.healthScore}% health
+              </button>
             </div>
             <p className="blueprint-audience">
               For {blueprint.targetUsers}
@@ -658,6 +669,7 @@ export function BlueprintOutput({
               plan: (blueprint.tasks?.length || 0) + (blueprint.userStories?.length || 0),
               schema: blueprint.schema?.length || 0,
               api: blueprint.endpoints?.length || 0,
+              health: consistencyReport.issues.length || 0,
               ui: blueprint.screens?.length || 0,
             }}
           />
@@ -682,6 +694,7 @@ export function BlueprintOutput({
               {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
               {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
               {activeTab === "security" && <SecurityPanel blueprint={blueprint} />}
+              {activeTab === "health" && <HealthPanel blueprint={blueprint} onSelectTab={setActiveTab} />}
               {activeTab === "ui" && <UiPanel blueprint={blueprint} />}
               {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
               {activeTab === "diagrams" && (

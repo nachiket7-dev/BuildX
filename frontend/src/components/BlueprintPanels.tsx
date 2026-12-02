@@ -13,6 +13,7 @@ import {
 } from "../lib/utils";
 import { classifyColumnRole, deriveForeignKeys } from "../lib/schemaRelations";
 import { analyzeBlueprintSecurity } from "../lib/securityReview";
+import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
 import { buildxEditorTheme, buildxExtensions } from "./theme/buildxTheme";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { SpotlightCard } from "./SpotlightCard";
@@ -56,6 +57,8 @@ import {
   Clock,
   AlertCircle,
   Lightbulb,
+  Activity,
+  ArrowRight,
 } from "./ui/icons";
 
 const LazySchemaCanvas = lazy(() => import("./canvas/SchemaCanvas"));
@@ -1611,6 +1614,150 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
             </div>
           ))}
         </div>
+      </Card>
+    </div>
+  );
+}
+
+// ─── Traceability & Consistency ──────────────────────────────
+
+const TAB_LABELS: Record<TabId, string> = {
+  features: "Features",
+  plan: "Plan",
+  schema: "Database",
+  api: "API Endpoints",
+  security: "Security",
+  health: "Consistency",
+  ui: "UI Screens",
+  architecture: "Architecture",
+  diagrams: "Diagrams",
+  effort: "Effort",
+};
+
+export function HealthPanel({
+  blueprint,
+  onSelectTab,
+}: {
+  blueprint: Blueprint;
+  onSelectTab?: (tab: TabId) => void;
+}) {
+  const report = useMemo(() => analyzeBlueprintConsistency(blueprint), [blueprint]);
+  const scoreColor =
+    report.healthScore >= 80
+      ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
+      : report.healthScore >= 55
+        ? "text-amber-300 border-amber-500/35 bg-amber-500/10"
+        : "text-red-300 border-red-500/35 bg-red-500/10";
+
+  return (
+    <div className="space-y-6">
+      <SectionLabel>// traceability & consistency</SectionLabel>
+
+      {/* Blueprint Health Summary Strip */}
+      <div className="effort-scope-strip">
+        <span className={`inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border font-semibold ${scoreColor}`}>
+          <Activity size={14} aria-hidden />
+          <span>Blueprint Health: {report.healthScore}/100</span>
+        </span>
+        <div className="effort-scope-counts">
+          <span>{report.metrics.connectedFeatures}/{report.metrics.totalFeatures} connected features</span>
+          <span>{report.issues.length} {report.issues.length === 1 ? "issue" : "issues"}</span>
+        </div>
+      </div>
+
+      {/* Flagged Issues with Direct Tab Links */}
+      <Card className="space-y-3">
+        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+          Consistency Issues &amp; Orphans ({report.issues.length})
+        </h3>
+        {report.issues.length === 0 ? (
+          <p className="text-xs text-emerald-300">
+            No orphan screens, missing FK tables, orphan features, or disconnected endpoints detected.
+          </p>
+        ) : (
+          <ul className="space-y-2.5">
+            {report.issues.map((issue) => (
+              <li
+                key={issue.id}
+                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] uppercase border ${
+                        issue.severity === "error"
+                          ? "bg-red-500/15 border-red-500/35 text-red-300"
+                          : issue.severity === "warning"
+                            ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                            : "bg-sky-500/15 border-sky-500/35 text-sky-300"
+                      }`}
+                    >
+                      {issue.kind}
+                    </span>
+                    <strong className="text-xs font-semibold text-white">{issue.title}</strong>
+                  </div>
+                  <p className="text-xs text-zinc-300 leading-relaxed">{issue.detail}</p>
+                </div>
+                {onSelectTab && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectTab(issue.targetTab)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-1 border border-default text-xs font-medium text-indigo-300 hover:text-white hover:border-indigo-400/50 transition-colors shrink-0 self-start sm:self-center"
+                  >
+                    <span>Open {TAB_LABELS[issue.targetTab]}</span>
+                    <ArrowRight size={13} aria-hidden />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      {/* Feature -> Endpoint -> Table -> Screen Traceability Matrix */}
+      <Card className="space-y-3">
+        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+          Traceability Matrix: Feature → Endpoint → Table → Screen ({report.links.length})
+        </h3>
+        {report.links.length === 0 ? (
+          <p className="text-xs text-zinc-400">No features defined to trace.</p>
+        ) : (
+          <div className="space-y-2">
+            {report.links.map((link, idx) => (
+              <div
+                key={`${link.feature}-${idx}`}
+                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">{link.feature}</span>
+                  <span className="px-2 py-0.5 rounded bg-surface-1 border border-default text-[10px] font-mono text-zinc-400">
+                    {link.category}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
+                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
+                    <span className="text-zinc-500 block mb-1">Endpoints</span>
+                    <span className="text-sky-300">
+                      {link.endpoints.length ? link.endpoints.join(", ") : "None matched"}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
+                    <span className="text-zinc-500 block mb-1">Tables</span>
+                    <span className="text-emerald-300">
+                      {link.tables.length ? link.tables.join(", ") : "None matched"}
+                    </span>
+                  </div>
+                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
+                    <span className="text-zinc-500 block mb-1">Screens</span>
+                    <span className="text-indigo-300">
+                      {link.screens.length ? link.screens.join(", ") : "None matched"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </Card>
     </div>
   );
