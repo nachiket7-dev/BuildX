@@ -186,9 +186,9 @@ const definitions: Array<[string, string, Record<string, unknown>, string[]]> =
     ],
     [
       "run_check",
-      "Run a build, typecheck or test in an isolated container. Unavailable is not a pass.",
+      "Run a build, typecheck, test or security scan in an isolated container. Unavailable is not a pass.",
       {
-        kind: { type: "string", enum: ["typecheck", "build", "test"] },
+        kind: { type: "string", enum: ["typecheck", "build", "test", "security"] },
         project: {
           type: "string",
           description:
@@ -864,7 +864,7 @@ export async function runEngineeringAgent(
       };
     if (name === "run_check") {
       const kind = z
-        .enum(["typecheck", "build", "test"])
+        .enum(["typecheck", "build", "test", "security"])
         .parse(args.kind) as CheckKind;
       const project = z.string().parse(args.project);
       const result = {

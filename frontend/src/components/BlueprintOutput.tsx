@@ -24,6 +24,7 @@ import {
   PlanPanel,
   SchemaPanel,
   ApiPanel,
+  SecurityPanel,
   UiPanel,
   ArchPanel,
   EffortPanel,
@@ -680,6 +681,7 @@ export function BlueprintOutput({
               {activeTab === "plan" && <PlanPanel blueprint={blueprint} />}
               {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
               {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
+              {activeTab === "security" && <SecurityPanel blueprint={blueprint} />}
               {activeTab === "ui" && <UiPanel blueprint={blueprint} />}
               {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
               {activeTab === "diagrams" && (

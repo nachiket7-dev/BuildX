@@ -5,7 +5,7 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { isWorkspacePath, revision } from "./validation";
 
-export type CheckKind = "typecheck" | "build" | "test";
+export type CheckKind = "typecheck" | "build" | "test" | "security";
 export interface CheckResult {
   project?: string;
   kind: CheckKind;
@@ -13,6 +13,29 @@ export interface CheckResult {
   output: string;
   revision: string;
 }
+
+const SANDBOX_SECURITY_SCAN_SCRIPT = `
+const fs = require('fs');
+const path = require('path');
+const findings = [];
+const secretRe = /\\b(?:sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|gho_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z\\-_]{25,}|-----BEGIN (?:RSA |EC )?PRIVATE KEY-----)\\b/;
+const clientSecretRe = /\\b(?:VITE_|NEXT_PUBLIC_)[A-Z0-9_]*(?:SECRET|PRIVATE_KEY|SERVICE_ROLE|DATABASE_URL|API_KEY)\\b/;
+function walk(dir) {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'dist') continue;
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walk(full);
+    else if (/\\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(ent.name)) {
+      const src = fs.readFileSync(full, 'utf8');
+      if (secretRe.test(src)) findings.push('Potential hardcoded secret literal in ' + full);
+      if (clientSecretRe.test(src)) findings.push('Potential server secret exposed to client env in ' + full);
+    }
+  }
+}
+walk(process.cwd());
+if (findings.length) { console.error(findings.join('\\n')); process.exit(1); }
+console.log('Secret/client-env scan found 0 hardcoded secret patterns in workspace.');
+`.trim();
 
 export async function runSandboxCheck(
   files: Record<string, string>,
@@ -64,7 +87,11 @@ export async function runSandboxCheck(
     await fs.chmod(directory, 0o777);
     await fs.symlink("/opt/node_modules", path.join(directory, "node_modules"));
     const command =
-      kind === "typecheck" ? ["tsc", "--noEmit"] : ["npm", "run", kind];
+      kind === "typecheck"
+        ? ["tsc", "--noEmit"]
+        : kind === "security"
+          ? ["node", "-e", SANDBOX_SECURITY_SCAN_SCRIPT]
+          : ["npm", "run", kind];
     const args = [
       "run",
       "--rm",

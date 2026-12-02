@@ -1347,3 +1347,43 @@ test('Task 2: DeployModal and api.ts expose AI coding agent export option', () =
   assert.match(apiSrc, /export async function downloadAgentExportZip/);
   assert.match(apiSrc, /params\.set\('mode',\s*'agent'\)/);
 });
+
+test('Task 3: analyzeBlueprintSecurity and SecurityPanel generate RLS, secret checklist, and sequential ID warnings', () => {
+  const { analyzeBlueprintSecurity } = require('../src/lib/securityReview.ts');
+  const { SecurityPanel } = require('../src/components/BlueprintPanels.tsx');
+
+  const supabaseBp = {
+    appName: 'OrderDesk',
+    description: 'Order management with Stripe payments',
+    targetUsers: 'Sellers',
+    complexity: 'Medium',
+    stack: { framework: 'express', db: 'supabase', auth: 'jwt' },
+    features: { authentication: ['JWT'], core: ['Orders'], admin: [], optional: [] },
+    schema: [
+      { table: 'orders', columns: [{ name: 'id', type: 'SERIAL', note: 'PK' }, { name: 'total', type: 'INTEGER' }] },
+      { table: 'notes', columns: [{ name: 'id', type: 'UUID', note: 'PK' }, { name: 'user_id', type: 'UUID' }] },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/orders/:id', description: 'Fetch single order', auth: false },
+      { method: 'POST', path: '/api/orders', description: 'Create order', auth: true },
+    ],
+    screens: [{ name: 'Orders', icon: 'layout', components: 'Table' }],
+    architecture: { frontend: 'React', backend: 'Express', database: 'Supabase PostgreSQL', auth: 'JWT', hosting: 'Vercel', flow: 'FE -> BE' },
+    code: { frontend: '', backend: '', sql: '' },
+    effort: { time: '2 weeks', complexity: 'Medium', cost: '$5k', team: '2 devs' },
+  };
+
+  const review = analyzeBlueprintSecurity(supabaseBp);
+  assert.equal(review.isSupabase, true);
+  assert.ok(review.rlsSql && review.rlsSql.includes('ENABLE ROW LEVEL SECURITY'));
+  assert.ok(review.rlsSql.includes('auth.uid()::text = user_id::text'));
+  assert.ok(review.secrets.some((s) => s.envVar === 'SUPABASE_SERVICE_ROLE_KEY'));
+  assert.ok(review.secrets.some((s) => s.envVar === 'STRIPE_SECRET_KEY'));
+  assert.ok(review.warnings.some((w) => w.id === 'seq-id-orders'));
+
+  const markup = renderToStaticMarkup(React.createElement(SecurityPanel, { blueprint: supabaseBp }));
+  assert.match(markup, /Security Guidance Only/);
+  assert.match(markup, /Supabase Row-Level Security/);
+  assert.match(markup, /SUPABASE_SERVICE_ROLE_KEY/);
+  assert.match(markup, /Sequential IDs on &quot;orders&quot;/);
+});

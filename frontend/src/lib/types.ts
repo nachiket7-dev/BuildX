@@ -221,6 +221,7 @@ export type TabId =
   | 'plan'
   | 'schema'
   | 'api'
+  | 'security'
   | 'ui'
   | 'architecture'
   | 'diagrams'

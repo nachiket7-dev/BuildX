@@ -224,6 +224,7 @@ export const TABS = [
   { id: 'plan', label: 'Plan' },
   { id: 'schema', label: 'Database' },
   { id: 'api', label: 'API Endpoints' },
+  { id: 'security', label: 'Security' },
   { id: 'ui', label: 'UI Screens' },
   { id: 'architecture', label: 'Architecture' },
   { id: 'diagrams', label: 'Diagrams' },

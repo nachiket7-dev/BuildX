@@ -12,6 +12,7 @@ import {
   flowStepRole,
 } from "../lib/utils";
 import { classifyColumnRole, deriveForeignKeys } from "../lib/schemaRelations";
+import { analyzeBlueprintSecurity } from "../lib/securityReview";
 import { buildxEditorTheme, buildxExtensions } from "./theme/buildxTheme";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { SpotlightCard } from "./SpotlightCard";
@@ -1457,6 +1458,160 @@ function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
           <span />
         </div>
       )}
+    </div>
+  );
+}
+
+// ─── Security Review ─────────────────────────────────────────
+
+export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
+  const review = useMemo(() => analyzeBlueprintSecurity(blueprint), [blueprint]);
+  const [copiedRls, setCopiedRls] = useState(false);
+
+  const handleCopyRls = () => {
+    if (!review.rlsSql || !navigator?.clipboard) return;
+    void navigator.clipboard.writeText(review.rlsSql).then(() => {
+      setCopiedRls(true);
+      setTimeout(() => setCopiedRls(false), 1800);
+    }).catch(() => {});
+  };
+
+  return (
+    <div className="space-y-6">
+      <SectionLabel>// security review</SectionLabel>
+
+      {/* Honest Guidance Banner */}
+      <div
+        role="note"
+        className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200"
+      >
+        <ShieldCheck size={16} className="text-amber-300 shrink-0 mt-0.5" aria-hidden />
+        <div>
+          <strong className="font-semibold text-amber-100">Security Guidance Only: </strong>
+          <span>{review.disclaimer}</span>
+        </div>
+      </div>
+
+      {/* Warnings (Sequential IDs, Unauthenticated Writes, Missing Owner Columns) */}
+      {review.warnings.length > 0 && (
+        <Card className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-red-300">
+              Security Findings ({review.warnings.length})
+            </h3>
+          </div>
+          <ul className="space-y-2.5">
+            {review.warnings.map((w) => (
+              <li
+                key={w.id}
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  w.severity === "high"
+                    ? "bg-red-950/30 border-red-500/35 text-red-200"
+                    : "bg-amber-950/20 border-amber-500/30 text-amber-200"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <strong className="font-semibold">{w.title}</strong>
+                  <span className="px-2 py-0.5 rounded font-mono text-[10px] uppercase border border-current/30">
+                    {w.severity}
+                  </span>
+                </div>
+                <p className="text-zinc-300 leading-relaxed">{w.detail}</p>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
+      {/* Per-Endpoint Auth & Ownership Rules */}
+      <Card className="space-y-3">
+        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+          Endpoint Auth &amp; Ownership Rules ({review.endpoints.length})
+        </h3>
+        {review.endpoints.length === 0 ? (
+          <p className="text-xs text-zinc-400">No endpoints defined to audit.</p>
+        ) : (
+          <div className="space-y-2">
+            {review.endpoints.map((ep, idx) => (
+              <div
+                key={`${ep.method}-${ep.path}-${idx}`}
+                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 flex flex-col gap-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${methodClass(ep.method as HttpMethod)}`}>
+                      {ep.method}
+                    </span>
+                    <span className="text-xs font-mono text-white break-all">{ep.path}</span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                      ep.authRequired
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                        : "bg-zinc-800 border-zinc-700 text-zinc-300"
+                    }`}
+                  >
+                    {ep.authRequired ? "Auth Required" : "Public Route"}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">{ep.ownershipRule}</p>
+                {ep.note && (
+                  <p className={`text-[11px] font-mono ${ep.severity === "risk" ? "text-red-300" : "text-amber-300"}`}>
+                    Note: {ep.note}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Supabase Row-Level Security SQL */}
+      {review.isSupabase && review.rlsSql && (
+        <Card className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-mono uppercase tracking-wider text-emerald-300">
+              Supabase Row-Level Security (RLS) Policy SQL
+            </h3>
+            <button
+              type="button"
+              onClick={handleCopyRls}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-1 border border-default text-xs text-zinc-200 hover:text-white transition-colors"
+            >
+              {copiedRls ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
+              <span>{copiedRls ? "Copied SQL" : "Copy RLS SQL"}</span>
+            </button>
+          </div>
+          <pre className="p-3.5 rounded-xl bg-zinc-950 border border-slate-800 text-xs font-mono text-emerald-200 overflow-x-auto whitespace-pre-wrap">
+            {review.rlsSql}
+          </pre>
+        </Card>
+      )}
+
+      {/* Server-Side Secrets Checklist */}
+      <Card className="space-y-3">
+        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+          Secrets That Must Stay Server-Side ({review.secrets.length})
+        </h3>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          {review.secrets.map((sec) => (
+            <div
+              key={sec.envVar}
+              className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <code className="text-xs font-mono font-semibold text-indigo-300">
+                  {sec.envVar}
+                </code>
+                <span className="text-[10px] font-mono text-red-300">
+                  Never in {sec.neverExposeIn}
+                </span>
+              </div>
+              <p className="text-xs text-zinc-300">{sec.reason}</p>
+            </div>
+          ))}
+        </div>
+      </Card>
     </div>
   );
 }

@@ -5,7 +5,7 @@ export const criterionSchema = z.object({
   id:z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
   description:z.string().min(10).max(500),
   project:z.string().refine(value=>value==='.'||isWorkspacePath(value),'Invalid project'),
-  kind:z.enum(['test','build','typecheck']),
+  kind:z.enum(['test','build','typecheck','security']),
 }).strict();
 export type AcceptanceCriterion = z.infer<typeof criterionSchema>;
 export function addCriteria(current: AcceptanceCriterion[], input: unknown): AcceptanceCriterion[] {

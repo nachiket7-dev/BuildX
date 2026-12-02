@@ -445,3 +445,23 @@ test('Task 2: agent exports deterministically generate AGENTS.md, tasks.md, and 
   assert.equal(monorepo['tasks.md'], agentFiles['tasks.md']);
   assert.equal(monorepo['.cursor/rules/project.mdc'], agentFiles['.cursor/rules/project.mdc']);
 });
+
+test('Task 3: sandbox security check honestly reports unavailable when AGENT_SANDBOX_IMAGE is missing', async () => {
+  const { runSandboxCheck } = await import('../lib/agent/sandbox');
+  const prevImg = process.env.AGENT_SANDBOX_IMAGE;
+  try {
+    delete process.env.AGENT_SANDBOX_IMAGE;
+    const result = await runSandboxCheck(
+      { 'backend/src/app.ts': 'export const app = {};' },
+      'security',
+      '.',
+      new AbortController().signal,
+    );
+    assert.equal(result.kind, 'security');
+    assert.equal(result.status, 'unavailable');
+    assert.match(result.output, /AGENT_SANDBOX_IMAGE is not configured/);
+  } finally {
+    if (prevImg === undefined) delete process.env.AGENT_SANDBOX_IMAGE;
+    else process.env.AGENT_SANDBOX_IMAGE = prevImg;
+  }
+});
