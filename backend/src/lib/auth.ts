@@ -56,7 +56,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
   }
 
   try {
-    const payload = toAuthPayload(jwt.verify(token, JWT_SECRET));
+    const payload = toAuthPayload(jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }));
     if (!payload) {
       res.status(401).json({ error: 'Invalid or expired token' });
       return;
@@ -76,7 +76,7 @@ export function optionalAuth(req: Request, _res: Response, next: NextFunction): 
   const token = extractToken(req);
   if (token) {
     try {
-      const payload = toAuthPayload(jwt.verify(token, JWT_SECRET));
+      const payload = toAuthPayload(jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }));
       // Non-user tokens (e.g. preview links) continue as anonymous.
       if (payload) req.user = payload;
     } catch {
@@ -102,7 +102,7 @@ export function generatePreviewToken(blueprintId: string): string {
 
 export function isValidPreviewToken(token: string, blueprintId: string): boolean {
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as Partial<PreviewTokenPayload>;
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] }) as Partial<PreviewTokenPayload>;
     return payload.kind === 'blueprint-preview' && payload.blueprintId === blueprintId;
   } catch {
     return false;

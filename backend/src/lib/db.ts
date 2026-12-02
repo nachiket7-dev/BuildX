@@ -28,7 +28,7 @@ function isFallbackAllowed(): boolean {
 function poolSsl(connectionString?: string): false | { rejectUnauthorized: boolean } {
   if (!connectionString) return false;
   if (/localhost|127\.0\.0\.1/.test(connectionString)) return false;
-  return { rejectUnauthorized: false };
+  return { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true' };
 }
 
 interface LocalDbSchema {
@@ -111,6 +111,46 @@ export function getDatabaseStatus(): {
   };
 }
 
+export async function checkDatabaseHealth(): Promise<{
+  mode: DatabaseMode;
+  ok: boolean;
+  error: string | null;
+  fallbackAllowed: boolean;
+}> {
+  if (dbMode !== 'postgresql') {
+    return {
+      mode: dbMode,
+      ok: dbMode === 'fallback',
+      error: initError,
+      fallbackAllowed: isFallbackAllowed(),
+    };
+  }
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      pool.query('SELECT 1'),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(new Error('Database health check timed out')), 2000);
+      }),
+    ]);
+    return {
+      mode: dbMode,
+      ok: true,
+      error: null,
+      fallbackAllowed: isFallbackAllowed(),
+    };
+  } catch (err) {
+    return {
+      mode: dbMode,
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      fallbackAllowed: isFallbackAllowed(),
+    };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
 async function ensureDb() {
   if (initPromise) return initPromise;
   initPromise = initDatabase().catch((err) => {
@@ -171,6 +211,7 @@ async function initDatabase(): Promise<void> {
             user_id      TEXT NOT NULL REFERENCES users(id),
             role         TEXT NOT NULL,
             content      TEXT NOT NULL,
+            metadata     JSONB,
             created_at   TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
           );
 
@@ -223,6 +264,13 @@ async function initDatabase(): Promise<void> {
             ) THEN
               ALTER TABLE users ADD COLUMN github_token TEXT;
             END IF;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_name = 'chat_messages' AND column_name = 'metadata'
+            ) THEN
+              ALTER TABLE chat_messages ADD COLUMN metadata JSONB;
+            END IF;
           END $$;
         `);
 
@@ -259,6 +307,45 @@ async function initDatabase(): Promise<void> {
 
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
               EXECUTE 'GRANT ALL ON users TO service_role';
+            END IF;
+
+            -- Protect remaining application tables when exposed via Supabase PostgREST roles
+            ALTER TABLE blueprints ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE model_usage ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE blueprint_files ENABLE ROW LEVEL SECURITY;
+
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files FROM anon';
+            END IF;
+
+            IF EXISTS (
+              SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'
+            ) AND EXISTS (
+              SELECT 1 FROM pg_proc JOIN pg_namespace ON pg_proc.pronamespace = pg_namespace.oid WHERE pg_namespace.nspname = 'auth' AND pg_proc.proname = 'uid'
+            ) THEN
+              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files FROM authenticated';
+              EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON blueprints, chat_messages, model_usage, blueprint_files TO authenticated';
+
+              DROP POLICY IF EXISTS "Users can view accessible blueprints" ON blueprints;
+              CREATE POLICY "Users can view accessible blueprints" ON blueprints FOR SELECT TO authenticated USING (auth.uid()::text = user_id OR is_public = true);
+              DROP POLICY IF EXISTS "Users can modify own blueprints" ON blueprints;
+              CREATE POLICY "Users can modify own blueprints" ON blueprints FOR ALL TO authenticated USING (auth.uid()::text = user_id) WITH CHECK (auth.uid()::text = user_id);
+
+              DROP POLICY IF EXISTS "Users own chat messages" ON chat_messages;
+              CREATE POLICY "Users own chat messages" ON chat_messages FOR ALL TO authenticated USING (auth.uid()::text = user_id) WITH CHECK (auth.uid()::text = user_id);
+
+              DROP POLICY IF EXISTS "Users own model usage" ON model_usage;
+              CREATE POLICY "Users own model usage" ON model_usage FOR ALL TO authenticated USING (auth.uid()::text = user_id) WITH CHECK (auth.uid()::text = user_id);
+
+              DROP POLICY IF EXISTS "Users can view accessible files" ON blueprint_files;
+              CREATE POLICY "Users can view accessible files" ON blueprint_files FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND (b.user_id = auth.uid()::text OR b.is_public = true)));
+              DROP POLICY IF EXISTS "Users can modify own files" ON blueprint_files;
+              CREATE POLICY "Users can modify own files" ON blueprint_files FOR ALL TO authenticated USING (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND b.user_id = auth.uid()::text)) WITH CHECK (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND b.user_id = auth.uid()::text));
+            END IF;
+
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+              EXECUTE 'GRANT ALL ON blueprints, chat_messages, model_usage, blueprint_files TO service_role';
             END IF;
           END $$;
         `);
@@ -379,11 +466,72 @@ export async function incrementUsage(userId: string, model: string): Promise<voi
   );
 }
 
-/** @deprecated Prefer assertWithinUsageLimit + incrementUsage */
+/** Atomically reserve a daily usage slot (< limit) to prevent concurrent quota races. */
+export async function reserveDailyUsageSlot(userId: string, model: string, limit: number): Promise<string> {
+  await ensureDb();
+  const date = usageDateUTC();
+
+  if (dbMode === 'fallback') {
+    await withLocalDbLock(() => {
+      const db = readLocalDb();
+      const usage = db.model_usage.find(
+        (u) => u.user_id === userId && u.model === model && u.date === date
+      );
+      assertWithinUsageLimit(usage?.count ?? 0, model, limit);
+      if (!usage) {
+        db.model_usage.push({ user_id: userId, model, date, count: 1 });
+      } else {
+        usage.count += 1;
+      }
+      writeLocalDb(db);
+    });
+    return date;
+  }
+
+  const result = await pool.query(
+    `INSERT INTO model_usage (user_id, model, date, count)
+     VALUES ($1, $2, $3, 1)
+     ON CONFLICT (user_id, model, date)
+     DO UPDATE SET count = model_usage.count + 1
+     WHERE model_usage.count < $4
+     RETURNING count`,
+    [userId, model, date, limit]
+  );
+  if (!result.rowCount) {
+    assertWithinUsageLimit(limit, model, limit);
+  }
+  return date;
+}
+
+/** Release a previously reserved daily usage slot when the model operation fails before completing. */
+export async function releaseDailyUsageSlot(userId: string, model: string, reservedDate: string): Promise<void> {
+  await ensureDb();
+
+  if (dbMode === 'fallback') {
+    await withLocalDbLock(() => {
+      const db = readLocalDb();
+      const usage = db.model_usage.find(
+        (u) => u.user_id === userId && u.model === model && u.date === reservedDate
+      );
+      if (usage && usage.count > 0) {
+        usage.count -= 1;
+        writeLocalDb(db);
+      }
+    });
+    return;
+  }
+
+  await pool.query(
+    `UPDATE model_usage
+     SET count = GREATEST(0, count - 1)
+     WHERE user_id = $1 AND model = $2 AND date = $3 AND count > 0`,
+    [userId, model, reservedDate]
+  );
+}
+
+/** @deprecated Prefer reserveDailyUsageSlot + releaseDailyUsageSlot */
 export async function checkAndIncrementUsage(userId: string, model: string, limit: number): Promise<void> {
-  const count = await getUsageCount(userId, model);
-  assertWithinUsageLimit(count, model, limit);
-  await incrementUsage(userId, model);
+  await reserveDailyUsageSlot(userId, model, limit);
 }
 
 export async function saveBlueprint(
@@ -555,7 +703,8 @@ export async function getBlueprintOwnedByUser(
 export async function updateBlueprintJson(
   id: string,
   userId: string,
-  blueprint: Blueprint
+  blueprint: Blueprint,
+  options?: { expectedRaw?: string }
 ): Promise<boolean> {
   await ensureDb();
   const payload = JSON.stringify(blueprint);
@@ -565,10 +714,49 @@ export async function updateBlueprintJson(
       const db = readLocalDb();
       const row = db.blueprints.find((b) => b.id === id && b.user_id === userId);
       if (!row) return false;
+      if (options?.expectedRaw !== undefined && row.blueprint !== options.expectedRaw) {
+        throw Object.assign(new Error('Blueprint changed during update; reload before retrying.'), {
+          status: 409,
+          code: 'WORKSPACE_CONFLICT',
+        });
+      }
       row.blueprint = payload;
       writeLocalDb(db);
       return true;
     });
+  }
+
+  if (options?.expectedRaw !== undefined) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existing = await client.query(
+        'SELECT blueprint FROM blueprints WHERE id = $1 AND user_id = $2 FOR UPDATE',
+        [id, userId]
+      );
+      if (existing.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      if (existing.rows[0].blueprint !== options.expectedRaw) {
+        await client.query('ROLLBACK');
+        throw Object.assign(new Error('Blueprint changed during update; reload before retrying.'), {
+          status: 409,
+          code: 'WORKSPACE_CONFLICT',
+        });
+      }
+      await client.query(
+        'UPDATE blueprints SET blueprint = $1 WHERE id = $2 AND user_id = $3',
+        [payload, id, userId]
+      );
+      await client.query('COMMIT');
+      return true;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   const result = await pool.query(
@@ -576,6 +764,60 @@ export async function updateBlueprintJson(
     [payload, id, userId]
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+/** Atomically merge githubUrl onto an owned blueprint record without clobbering concurrent spec edits. */
+export async function updateBlueprintGithubUrl(id: string, userId: string, githubUrl: string): Promise<boolean> {
+  await ensureDb();
+
+  if (dbMode === 'fallback') {
+    return withLocalDbLock(() => {
+      const db = readLocalDb();
+      const row = db.blueprints.find((b) => b.id === id && b.user_id === userId);
+      if (!row) return false;
+      try {
+        const parsed = JSON.parse(row.blueprint);
+        parsed.githubUrl = githubUrl;
+        row.blueprint = JSON.stringify(parsed);
+        writeLocalDb(db);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const selectRes = await client.query(
+      'SELECT blueprint FROM blueprints WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [id, userId]
+    );
+    if (selectRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(selectRes.rows[0].blueprint);
+    } catch {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    parsed.githubUrl = githubUrl;
+    await client.query(
+      'UPDATE blueprints SET blueprint = $1 WHERE id = $2 AND user_id = $3',
+      [JSON.stringify(parsed), id, userId]
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /** @deprecated Use getBlueprintForUser — kept for internal export checks */
@@ -1066,28 +1308,47 @@ export async function listUserBlueprints(userId: string, limit: number = 30): Pr
 
 // ─── Chat messages ────────────────────────────────────────
 
+export interface ChatMessageMetadata {
+  thinkingSteps?: string[];
+  model?: string;
+  error?: boolean;
+  checksPassed?: boolean;
+  modifiedFiles?: number;
+  telemetry?: Record<string, unknown>;
+}
+
 export interface ChatMessageRow {
   id: number;
   blueprintId: string;
   userId: string;
   role: string;
   content: string;
+  metadata?: ChatMessageMetadata | null;
   createdAt: string;
 }
 
-export async function saveChatMessage(blueprintId: string, userId: string, role: string, content: string): Promise<void> {
+export async function saveChatMessage(
+  blueprintId: string,
+  userId: string,
+  role: string,
+  content: string,
+  metadata?: ChatMessageMetadata | null,
+): Promise<void> {
   await ensureDb();
+
+  const normalizedMeta = metadata && Object.keys(metadata).length ? metadata : null;
 
   if (dbMode === 'fallback') {
     await withLocalDbLock(() => {
       const db = readLocalDb();
-      const id = db.chat_messages.length + 1;
+      const id = db.chat_messages.reduce((max, m) => Math.max(max, Number(m.id) || 0), 0) + 1;
       db.chat_messages.push({
         id,
         blueprint_id: blueprintId,
         user_id: userId,
         role,
         content,
+        metadata: normalizedMeta,
         created_at: new Date().toISOString()
       });
       writeLocalDb(db);
@@ -1096,8 +1357,8 @@ export async function saveChatMessage(blueprintId: string, userId: string, role:
   }
 
   await pool.query(
-    'INSERT INTO chat_messages (blueprint_id, user_id, role, content) VALUES ($1, $2, $3, $4)',
-    [blueprintId, userId, role, content]
+    'INSERT INTO chat_messages (blueprint_id, user_id, role, content, metadata) VALUES ($1, $2, $3, $4, $5)',
+    [blueprintId, userId, role, content, normalizedMeta ? JSON.stringify(normalizedMeta) : null]
   );
 }
 
@@ -1108,7 +1369,7 @@ export async function getChatMessages(blueprintId: string, userId: string): Prom
     const db = readLocalDb();
     const msgs = db.chat_messages
       .filter(m => m.blueprint_id === blueprintId && m.user_id === userId)
-      .sort((a, b) => a.id - b.id);
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || a.id - b.id);
     
     return msgs.map(m => ({
       id: m.id,
@@ -1116,16 +1377,18 @@ export async function getChatMessages(blueprintId: string, userId: string): Prom
       userId: m.user_id,
       role: m.role,
       content: m.content,
+      metadata: m.metadata ?? null,
       createdAt: new Date(m.created_at).toISOString()
     }));
   }
 
   const result = await pool.query(
-    'SELECT id, blueprint_id as "blueprintId", user_id as "userId", role, content, created_at as "createdAt" FROM chat_messages WHERE blueprint_id = $1 AND user_id = $2 ORDER BY created_at ASC',
+    'SELECT id, blueprint_id as "blueprintId", user_id as "userId", role, content, metadata, created_at as "createdAt" FROM chat_messages WHERE blueprint_id = $1 AND user_id = $2 ORDER BY created_at ASC, id ASC',
     [blueprintId, userId]
   );
   return result.rows.map(row => ({
     ...row,
+    metadata: row.metadata ?? null,
     createdAt: new Date(row.createdAt).toISOString()
   }));
 }
@@ -1152,29 +1415,40 @@ export async function renameBlueprint(id: string, userId: string, newTitle: stri
     });
   }
 
-  // Fetch the blueprint first to update the appName in the JSON string
-  const selectRes = await pool.query(
-    'SELECT blueprint FROM blueprints WHERE id = $1 AND user_id = $2',
-    [id, userId]
-  );
-  if (selectRes.rows.length === 0) {
-    return false;
-  }
-
-  let updatedBlueprint = selectRes.rows[0].blueprint;
+  const client = await pool.connect();
   try {
-    const parsed = JSON.parse(updatedBlueprint);
-    parsed.appName = newTitle;
-    updatedBlueprint = JSON.stringify(parsed);
-  } catch (err) {
-    console.error('Error parsing blueprint JSON for rename:', err);
-  }
+    await client.query('BEGIN');
+    // Lock blueprint row across read-modify-write so rename never races with refine/regenerate.
+    const selectRes = await client.query(
+      'SELECT blueprint FROM blueprints WHERE id = $1 AND user_id = $2 FOR UPDATE',
+      [id, userId]
+    );
+    if (selectRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return false;
+    }
 
-  const result = await pool.query(
-    'UPDATE blueprints SET blueprint = $1 WHERE id = $2 AND user_id = $3',
-    [updatedBlueprint, id, userId]
-  );
-  return (result.rowCount ?? 0) > 0;
+    let updatedBlueprint = selectRes.rows[0].blueprint;
+    try {
+      const parsed = JSON.parse(updatedBlueprint);
+      parsed.appName = newTitle;
+      updatedBlueprint = JSON.stringify(parsed);
+    } catch (err) {
+      console.error('Error parsing blueprint JSON for rename:', err);
+    }
+
+    const result = await client.query(
+      'UPDATE blueprints SET blueprint = $1 WHERE id = $2 AND user_id = $3',
+      [updatedBlueprint, id, userId]
+    );
+    await client.query('COMMIT');
+    return (result.rowCount ?? 0) > 0;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function deleteBlueprint(id: string, userId: string): Promise<boolean> {
@@ -1319,7 +1593,8 @@ export async function getBlueprintFiles(blueprintId: string): Promise<SavedBluep
         path: f.file_path,
         content: f.content,
         language: f.language
-      }));
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path));
   }
 
   const result = await pool.query(

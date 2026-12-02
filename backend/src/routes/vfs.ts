@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import rateLimit from 'express-rate-limit';
 import { generateVFSFromBlueprint, getLanguageFromPath } from '../services/vfsService';
 import { enhanceVfsUi } from '../services/uiEnhancerService';
 
@@ -9,10 +10,23 @@ import {
 
   saveBlueprintFilesAtomically,
 } from '../lib/db';
+import { acquireWorkspace } from '../lib/agent/store';
 import { isWorkspacePath } from '../lib/agent/validation';
 import { optionalAuth, requireAuth } from '../lib/auth';
 
 const router = Router();
+
+const enhanceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'UI enhancement rate limit hit. Please wait a minute before trying again.' },
+});
+
+function isValidBlueprintId(id?: string): id is string {
+  return Boolean(id && id.length >= 6 && id.length <= 16);
+}
 
 /**
  * POST /api/blueprints/:id/vfs/init
@@ -21,8 +35,8 @@ const router = Router();
 router.post('/:id/vfs/init', requireAuth, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!id) {
-      return res.status(400).json({ error: 'Blueprint ID is required' });
+    if (!isValidBlueprintId(id)) {
+      return res.status(400).json({ error: 'Valid Blueprint ID is required' });
     }
 
     const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
@@ -30,15 +44,13 @@ router.post('/:id/vfs/init', requireAuth, async (req: Request, res: Response) =>
       return res.status(404).json({ error: 'Blueprint not found' });
     }
 
-    const spec = (blueprint as any).parsedBlueprint || blueprint;
-    // Generate full VFS map dictionary (filePath -> content)
-    const vfsMap = generateVFSFromBlueprint(spec);
-
-    // Initialization is idempotent: never replace an existing workspace.
+    // Initialization is idempotent: never regenerate scaffolds when files already exist.
     const existing = await getBlueprintFiles(id);
     if (existing.length) {
       return res.json({ success: true, data: { id, files: existing, fileTree: Object.fromEntries(existing.map(f => [f.path, f.content])) } });
     }
+    const spec = (blueprint as any).parsedBlueprint || blueprint;
+    const vfsMap = generateVFSFromBlueprint(spec);
     const savedFiles = Object.entries(vfsMap).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) }));
     await saveBlueprintFilesAtomically(id, savedFiles, { onlyIfEmpty: true });
     const authoritative = await getBlueprintFiles(id);
@@ -74,7 +86,11 @@ router.get('/:id/vfs', optionalAuth, async (req: Request, res: Response) => {
     }
 
     // Reading a workspace must never repair, unwrap, or overwrite saved files.
-    const files = await getBlueprintFiles(id);
+    const isOwner = Boolean(req.user?.userId && blueprint.userId === req.user.userId);
+    const rawFiles = await getBlueprintFiles(id);
+    const files = isOwner
+      ? rawFiles
+      : rawFiles.filter(f => !/(^|\/)\.env($|\.)/.test(f.path) && !f.path.startsWith('backend/'));
     const fileTree = Object.fromEntries(files.map(file => [file.path, file.content]));
 
     return res.json({
@@ -147,12 +163,13 @@ router.patch('/:id/vfs/file', requireAuth, handleVfsFileUpdate);
  * Upgrade existing VFS App.tsx to a high-fidelity dark glassmorphic React interface.
  * The LLM rewrites the primary app component with KPI cards, charts, tables, and realistic mock data.
  */
-router.post('/:id/enhance-ui', requireAuth, async (req: Request, res: Response) => {
+router.post('/:id/enhance-ui', requireAuth, enhanceLimiter, async (req: Request, res: Response) => {
   if (process.env.AGENT_QUEUE_ENABLED === 'true') return res.status(409).json({error:'Use a queued agent request to stage UI changes for review.'});
+  let release: (() => Promise<void>) | undefined;
   try {
     const { id } = req.params;
-    if (!id) {
-      return res.status(400).json({ error: 'Blueprint ID is required' });
+    if (!isValidBlueprintId(id)) {
+      return res.status(400).json({ error: 'Valid Blueprint ID is required' });
     }
 
     const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
@@ -160,6 +177,7 @@ router.post('/:id/enhance-ui', requireAuth, async (req: Request, res: Response) 
       return res.status(404).json({ error: 'Blueprint not found or not owned by you' });
     }
 
+    release = await acquireWorkspace(id);
     const result = await enhanceVfsUi(id, req.user!.userId);
 
     // Build structured file list for frontend VFSContext sync
@@ -180,8 +198,13 @@ router.post('/:id/enhance-ui', requireAuth, async (req: Request, res: Response) 
       },
     });
   } catch (err: any) {
+    if (err?.status === 409 || err?.code === 'WORKSPACE_CONFLICT') {
+      return res.status(409).json({ error: err.message });
+    }
     console.error('[VFS Enhance UI Error]', err);
     return res.status(500).json({ error: 'Failed to enhance UI' });
+  } finally {
+    await release?.();
   }
 });
 

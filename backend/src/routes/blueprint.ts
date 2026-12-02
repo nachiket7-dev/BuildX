@@ -9,27 +9,30 @@ import {
   getBlueprintOwnedByUser,
   getBlueprintMeta,
   listBlueprints,
-  getUsageCount,
-  assertWithinUsageLimit,
-  incrementUsage,
+  reserveDailyUsageSlot,
+  releaseDailyUsageSlot,
   updateBlueprintVisibility,
   updateBlueprintJson,
+  updateBlueprintGithubUrl,
   getUserById,
   getBlueprintAny,
   getBlueprintFiles,
   getBlueprintFile,
 
 } from '../lib/db';
-import { initSSE, sendSSE, endSSE } from '../lib/stream';
+import { sendSSE, endSSE } from '../lib/stream';
 import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
 import { refineBlueprint } from '../lib/refine';
 import { coerceBlueprintInput } from '../lib/normalizeBlueprint';
 import {
+  resolveModelKey,
   resolveModelId,
   isPremiumModel,
   getProviderHealth,
 } from '../lib/llm/router';
+import { ProviderCapacityError } from '../lib/llm/providerFailure';
 import { generatePreviewToken, isValidPreviewToken, requireAuth, optionalAuth } from '../lib/auth';
+import { getPreviewSession, startPreviewSession, stopPreviewSession } from '../lib/preview/runner';
 import rateLimit from 'express-rate-limit';
 
 const router = Router();
@@ -56,6 +59,46 @@ const blueprintLimiter = rateLimit({
 
 
 const GPT_OSS_DAILY_LIMIT = 5;
+const MAX_REFINE_PROMPT_LENGTH = 16000;
+const GITHUB_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
+
+function parseGithubRepoUrl(rawUrl: unknown): { owner: string; repo: string } | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const normalized = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : trimmed.startsWith('github.com/')
+      ? `https://${trimmed}`
+      : '';
+  if (!normalized) return null;
+  try {
+    const parsed = new URL(normalized);
+    if (!/(^|\.)github\.com$/i.test(parsed.hostname)) return null;
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) return null;
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    if (
+      !GITHUB_SEGMENT_PATTERN.test(owner) ||
+      !GITHUB_SEGMENT_PATTERN.test(repo) ||
+      owner === '.' || owner === '..' ||
+      repo === '.' || repo === '..' ||
+      owner.includes('..') || repo.includes('..')
+    ) {
+      return null;
+    }
+    return { owner, repo };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeRepoSlug(appName: unknown): string {
+  if (typeof appName !== 'string') return 'generated-scaffold';
+  const slug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return slug || 'generated-scaffold';
+}
 
 function attachModelMeta(blueprint: Blueprint, model?: string): Blueprint {
   // The pipeline records the provider/model that actually completed the first
@@ -63,16 +106,90 @@ function attachModelMeta(blueprint: Blueprint, model?: string): Blueprint {
   return blueprint.modelUsed ? blueprint : model ? { ...blueprint, modelUsed: model } : blueprint;
 }
 
-async function assertPremiumUsageAllowed(userId: string, model?: string): Promise<void> {
-  if (!isPremiumModel(model)) return;
-  const modelId = resolveModelId(model);
-  const count = await getUsageCount(userId, modelId);
-  assertWithinUsageLimit(count, modelId, GPT_OSS_DAILY_LIMIT);
+function validateOptionalModel(res: Response, model?: string): boolean {
+  if (!model || model === 'pipeline') return true;
+  try {
+    resolveModelKey(model);
+    return true;
+  } catch {
+    res.status(400).json({ error: `Unknown model: ${model}` });
+    return false;
+  }
 }
 
-async function recordPremiumUsageIfNeeded(userId: string, model?: string): Promise<void> {
-  if (!isPremiumModel(model)) return;
-  await incrementUsage(userId, resolveModelId(model));
+function validateRefinePrompt(res: Response, text: unknown, field: 'message' | 'prompt'): text is string {
+  const label = field === 'message' ? 'Refinement message' : 'Refinement prompt';
+  if (!text || typeof text !== 'string' || text.trim().length < 3) {
+    res.status(400).json({
+      error: 'Invalid request',
+      details: [{ field, message: `${label} must be at least 3 characters` }],
+    });
+    return false;
+  }
+  if (text.length > MAX_REFINE_PROMPT_LENGTH) {
+    res.status(400).json({
+      error: 'Invalid request',
+      details: [{ field, message: `${label} must be under ${MAX_REFINE_PROMPT_LENGTH} characters` }],
+    });
+    return false;
+  }
+  return true;
+}
+
+function handleRefineError(res: Response, next: NextFunction, err: unknown, model: string | undefined, tag: string): void {
+  const errObj = err as { message?: string; status?: number } | undefined;
+  const msg = errObj?.message || 'Refinement failed';
+  if (errObj?.status === 409) {
+    res.status(409).json({ error: msg });
+    return;
+  }
+  if (msg.includes('Daily limit')) {
+    res.status(429).json({ error: msg });
+    return;
+  }
+  console.error(`[${tag}] Error:`, msg);
+  if (
+    msg.includes('JSON') ||
+    msg.includes('malformed') ||
+    msg.includes('empty response') ||
+    msg.includes('No valid JSON')
+  ) {
+    res.status(502).json({ error: msg });
+    return;
+  }
+  const friendly = toFriendlyLLMError(msg, model);
+  if (err instanceof ProviderCapacityError || isLLMRateLimit(msg)) {
+    res.status(429).json({ error: friendly });
+    return;
+  }
+  if (msg.includes('API key') || msg.includes('401') || msg.includes('authentication')) {
+    res.status(502).json({ error: friendly });
+    return;
+  }
+  next(err);
+}
+
+function isPublicSafeFile(filePath: string): boolean {
+  return !/(^|\/)\.env($|\.)/.test(filePath) && !filePath.startsWith('backend/');
+}
+
+function githubFetch(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('GitHub API request timed out')), timeoutMs);
+  return fetch(url, {
+    ...options,
+    signal: controller.signal as any,
+  }).finally(() => clearTimeout(timer));
+}
+
+async function reservePremiumUsageIfNeeded(userId: string, model?: string): Promise<string | null> {
+  if (!isPremiumModel(model)) return null;
+  return reserveDailyUsageSlot(userId, resolveModelId(model), GPT_OSS_DAILY_LIMIT);
+}
+
+async function releaseReservedUsage(userId: string, model: string | undefined, reservedDate: string | null): Promise<void> {
+  if (!reservedDate || !isPremiumModel(model)) return;
+  await releaseDailyUsageSlot(userId, resolveModelId(model), reservedDate).catch(() => {});
 }
 
 function isClientAborted(req: Request): boolean {
@@ -102,14 +219,20 @@ function toFriendlyLLMError(message: string, model?: string): string {
   if (isLLMRateLimit(message)) {
     return (
       'The AI provider hit a token or rate limit for this request. ' +
-      'Wait ~60 seconds and try again, or switch to a smaller/faster model (e.g. Gemini 3.5 Flash).'
+      'Wait ~60 seconds and try again, or switch to a high-quota model (e.g. Gemini 3.5 Flash-Lite, Flint v1, or GLM 4.7 Flash).'
     );
   }
 
   const lower = message.toLowerCase();
   if (lower.includes('api key') || message.includes('401')) {
-    if (model?.startsWith('gemini') || lower.includes('gemini')) {
+    if (model?.startsWith('gemini') || model?.startsWith('gemma') || lower.includes('gemini')) {
       return 'Gemini authentication failed. Verify GEMINI_API_KEY on the server.';
+    }
+    if (lower.includes('openrouter')) {
+      return 'OpenRouter authentication failed. Verify OPENROUTER_API_KEY on the server.';
+    }
+    if (model === 'glm-4.7-flash' || lower.includes('z.ai') || lower.includes('zai')) {
+      return 'Z.ai authentication failed. Verify ZAI_API_KEY on the server.';
     }
     if (model?.includes('nemotron') || lower.includes('nvidia')) {
       return 'NVIDIA authentication failed. Verify NVIDIA_API_KEY on the server.';
@@ -128,16 +251,23 @@ function validateBlueprintId(id: string): boolean {
 router.get('/health', (_req: Request, res: Response) => {
   const providers = getProviderHealth();
   const configured = Object.values(providers).filter((p) => p.configured);
+  const autoReady = Boolean(
+    providers.gemini?.configured ||
+    providers.openrouter?.configured ||
+    providers.zai?.configured ||
+    providers.nvidia?.configured ||
+    providers.custom?.configured,
+  );
   res.json({
     service: 'blueprint',
     ready: configured.length > 0,
-    autoReady: providers.gemini.configured,
+    autoReady,
     providers,
-    message: providers.gemini.configured
+    message: autoReady
       ? `${configured.map((p) => p.label).join(', ')} configured; provider availability is checked per request`
       : configured.length > 0
-      ? `${configured.map((p) => p.label).join(', ')} configured; Auto requires GEMINI_API_KEY`
-      : 'No LLM API keys configured — add GROQ_API_KEY, GEMINI_API_KEY, or NVIDIA_API_KEY',
+      ? `${configured.map((p) => p.label).join(', ')} configured; Auto recommends GEMINI_API_KEY, OPENROUTER_API_KEY, or ZAI_API_KEY`
+      : 'No LLM API keys configured — add GEMINI_API_KEY, OPENROUTER_API_KEY, ZAI_API_KEY, or GROQ_API_KEY',
   });
 });
 
@@ -159,18 +289,20 @@ router.post(
     }
 
     const { idea, model, stack } = parseResult.data;
+    if (!validateOptionalModel(res, model)) return;
     const userId = req.user!.userId;
     console.log(`[Blueprint] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
 
+    let reservedDate: string | null = null;
     try {
-      await assertPremiumUsageAllowed(userId, model);
+      reservedDate = await reservePremiumUsageIfNeeded(userId, model);
       const blueprint = await runAgenticBlueprintPipeline(idea, model, undefined, stack);
       const id = await saveBlueprint(idea, attachModelMeta(blueprint, model), userId, false);
-      await recordPremiumUsageIfNeeded(userId, model);
       console.log(`[Blueprint] Success: ${blueprint.appName} (id: ${id})`);
       console.log('--- GENERATED BLUEPRINT LAYOUT ---', { id, layoutParadigm: blueprint.layoutParadigm, productArchetype: blueprint.productArchetype });
       res.json({ success: true, data: attachModelMeta(blueprint, model), id });
     } catch (err) {
+      await releaseReservedUsage(userId, model, reservedDate);
       if ((err as Error).message.includes('Daily limit')) {
         res.status(429).json({ error: (err as Error).message });
         return;
@@ -195,52 +327,63 @@ router.post('/generate-stream', requireAuth, blueprintLimiter, async (req: Reque
   }
 
   const { idea, model, stack } = parseResult.data;
+  if (!validateOptionalModel(res, model)) return;
   const userId = req.user!.userId;
   console.log(`[Blueprint:stream] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
 
+  let reservedDate: string | null = null;
   try {
-    await assertPremiumUsageAllowed(userId, model);
+    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
+    req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
     const blueprint = await generateBlueprintAgentic(idea, res, model, stack);
 
     // Unconditional DB persistence: generated blueprint specs are always preserved
     try {
       const id = await saveBlueprint(idea, attachModelMeta(blueprint, model), userId, false);
-      await recordPremiumUsageIfNeeded(userId, model);
       console.log(`[Blueprint:stream] Success: ${blueprint.appName} (id: ${id})`);
       console.log('--- GENERATED BLUEPRINT LAYOUT ---', { id, layoutParadigm: blueprint.layoutParadigm, productArchetype: blueprint.productArchetype });
       sendSSE(res, 'saved', { id });
       endSSE(res);
     } catch (saveErr) {
+      await releaseReservedUsage(userId, model, reservedDate);
       console.error('[Blueprint:stream] Save error:', (saveErr as Error).message);
       if (!res.writableEnded) {
-        sendSSE(res, 'error', {
-          message: 'Blueprint generated but could not be saved. Check your database connection.',
-        });
+        const msg = 'Blueprint generated but could not be saved. Check your database connection.';
+        sendSSE(res, 'error', { error: msg, message: msg });
         endSSE(res);
       }
     }
   } catch (err) {
+    await releaseReservedUsage(userId, model, reservedDate);
     const rawMessage = (err as Error).message || 'Unknown error';
     console.error('[Blueprint:stream] Error:', rawMessage);
-    if (rawMessage.includes('Daily limit')) {
-      if (!res.headersSent) {
-        res.status(429).json({ error: rawMessage });
-      } else if (!res.writableEnded) {
-        sendSSE(res, 'error', { message: rawMessage });
-        endSSE(res);
-      }
-      return;
-    }
-    const friendlyMessage = toFriendlyLLMError(rawMessage, model);
-    if (res.headersSent && !res.writableEnded) {
-      sendSSE(res, 'error', { message: friendlyMessage });
-      endSSE(res);
-    } else if (!res.headersSent) {
-      const status = isLLMRateLimit(rawMessage) ? 429 : 500;
-      res.status(status).json({ error: friendlyMessage });
-    }
+    sendStreamFailure(res, err, model);
   }
 });
+
+function sendStreamFailure(res: Response, err: unknown, model?: string, genericFailure?: string): void {
+  const errObj = err as { message?: string; status?: number } | undefined;
+  const rawMessage = errObj?.message || (err instanceof Error ? err.message : 'Unknown error');
+  const isCapacityOrQuota =
+    err instanceof ProviderCapacityError ||
+    rawMessage.includes('Daily limit') ||
+    isLLMRateLimit(rawMessage);
+  const message = rawMessage.includes('Daily limit')
+    ? rawMessage
+    : isCapacityOrQuota || errObj?.status === 409 || !genericFailure
+      ? toFriendlyLLMError(rawMessage, model)
+      : genericFailure;
+
+  if (!res.headersSent) {
+    const status = errObj?.status === 409 ? 409 : isCapacityOrQuota ? 429 : 500;
+    res.status(status).json({ error: message });
+    return;
+  }
+  if (!res.writableEnded) {
+    sendSSE(res, 'error', { error: message, message });
+    endSSE(res);
+  }
+}
 
 /** Triggers streaming file-by-file code generation for a blueprint */
 router.post('/:id/codegen', requireAuth, blueprintLimiter, async (req: Request, res: Response): Promise<void> => {
@@ -251,7 +394,9 @@ router.post('/:id/codegen', requireAuth, blueprintLimiter, async (req: Request, 
     res.status(400).json({ error: 'Invalid blueprint ID' });
     return;
   }
+  if (!validateOptionalModel(res, model)) return;
 
+  let reservedDate: string | null = null;
   try {
     const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
     if (!blueprint) {
@@ -259,27 +404,21 @@ router.post('/:id/codegen', requireAuth, blueprintLimiter, async (req: Request, 
       return;
     }
 
-    await assertPremiumUsageAllowed(req.user!.userId, model);
+    reservedDate = await reservePremiumUsageIfNeeded(req.user!.userId, model);
 
-    // Set up SSE streaming response — extend socket timeout for large models (Nemotron 550B etc.)
+    // Extend socket timeout for large models before generateApplicationCode locks and initializes SSE.
     req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
-    initSSE(res);
 
-    // Run the codegen agent
+    // Run the codegen agent (acquires workspace lock before initSSE)
     await generateApplicationCode(id, blueprint.parsedBlueprint, res, model);
-    await recordPremiumUsageIfNeeded(req.user!.userId, model);
     
     // Close SSE connection
     endSSE(res);
   } catch (err: any) {
-    console.error('[Codegen Route] Error:', err.message);
-    const message = 'Code generation failed. Please try again.';
-    if (!res.headersSent) {
-      res.status(500).json({ error: message });
-    } else if (!res.writableEnded) {
-      sendSSE(res, 'error', { message });
-      endSSE(res);
-    }
+    await releaseReservedUsage(req.user!.userId, model, reservedDate);
+    const rawMessage = err?.message || 'Unknown error';
+    console.error('[Codegen Route] Error:', rawMessage);
+    sendStreamFailure(res, err, model, 'Code generation failed. Please try again.');
   }
 });
 
@@ -299,7 +438,9 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
         return;
       }
       console.log(`[Scaffold] Exporting blueprint ${id}: ${result.parsedBlueprint.appName}`);
-      const savedFiles = await getBlueprintFiles(id);
+      const isOwner = Boolean(userId && result.userId === userId);
+      const rawFiles = await getBlueprintFiles(id);
+      const savedFiles = isOwner ? rawFiles : rawFiles.filter(f => isPublicSafeFile(f.path));
       streamScaffoldZip(result.parsedBlueprint, res, savedFiles.length ? Object.fromEntries(savedFiles.map(f => [f.path, f.content])) : undefined);
       return;
     }
@@ -333,10 +474,13 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
       blueprint = owned.parsedBlueprint;
       const saved = await getBlueprintFiles(blueprintId);
       if (saved.length) exportFiles = Object.fromEntries(saved.map(f => [f.path, f.content]));
-    }
-    if (!blueprint || typeof blueprint !== 'object') {
-      res.status(400).json({ error: 'Blueprint data is required for exporting' });
-      return;
+    } else {
+      const parsed = BlueprintSchema.safeParse(blueprint);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid blueprint data for GitHub export' });
+        return;
+      }
+      blueprint = parsed.data;
     }
 
     const userId = req.user!.userId;
@@ -351,14 +495,12 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     }
 
     const githubToken = userRecord.githubToken;
-    const baseRepoName = blueprint.appName
-      ? blueprint.appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-      : 'generated-scaffold';
+    const baseRepoName = normalizeRepoSlug(blueprint.appName);
 
     console.log(`[GitHub Export] Starting export for "${blueprint.appName}" to GitHub...`);
 
     // 1. Get user profile and verify token scopes
-    const userProfileRes = await fetch('https://api.github.com/user', {
+    const userProfileRes = await githubFetch('https://api.github.com/user', {
       headers: {
         'Authorization': `token ${githubToken}`,
         'User-Agent': 'BuildX-App',
@@ -391,15 +533,12 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
 
     // Check if the blueprint already has a githubUrl
     if (blueprint.githubUrl) {
-      // Try to parse owner and repo name from the githubUrl
-      // Format: https://github.com/owner/repo
-      const match = blueprint.githubUrl.match(/github\.com\/([^/]+)\/([^/]+)/);
-      if (match) {
-        const urlOwner = match[1];
-        const urlRepo = match[2].replace(/\.git$/, '');
+      const parsedRepo = parseGithubRepoUrl(blueprint.githubUrl);
+      if (parsedRepo) {
+        const { owner: urlOwner, repo: urlRepo } = parsedRepo;
 
         console.log(`[GitHub Export] Found existing repository in blueprint: ${urlOwner}/${urlRepo}. Verifying accessibility...`);
-        const checkRepoRes = await fetch(`https://api.github.com/repos/${urlOwner}/${urlRepo}`, {
+        const checkRepoRes = await githubFetch(`https://api.github.com/repos/${urlOwner}/${urlRepo}`, {
           headers: {
             'Authorization': `token ${githubToken}`,
             'User-Agent': 'BuildX-App',
@@ -428,7 +567,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
 
       for (let attempt = 0; attempt < 5; attempt++) {
         const candidateName = attempt === 0 ? repoName : `${baseRepoName}-${attempt}`;
-        createRepoRes = await fetch('https://api.github.com/user/repos', {
+        createRepoRes = await githubFetch('https://api.github.com/user/repos', {
           method: 'POST',
           headers: {
             'Authorization': `token ${githubToken}`,
@@ -479,7 +618,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     }
 
     // 3. Get the latest commit ref on heads/defaultBranch
-    const refRes = await fetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/refs/heads/${defaultBranch}`, {
+    const refRes = await githubFetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/refs/heads/${defaultBranch}`, {
       headers: {
         'Authorization': `token ${githubToken}`,
         'User-Agent': 'BuildX-App',
@@ -495,7 +634,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const baseCommitSha = refData.object.sha;
 
     // Get the tree SHA of that commit
-    const commitRes = await fetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/commits/${baseCommitSha}`, {
+    const commitRes = await githubFetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/commits/${baseCommitSha}`, {
       headers: {
         'Authorization': `token ${githubToken}`,
         'User-Agent': 'BuildX-App',
@@ -519,7 +658,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
       content: content
     }));
 
-    const createTreeRes = await fetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/trees`, {
+    const createTreeRes = await githubFetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/trees`, {
       method: 'POST',
       headers: {
         'Authorization': `token ${githubToken}`,
@@ -541,7 +680,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const newTreeSha = treeData.sha;
 
     // 6. Create a commit pointing to the new tree
-    const createCommitRes = await fetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/commits`, {
+    const createCommitRes = await githubFetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/commits`, {
       method: 'POST',
       headers: {
         'Authorization': `token ${githubToken}`,
@@ -565,7 +704,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const newCommitSha = newCommitData.sha;
 
     // 7. Update reference heads/defaultBranch to point to the new commit
-    const updateRefRes = await fetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/refs/heads/${defaultBranch}`, {
+    const updateRefRes = await githubFetch(`https://api.github.com/repos/${repoOwner}/${createdRepoName}/git/refs/heads/${defaultBranch}`, {
       method: 'PATCH',
       headers: {
         'Authorization': `token ${githubToken}`,
@@ -588,8 +727,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     // Update the blueprint JSON in database if it exists
     if (blueprintId) {
       try {
-        const updatedBlueprint = { ...blueprint, githubUrl: repoHtmlUrl };
-        await updateBlueprintJson(blueprintId, userId, updatedBlueprint);
+        await updateBlueprintGithubUrl(blueprintId, userId, repoHtmlUrl);
       } catch (dbErr) {
         console.error('[GitHub Export] Failed to update blueprint with githubUrl:', dbErr);
       }
@@ -625,33 +763,10 @@ router.post('/check-github-repo', requireAuth, async (req: Request, res: Respons
     let resolvedUrl = '';
 
     // 1. If githubUrl is provided, check it first
-    if (githubUrl && typeof githubUrl === 'string') {
-      const match = githubUrl.match(/github\.com\/([^/]+)\/([^/]+)/);
-      if (match) {
-        const owner = match[1];
-        const repo = match[2].replace(/\.git$/, '');
-
-        const checkRepoRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-          headers: {
-            'Authorization': `token ${githubToken}`,
-            'User-Agent': 'BuildX-App',
-            'Accept': 'application/vnd.github.v3+json',
-          }
-        });
-
-        if (checkRepoRes.ok) {
-          const repoInfo = await checkRepoRes.json() as { html_url: string };
-          exists = true;
-          resolvedUrl = repoInfo.html_url;
-        }
-      }
-    }
-
-    let isHeuristicMatch = false;
-
-    // 2. If it did not exist or wasn't provided, try to find a repository with the default app name
-    if (!exists && appName && typeof appName === 'string') {
-      const userProfileRes = await fetch('https://api.github.com/user', {
+    const parsedRepo = parseGithubRepoUrl(githubUrl);
+    if (parsedRepo) {
+      const { owner, repo } = parsedRepo;
+      const checkRepoRes = await githubFetch(`https://api.github.com/repos/${owner}/${repo}`, {
         headers: {
           'Authorization': `token ${githubToken}`,
           'User-Agent': 'BuildX-App',
@@ -659,12 +774,20 @@ router.post('/check-github-repo', requireAuth, async (req: Request, res: Respons
         }
       });
 
-      if (userProfileRes.ok) {
-        const userProfile = await userProfileRes.json() as { login: string };
-        const owner = userProfile.login;
-        const defaultRepoName = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (checkRepoRes.ok) {
+        const repoInfo = await checkRepoRes.json() as { html_url: string };
+        exists = true;
+        resolvedUrl = repoInfo.html_url;
+      }
+    }
 
-        const checkRepoRes = await fetch(`https://api.github.com/repos/${owner}/${defaultRepoName}`, {
+    let isHeuristicMatch = false;
+
+    // 2. If it did not exist or wasn't provided, try to find a repository with the default app name
+    if (!exists && appName && typeof appName === 'string') {
+      const sanitizedAppSlug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (sanitizedAppSlug) {
+        const userProfileRes = await githubFetch('https://api.github.com/user', {
           headers: {
             'Authorization': `token ${githubToken}`,
             'User-Agent': 'BuildX-App',
@@ -672,12 +795,25 @@ router.post('/check-github-repo', requireAuth, async (req: Request, res: Respons
           }
         });
 
-        if (checkRepoRes.ok) {
-          const repoInfo = await checkRepoRes.json() as { html_url: string };
-          exists = true;
-          resolvedUrl = repoInfo.html_url;
-          isHeuristicMatch = true;
-          console.log(`[Check GitHub Repo] Self-healed/found repository for app "${appName}": ${resolvedUrl}`);
+        if (userProfileRes.ok) {
+          const userProfile = await userProfileRes.json() as { login: string };
+          const owner = userProfile.login;
+
+          const checkRepoRes = await githubFetch(`https://api.github.com/repos/${owner}/${sanitizedAppSlug}`, {
+            headers: {
+              'Authorization': `token ${githubToken}`,
+              'User-Agent': 'BuildX-App',
+              'Accept': 'application/vnd.github.v3+json',
+            }
+          });
+
+          if (checkRepoRes.ok) {
+            const repoInfo = await checkRepoRes.json() as { html_url: string };
+            exists = true;
+            resolvedUrl = repoInfo.html_url;
+            isHeuristicMatch = true;
+            console.log(`[Check GitHub Repo] Self-healed/found repository for app "${appName}": ${resolvedUrl}`);
+          }
         }
       }
     }
@@ -687,8 +823,7 @@ router.post('/check-github-repo', requireAuth, async (req: Request, res: Respons
       try {
         const blueprintRecord = await getBlueprintOwnedByUser(blueprintId, userId);
         if (blueprintRecord && !blueprintRecord.parsedBlueprint.githubUrl) {
-          const updatedBlueprint = { ...blueprintRecord.parsedBlueprint, githubUrl: resolvedUrl };
-          await updateBlueprintJson(blueprintId, userId, updatedBlueprint);
+          await updateBlueprintGithubUrl(blueprintId, userId, resolvedUrl);
           console.log(`[Check GitHub Repo] Successfully updated blueprint ${blueprintId} database record with githubUrl: ${resolvedUrl}`);
         }
       } catch (dbErr) {
@@ -707,86 +842,58 @@ router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: 
   const { blueprint, message, model, id: blueprintId } = req.body;
   const userId = req.user!.userId;
 
-  if (!message || typeof message !== 'string' || message.trim().length < 3) {
-    res.status(400).json({
-      error: 'Invalid request',
-      details: [{ field: 'message', message: 'Refinement message must be at least 3 characters' }],
-    });
-    return;
-  }
-
-  if (message.length > 500) {
-    res.status(400).json({
-      error: 'Invalid request',
-      details: [{ field: 'message', message: 'Refinement message must be under 500 characters' }],
-    });
-    return;
-  }
-
-  if (!blueprint || typeof blueprint !== 'object') {
-    res.status(400).json({ error: 'Blueprint is required for refinement' });
-    return;
-  }
-
-  const coercedBlueprint = coerceBlueprintInput(blueprint, { skipScaffoldRegen: true });
-
+  if (!validateRefinePrompt(res, message, 'message')) return;
   if (blueprintId && !validateBlueprintId(blueprintId)) {
     res.status(400).json({ error: 'Invalid blueprint ID' });
     return;
   }
+  if (!blueprintId && (!blueprint || typeof blueprint !== 'object')) {
+    res.status(400).json({ error: 'Blueprint is required for refinement' });
+    return;
+  }
+  if (!validateOptionalModel(res, model)) return;
 
+  let reservedDate: string | null = null;
   try {
+    let sourceBlueprint: Blueprint;
+    let expectedRaw: string | undefined;
+
     if (blueprintId) {
       const ownedBlueprint = await getBlueprintOwnedByUser(blueprintId, userId);
       if (!ownedBlueprint) {
         res.status(404).json({ error: 'Blueprint not found or not owned by you' });
         return;
       }
+      sourceBlueprint = coerceBlueprintInput(ownedBlueprint.parsedBlueprint, { skipScaffoldRegen: true });
+      expectedRaw = ownedBlueprint.blueprint;
+    } else {
+      const coerced = coerceBlueprintInput(blueprint, { skipScaffoldRegen: true });
+      const parsed = BlueprintSchema.safeParse(coerced);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid blueprint payload' });
+        return;
+      }
+      sourceBlueprint = parsed.data;
     }
 
-    await assertPremiumUsageAllowed(userId, model);
-    const refined = await refineBlueprint(coercedBlueprint, message.trim(), model);
-    const refinedWithModel = attachModelMeta(refined, model || coercedBlueprint.modelUsed);
+    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
+    const refined = await refineBlueprint(sourceBlueprint, message.trim(), model);
+    const refinedWithModel = attachModelMeta(refined, model || sourceBlueprint.modelUsed);
 
     if (blueprintId) {
-      const saved = await updateBlueprintJson(blueprintId, userId, refinedWithModel);
+      const saved = await updateBlueprintJson(blueprintId, userId, refinedWithModel, { expectedRaw });
       if (!saved) {
         res.status(404).json({ error: 'Blueprint not found or not owned by you' });
         return;
       }
-    // Saved workspace files remain authoritative; specification changes do not delete edits.
+      // Saved workspace files remain authoritative; specification changes do not delete edits.
     }
-
-    await recordPremiumUsageIfNeeded(userId, model);
 
     console.log(`[Refine] Success: ${refined.appName}`);
     res.json({ success: true, data: refinedWithModel });
   } catch (err) {
-    const message = (err as Error).message;
-    if (message.includes('Daily limit')) {
-      res.status(429).json({ error: message });
-      return;
-    }
-    console.error('[Refine] Error:', message);
-    if (
-      message.includes('JSON') ||
-      message.includes('malformed') ||
-      message.includes('empty response') ||
-      message.includes('No valid JSON')
-    ) {
-      res.status(502).json({ error: message });
-      return;
-    }
-    const friendly = toFriendlyLLMError(message, model);
-    if (isLLMRateLimit(message)) {
-      res.status(429).json({ error: friendly });
-      return;
-    }
-    if (message.includes('API key') || message.includes('401') || message.includes('authentication')) {
-      res.status(502).json({ error: friendly });
-      return;
-    }
-    next(err);
+    await releaseReservedUsage(userId, model, reservedDate);
+    handleRefineError(res, next, err, model, 'Refine');
   }
 });
 
@@ -798,7 +905,9 @@ router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Req
     res.status(400).json({ error: 'Valid blueprint ID is required' });
     return;
   }
+  if (!validateOptionalModel(res, model)) return;
 
+  let reservedDate: string | null = null;
   try {
     const existing = await getBlueprintOwnedByUser(blueprintId, userId);
     if (!existing) {
@@ -809,10 +918,12 @@ router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Req
     const originalIdea = existing.idea;
     console.log(`[Regenerate:stream] Re-generating blueprint ${blueprintId} from idea: "${originalIdea.slice(0, 80)}..."`);
 
-    await assertPremiumUsageAllowed(userId, model);
+    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
+    req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
     const blueprint = await generateBlueprintAgentic(originalIdea, res, model, existing.parsedBlueprint.stack);
 
     if (isClientAborted(req)) {
+      await releaseReservedUsage(userId, model, reservedDate);
       return;
     }
 
@@ -821,41 +932,25 @@ router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Req
     }
 
     const blueprintWithModel = attachModelMeta(blueprint, model || existing.parsedBlueprint.modelUsed);
-    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel);
+    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, { expectedRaw: existing.blueprint });
     if (!saved) {
+      await releaseReservedUsage(userId, model, reservedDate);
       if (!res.writableEnded) {
-        sendSSE(res, 'error', { message: 'Failed to save regenerated blueprint' });
+        const msg = 'Failed to save regenerated blueprint';
+        sendSSE(res, 'error', { error: msg, message: msg });
         endSSE(res);
       }
       return;
     }
-
-    // Saved workspace files remain authoritative; specification changes do not delete edits.
-    await recordPremiumUsageIfNeeded(userId, model);
 
     console.log(`[Regenerate:stream] Success: ${blueprint.appName} (id: ${blueprintId})`);
     sendSSE(res, 'saved', { id: blueprintId });
     endSSE(res);
   } catch (err) {
+    await releaseReservedUsage(userId, model, reservedDate);
     const rawMessage = (err as Error).message || 'Unknown error';
     console.error('[Regenerate:stream] Error:', rawMessage);
-    if (rawMessage.includes('Daily limit')) {
-      if (!res.headersSent) {
-        res.status(429).json({ error: rawMessage });
-      } else if (!res.writableEnded) {
-        sendSSE(res, 'error', { message: rawMessage });
-        endSSE(res);
-      }
-      return;
-    }
-    const friendlyMessage = toFriendlyLLMError(rawMessage, model);
-    if (res.headersSent && !res.writableEnded) {
-      sendSSE(res, 'error', { message: friendlyMessage });
-      endSSE(res);
-    } else if (!res.headersSent) {
-      const status = isLLMRateLimit(rawMessage) ? 429 : 500;
-      res.status(status).json({ error: friendlyMessage });
-    }
+    sendStreamFailure(res, err, model);
   }
 });
 
@@ -868,7 +963,9 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
     res.status(400).json({ error: 'Valid blueprint ID is required' });
     return;
   }
+  if (!validateOptionalModel(res, model)) return;
 
+  let reservedDate: string | null = null;
   try {
     const existing = await getBlueprintOwnedByUser(blueprintId, userId);
     if (!existing) {
@@ -879,7 +976,7 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
     const originalIdea = existing.idea;
     console.log(`[Regenerate] Re-generating blueprint ${blueprintId} from idea: "${originalIdea.slice(0, 80)}..."`);
 
-    await assertPremiumUsageAllowed(userId, model);
+    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
     const blueprint = await runAgenticBlueprintPipeline(originalIdea, model, undefined, existing.parsedBlueprint.stack);
 
     if (existing.parsedBlueprint.githubUrl) {
@@ -887,26 +984,29 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
     }
 
     const blueprintWithModel = attachModelMeta(blueprint, model || existing.parsedBlueprint.modelUsed);
-    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel);
+    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, { expectedRaw: existing.blueprint });
     if (!saved) {
       res.status(500).json({ error: 'Failed to save regenerated blueprint' });
       return;
     }
 
-    // Saved workspace files remain authoritative; specification changes do not delete edits.
-    await recordPremiumUsageIfNeeded(userId, model);
-
     console.log(`[Regenerate] Success: ${blueprint.appName} (id: ${blueprintId})`);
     res.json({ success: true, data: blueprintWithModel });
   } catch (err) {
-    const msg = (err as Error).message;
+    await releaseReservedUsage(userId, model, reservedDate);
+    const errObj = err as { message?: string; status?: number } | undefined;
+    if (errObj?.status === 409) {
+      res.status(409).json({ error: errObj.message });
+      return;
+    }
+    const msg = errObj?.message || 'Unknown error';
     if (msg.includes('Daily limit')) {
       res.status(429).json({ error: msg });
       return;
     }
     console.error('[Regenerate] Error:', msg);
     const friendly = toFriendlyLLMError(msg, model);
-    if (isLLMRateLimit(msg)) {
+    if (err instanceof ProviderCapacityError || isLLMRateLimit(msg)) {
       res.status(429).json({ error: friendly });
       return;
     }
@@ -1009,13 +1109,15 @@ router.get('/:id/files', optionalAuth, async (req: Request, res: Response, next:
   }
 
   try {
-    const meta = await getBlueprintMeta(id, req.user?.userId || '');
-    if (!meta) {
+    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
       return;
     }
 
-    const files = await getBlueprintFiles(id);
+    const isOwner = Boolean(req.user?.userId && bp.userId === req.user.userId);
+    const rawFiles = await getBlueprintFiles(id);
+    const files = isOwner ? rawFiles : rawFiles.filter(f => isPublicSafeFile(f.path));
     const fileList = files.map(f => ({ path: f.path, language: f.language }));
     res.json({ success: true, data: { files: fileList } });
   } catch (err) {
@@ -1032,13 +1134,15 @@ router.get('/:id/files/contents', optionalAuth, async (req: Request, res: Respon
   }
 
   try {
-    const meta = await getBlueprintMeta(id, req.user?.userId || '');
-    if (!meta) {
+    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
       return;
     }
 
-    const files = await getBlueprintFiles(id);
+    const isOwner = Boolean(req.user?.userId && bp.userId === req.user.userId);
+    const rawFiles = await getBlueprintFiles(id);
+    const files = isOwner ? rawFiles : rawFiles.filter(f => isPublicSafeFile(f.path));
     res.json({ success: true, data: { files } });
   } catch (err) {
     next(err);
@@ -1060,9 +1164,15 @@ router.get('/:id/files/*', optionalAuth, async (req: Request, res: Response, nex
   }
 
   try {
-    const meta = await getBlueprintMeta(id, req.user?.userId || '');
-    if (!meta) {
+    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
+      return;
+    }
+
+    const isOwner = Boolean(req.user?.userId && bp.userId === req.user.userId);
+    if (!isOwner && !isPublicSafeFile(filePath)) {
+      res.status(404).json({ error: `File not found: ${filePath}` });
       return;
     }
 
@@ -1103,7 +1213,10 @@ router.get('/:id/preview', optionalAuth, async (req: Request, res: Response): Pr
       return;
     }
 
-    const origin = (process.env.FRONTEND_URL || process.env.ALLOWED_ORIGINS?.split(',')[0] || 'http://localhost:5173').replace(/\/$/, '');
+    const defaultOrigin = process.env.NODE_ENV === 'production'
+      ? 'https://my-buildx.vercel.app'
+      : 'http://localhost:5173';
+    const origin = (process.env.FRONTEND_URL || process.env.ALLOWED_ORIGINS?.split(',')[0] || defaultOrigin).trim().replace(/\/$/, '');
     res.redirect(302, `${origin}/preview/${encodeURIComponent(id)}${previewToken ? '?token=' + encodeURIComponent(previewToken) : ''}`);
   } catch (err: any) {
     console.error('[Preview Route] Error:', err.message);
@@ -1115,6 +1228,10 @@ router.get('/:id/preview', optionalAuth, async (req: Request, res: Response): Pr
 router.get('/:id/preview/source', optionalAuth, async (req, res, next) => {
   try {
     const id = req.params.id;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const blueprint = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false }) ||
       (token && isValidPreviewToken(token, id) ? await getBlueprintAny(id) : null);
@@ -1128,23 +1245,93 @@ router.get('/:id/preview/source', optionalAuth, async (req, res, next) => {
 });
 
 /** Create a short-lived URL that can be opened in a new tab or shared. */
-router.post('/:id/preview/link', requireAuth, async (req: Request, res: Response): Promise<void> => {
-  const { id } = req.params;
-  if (!validateBlueprintId(id)) {
-    res.status(400).json({ error: 'Invalid blueprint ID' });
-    return;
-  }
+router.post('/:id/preview/link', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
 
-  const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
-  if (!blueprint) {
-    res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-    return;
-  }
+    const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
+    if (!blueprint) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
 
-  res.json({
-    success: true,
-    data: { path: `/api/blueprint/${id}/preview?token=${encodeURIComponent(generatePreviewToken(id))}` },
-  });
+    res.json({
+      success: true,
+      data: { path: `/api/blueprint/${id}/preview?token=${encodeURIComponent(generatePreviewToken(id))}` },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── Tier 3 Full-Stack Preview Runtime ────────────────────────────────────────
+
+router.get('/:id/runtime', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
+    const blueprint = await getBlueprintForUser(id, req.user!.userId, { incrementViews: false });
+    if (!blueprint) {
+      res.status(404).json({ error: 'Blueprint not found' });
+      return;
+    }
+    res.json({ success: true, data: getPreviewSession(id) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/runtime/start', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
+    const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
+    if (!blueprint) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
+    const saved = await getBlueprintFiles(id);
+    const parsed = coerceBlueprintInput(
+      typeof blueprint.blueprint === 'string' ? JSON.parse(blueprint.blueprint) : blueprint.blueprint,
+      { skipScaffoldRegen: true },
+    );
+    const files = saved.length
+      ? Object.fromEntries(saved.map((file) => [file.path, file.content]))
+      : generateMonorepoFiles(parsed);
+    const session = await startPreviewSession(id, files);
+    res.status(session.available ? 200 : 503).json({ success: session.available, data: session });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/runtime/stop', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
+    const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
+    if (!blueprint) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
+    const session = await stopPreviewSession(id);
+    res.json({ success: true, data: session });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // ─── POST /:id/refine ──────────────────────────────────────────────────────
@@ -1154,90 +1341,45 @@ router.post('/:id/refine', requireAuth, blueprintLimiter, async (req: Request, r
   const { prompt, model } = req.body as { prompt?: string; model?: string };
   const userId = req.user!.userId;
 
-  // ── Validate ID ──────────────────────────────────────────────────────────
   if (!id || !validateBlueprintId(id)) {
     res.status(400).json({ error: 'Invalid blueprint ID' });
     return;
   }
 
-  // ── Validate prompt ──────────────────────────────────────────────────────
-  if (!prompt || typeof prompt !== 'string' || prompt.trim().length < 3) {
-    res.status(400).json({
-      error: 'Invalid request',
-      details: [{ field: 'prompt', message: 'Refinement prompt must be at least 3 characters' }],
-    });
-    return;
-  }
+  if (!validateOptionalModel(res, model)) return;
+  if (!validateRefinePrompt(res, prompt, 'prompt')) return;
 
-  if (prompt.length > 500) {
-    res.status(400).json({
-      error: 'Invalid request',
-      details: [{ field: 'prompt', message: 'Refinement prompt must be under 500 characters' }],
-    });
-    return;
-  }
-
-  // ── Fetch existing blueprint from DB ─────────────────────────────────────
-  const stored = await getBlueprintOwnedByUser(id, userId);
-  if (!stored) {
-    res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-    return;
-  }
-
-  const existingBlueprint = stored.parsedBlueprint as Blueprint;
-  if (!existingBlueprint || typeof existingBlueprint !== 'object') {
-    res.status(422).json({ error: 'Stored blueprint spec is malformed' });
-    return;
-  }
-
-  // ── LLM mutation call ────────────────────────────────────────────────────
+  let reservedDate: string | null = null;
   try {
-    await assertPremiumUsageAllowed(userId, model);
+    const stored = await getBlueprintOwnedByUser(id, userId);
+    if (!stored) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
+
+    const existingBlueprint = stored.parsedBlueprint as Blueprint;
+    if (!existingBlueprint || typeof existingBlueprint !== 'object') {
+      res.status(422).json({ error: 'Stored blueprint spec is malformed' });
+      return;
+    }
+
+    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
 
     const coerced = coerceBlueprintInput(existingBlueprint, { skipScaffoldRegen: true });
     const refined = await refineBlueprint(coerced, prompt.trim(), model);
     const refinedWithModel = attachModelMeta(refined, model || coerced.modelUsed);
 
-    // ── Persist updated spec ───────────────────────────────────────────────
-    const saved = await updateBlueprintJson(id, userId, refinedWithModel);
+    const saved = await updateBlueprintJson(id, userId, refinedWithModel, { expectedRaw: stored.blueprint });
     if (!saved) {
       res.status(404).json({ error: 'Blueprint not found or not owned by you' });
       return;
     }
 
-    // Clear any stale generated files so next file-tree load regenerates fresh
-    // Saved workspace files remain authoritative; specification changes do not delete edits.
-
-    await recordPremiumUsageIfNeeded(userId, model);
-
     console.log(`[Refine/:id] Success id=${id} | app=${refined.appName}`);
-    res.json({ success: true, blueprint: refinedWithModel });
+    res.json({ success: true, data: refinedWithModel, blueprint: refinedWithModel });
   } catch (err) {
-    const msg = (err as Error).message;
-    if (msg.includes('Daily limit')) {
-      res.status(429).json({ error: msg });
-      return;
-    }
-    console.error('[Refine/:id] Error:', msg);
-    if (
-      msg.includes('JSON') ||
-      msg.includes('malformed') ||
-      msg.includes('empty response') ||
-      msg.includes('No valid JSON')
-    ) {
-      res.status(502).json({ error: msg });
-      return;
-    }
-    const friendly = toFriendlyLLMError(msg, model);
-    if (isLLMRateLimit(msg)) {
-      res.status(429).json({ error: friendly });
-      return;
-    }
-    if (msg.includes('API key') || msg.includes('401') || msg.includes('authentication')) {
-      res.status(502).json({ error: friendly });
-      return;
-    }
-    next(err);
+    await releaseReservedUsage(userId, model, reservedDate);
+    handleRefineError(res, next, err, model, 'Refine/:id');
   }
 });
 

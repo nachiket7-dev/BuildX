@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -7,7 +8,7 @@ import authRouter from './routes/auth';
 import agentRouter from './routes/agent';
 import jobsRouter from './routes/jobs';
 import vfsRouter from './routes/vfs';
-import { getDatabaseStatus } from './lib/db';
+import { checkDatabaseHealth } from './lib/db';
 
 const app = express();
 
@@ -30,13 +31,27 @@ app.use(
       // Allow requests with no origin (e.g. curl, Postman)
       if (!origin) return callback(null, true);
       if (allowedOrigins.includes(origin)) return callback(null, true);
-      callback(new Error('Not allowed by CORS'));
+      callback(Object.assign(new Error('Not allowed by CORS'), { status: 403 }));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
     credentials: true,
   })
 );
+
+// ─── Request correlation & access logging ─────────────────
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const incomingId = req.header('x-request-id');
+  const requestId = incomingId && /^[a-zA-Z0-9._-]{1,64}$/.test(incomingId) ? incomingId : randomUUID();
+  res.setHeader('X-Request-Id', requestId);
+  if (req.path !== '/health') {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      console.log(`[HTTP] ${requestId} ${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - startedAt}ms`);
+    });
+  }
+  next();
+});
 
 // ─── Rate limiting ────────────────────────────────────────
 // Behind a reverse proxy (Render et al.) the socket IP is the proxy's, which
@@ -63,16 +78,15 @@ app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // ─── Health check ─────────────────────────────────────────
-app.get('/health', (_req: Request, res: Response) => {
-  const db = getDatabaseStatus();
-  const dbOk = db.mode === 'postgresql';
-  res.status(dbOk || db.mode === 'fallback' ? 200 : 503).json({
-    status: dbOk ? 'ok' : db.mode === 'fallback' ? 'degraded' : 'misconfigured',
+app.get('/health', async (_req: Request, res: Response) => {
+  const db = await checkDatabaseHealth();
+  res.status(db.ok ? 200 : 503).json({
+    status: !db.ok ? (db.mode === 'unconfigured' ? 'misconfigured' : 'degraded') : db.mode === 'postgresql' ? 'ok' : 'degraded',
     timestamp: new Date().toISOString(),
     version: process.env.npm_package_version || '1.0.0',
     database: {
       mode: db.mode,
-      ok: dbOk,
+      ok: db.ok && db.mode === 'postgresql',
       error: db.error,
       fallbackAllowed: db.fallbackAllowed,
     },
