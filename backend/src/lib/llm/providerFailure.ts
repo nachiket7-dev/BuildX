@@ -40,6 +40,20 @@ export function queueRetryDelayMs(error:unknown,attempt:number):number {
  return Math.min(Math.max(explicit??exponential+jitter,15_000),900_000);
 }
 
+/** Abortable delay helper shared by retry and provider rate-pacer gates. */
+export function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+ if (ms <= 0) {
+  signal?.throwIfAborted();
+  return Promise.resolve();
+ }
+ return new Promise<void>((resolve,reject)=>{
+  const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},ms);
+  const abort=()=>{clearTimeout(timer);reject(signal?.reason??new Error('Aborted'));};
+  signal?.addEventListener('abort',abort,{once:true});
+  if(signal?.aborted)abort();
+ });
+}
+
 /** A short local retry avoids a queue round-trip for brief 503s. Long 429s yield
  * the worker and are scheduled in PostgreSQL instead of occupying its slot. */
 export async function withProviderRetry<T>(operation:()=>Promise<T>,signal?:AbortSignal):Promise<T> {
@@ -53,12 +67,7 @@ export async function withProviderRetry<T>(operation:()=>Promise<T>,signal?:Abor
    const timeout=(error as {name?:string})?.name==='APIConnectionTimeoutError';
    if(!isTransientProviderFailure(error)||status===429||timeout||++attempt>1||after!==null&&after>5_000)throw error;
    const delay=Math.max(after??0,Math.min(750*Math.pow(2,attempt-1)+Math.floor(Math.random()*250),2_000));
-   await new Promise<void>((resolve,reject)=>{
-    const timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},delay);
-    const abort=()=>{clearTimeout(timer);reject(signal?.reason??new Error('Aborted'));};
-    signal?.addEventListener('abort',abort,{once:true});
-    if(signal?.aborted)abort();
-   });
+   await waitAbortable(delay,signal);
   }
  }
 }

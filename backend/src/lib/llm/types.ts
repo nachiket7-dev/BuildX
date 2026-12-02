@@ -24,7 +24,7 @@ export interface CompletionOptions {
   responseFormat?: { type: 'json_object' };
   tools?: ToolDefinition[];
   signal?: AbortSignal;
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
 }
 
 export interface LLMProvider {
@@ -64,9 +64,10 @@ export type PipelineStage =
  * have exhausted all retries (e.g. gemini-3.5-flash as a low-latency escape hatch).
  */
 export interface PipelineRoute {
-  primary: string;    // internal model key (e.g. 'nemotron-3-550b')
-  fallback: string;   // internal model key (e.g. 'glm-5.2')
-  emergency?: string; // optional 3rd-tier escape hatch (e.g. 'gemini-3.5-flash')
+  primary: string;    // internal model key (e.g. 'gemini-4-hydrogen')
+  fallback: string;   // internal model key (e.g. 'flint-v1-free')
+  alternates?: string[]; // ordered mid-tier cross-provider backups filtered by configured keys
+  emergency?: string; // optional final escape hatch (e.g. 'gemini-3.5-flash-lite')
 }
 
 /**

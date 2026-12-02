@@ -6,29 +6,52 @@ import { withProviderRetry } from './providerFailure';
 export class ChatProvider implements LLMProvider {
   protected client: OpenAI | null = null;
   protected retryRequests = true;
+  protected omitTemperature = false;
+  protected supportsReasoningEffort = true;
+  protected supportsXHighReasoning = false;
+
   constructor(protected model: string, private envKeys: string[], private baseURL: string, private timeout: number) {}
 
   protected async prepare(_options?: CompletionOptions): Promise<void> {}
 
+  protected validateRequest(_messages: LLMMessage[], _options?: CompletionOptions): void {}
+
+  protected resolveApiKey(): string | undefined {
+    return this.envKeys.map(key => process.env[key]).find(Boolean);
+  }
+
+  protected resolveBaseURL(): string {
+    return this.baseURL;
+  }
+
   protected getClient(): OpenAI {
-    const apiKey = this.envKeys.map(key => process.env[key]).find(Boolean);
+    const apiKey = this.resolveApiKey();
     if (!apiKey) throw new Error(`Provider is not configured (${this.envKeys[0]})`);
-    return this.client ||= new OpenAI({ apiKey, baseURL: this.baseURL, timeout: this.timeout, maxRetries: 0 });
+    return this.client ||= new OpenAI({ apiKey, baseURL: this.resolveBaseURL(), timeout: this.timeout, maxRetries: 0 });
+  }
+
+  protected normalizeReasoningEffort(effort?: CompletionOptions['reasoningEffort']): string | undefined {
+    if (!this.supportsReasoningEffort || !effort) return undefined;
+    if (effort === 'xhigh' && !this.supportsXHighReasoning) return 'high';
+    return effort;
   }
 
   protected payload(messages: LLMMessage[], options?: CompletionOptions): any {
+    const reasoningEffort = this.normalizeReasoningEffort(options?.reasoningEffort);
     return {
-      model: this.model, messages,
-      temperature: options?.temperature ?? 0.2,
+      model: this.model,
+      messages,
+      ...(this.omitTemperature ? {} : { temperature: options?.temperature ?? 0.2 }),
       max_tokens: options?.maxTokens ?? 6000,
       ...(options?.responseFormat ? { response_format: options.responseFormat } : {}),
       ...(options?.tools?.length ? { tools: options.tools, tool_choice: 'auto' } : {}),
-      ...(options?.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     };
   }
 
   async turn(messages: LLMMessage[], options?: CompletionOptions): Promise<ModelTurn> {
     options?.signal?.throwIfAborted();
+    this.validateRequest(messages, options);
     await this.prepare(options);
     const request = () => this.getClient().chat.completions.create(this.payload(messages, options), { signal: options?.signal });
     const response = await (this.retryRequests ? withProviderRetry(request, options?.signal) : request());
@@ -49,6 +72,8 @@ export class ChatProvider implements LLMProvider {
   }
 
   async *stream(messages: LLMMessage[], options?: CompletionOptions): AsyncIterable<string> {
+    options?.signal?.throwIfAborted();
+    this.validateRequest(messages, options);
     await this.prepare(options);
     const stream = await this.getClient().chat.completions.create({ ...this.payload(messages, options), stream: true }, { signal: options?.signal }) as unknown as AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>;
     let finished = false;

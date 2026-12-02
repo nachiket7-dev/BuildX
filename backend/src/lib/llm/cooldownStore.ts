@@ -44,7 +44,7 @@ export class PostgresCooldownStore implements CooldownStore {
       max: 2,
       ssl: /localhost|127\.0\.0\.1/.test(connectionString)
         ? false
-        : { rejectUnauthorized: false },
+        : { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true' },
     });
     this.pool.on('error', (err) => {
       console.warn('[LLM Circuit Breaker] Shared cooldown database error:', err.message);
@@ -58,7 +58,10 @@ export class PostgresCooldownStore implements CooldownStore {
           model_key TEXT PRIMARY KEY,
           expires_at TIMESTAMPTZ NOT NULL
         )
-      `).then(() => undefined);
+      `).then(() => undefined).catch((err) => {
+        this.schemaPromise = null;
+        throw err;
+      });
     }
     return this.schemaPromise;
   }
