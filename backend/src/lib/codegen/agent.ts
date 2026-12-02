@@ -4,7 +4,8 @@ import { acquireWorkspace } from '../agent/store';
 import { generateMonorepoFiles } from '../scaffold';
 import { getLanguageFromPath } from '../../services/vfsService';
 import { getBlueprintFiles, saveBlueprintFilesAtomically } from '../db';
-import { sendSSE } from '../stream';
+import { initSSE, sendSSE } from '../stream';
+import { trimBlueprintForAgent } from '../normalizeBlueprint';
 import type { Blueprint } from '../types';
 
 export function cleanModelOutput(output: string): string {
@@ -57,17 +58,92 @@ export async function generateApplicationCode(blueprintId: string, blueprint: Bl
   try {
     release = await acquireWorkspace(blueprintId, () => controller.abort());
     const existing = await getBlueprintFiles(blueprintId);
+    // Defer SSE headers until workspace locking and snapshot fetch succeed so 409/DB errors return JSON.
+    initSSE(res);
     const initial = existing.length ? existing : Object.entries(generateMonorepoFiles(blueprint)).map(([path, content]) => ({ path, content }));
     sendSSE(res, 'codegen_start', { totalFiles: initial.length, appName: blueprint.appName });
-    const result = await runEngineeringAgent(`Implement this application from its blueprint. Inspect the existing workspace and selected stack. Complete missing behavior without replacing working files. Connect frontend actions to API contracts, enforce real authentication and persist data. Do not claim mock data is working functionality. Run relevant checks. Blueprint: ${JSON.stringify(blueprint)}`, initial, { taskKind: 'codegen', model, signal: controller.signal }, (event, data) => sendSSE(res, event, data));
+    const compactBlueprint = JSON.stringify(trimBlueprintForAgent(blueprint)).slice(0, 16000);
+    const hasBackend = initial.some(f => f.path.startsWith('backend/'));
+    const hasFrontend = initial.some(f => f.path.startsWith('frontend/'));
+    const forwardEvent = (event: string, data: unknown) => sendSSE(res, event, data);
+
+    let result: Awaited<ReturnType<typeof runEngineeringAgent>>;
+    if (hasBackend && hasFrontend && existing.length === 0) {
+      // Contract-First Stage 1: Backend API, schema, auth, and backend checks
+      sendSSE(res, 'thinking', { step: 'Stage 1/2: Implementing backend schema, auth, and API routes' });
+      const stage1 = await runEngineeringAgent(
+        `Stage 1 (Backend Foundation): Implement the backend services, database schema, authentication, and API endpoints from this blueprint. Focus on backend/ files, keep frontend/ untouched for Stage 2, and run backend checks. Blueprint: ${compactBlueprint}`,
+        initial,
+        { taskKind: 'codegen', model, signal: controller.signal, allowNoChanges: true },
+        forwardEvent,
+      );
+      controller.signal.throwIfAborted();
+      const midMap = Object.fromEntries(initial.map(f => [f.path, f.content]));
+      for (const file of stage1.modifiedFiles) midMap[file.path] = file.content;
+      const stage1Initial = Object.entries(midMap).map(([path, content]) => ({ path, content }));
+      const backendSummary = stage1.modifiedFiles.map(f => f.path).join(', ') || 'scaffolded backend';
+
+      // Contract-First Stage 2: Frontend UI & API integration against Stage 1 contracts
+      sendSSE(res, 'thinking', { step: 'Stage 2/2: Wiring frontend screens and API clients to backend contracts' });
+      const stage2 = await runEngineeringAgent(
+        `Stage 2 (Frontend Integration): Complete the frontend/ application consuming the backend contracts implemented in Stage 1 (${backendSummary}). Connect real API calls, enforce loading/error states, follow clean domain-matched UI design, and run frontend checks. Blueprint: ${compactBlueprint}`,
+        stage1Initial,
+        { taskKind: 'codegen', model, signal: controller.signal },
+        forwardEvent,
+      );
+      const mergedMap = new Map<string, string>();
+      for (const file of stage1.modifiedFiles) mergedMap.set(file.path, file.content);
+      for (const file of stage2.modifiedFiles) mergedMap.set(file.path, file.content);
+      result = {
+        ...stage2,
+        modifiedFiles: [...mergedMap.entries()].map(([path, content]) => ({ path, content })),
+        checks: [...stage1.checks, ...stage2.checks],
+        checksPassed: stage1.checksPassed && stage2.checksPassed,
+      };
+    } else {
+      result = await runEngineeringAgent(
+        `Implement this application from its blueprint. Inspect the existing workspace and selected stack. Complete missing behavior without replacing working files. Connect frontend actions to API contracts, enforce real authentication and persist data. Do not claim mock data is working functionality. Run relevant checks. Blueprint: ${compactBlueprint}`,
+        initial,
+        { taskKind: 'codegen', model, signal: controller.signal },
+        forwardEvent,
+      );
+    }
     controller.signal.throwIfAborted();
     const candidate = Object.fromEntries(initial.map(file => [file.path, file.content]));
     for (const file of result.modifiedFiles) candidate[file.path] = file.content;
     const expected = Object.fromEntries(existing.map(file => [file.path, file.content]));
     for (const path of Object.keys(candidate)) if (!(path in expected)) expected[path] = '';
-    await saveBlueprintFilesAtomically(blueprintId, Object.entries(candidate).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) })), { expected });
-    for (const [path, content] of Object.entries(candidate)) sendSSE(res, 'codegen_file_done', { path, content });
-    sendSSE(res, 'codegen_done', { filesGenerated: Object.keys(candidate).length, checks: result.checks, checksPassed: result.checksPassed, review: result.review });
+    if (existing.length === 0) {
+      await saveBlueprintFilesAtomically(
+        blueprintId,
+        Object.entries(candidate).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) })),
+        { expected }
+      );
+      for (const [path, content] of Object.entries(candidate)) sendSSE(res, 'codegen_file_done', { path, content });
+      sendSSE(res, 'codegen_done', {
+        filesGenerated: Object.keys(candidate).length,
+        checks: result.checks,
+        checksPassed: result.checksPassed,
+        review: result.review,
+      });
+    } else {
+      const stagedDiffs: Record<string, { original: string; modified: string }> = {};
+      for (const file of result.modifiedFiles) {
+        const original = expected[file.path] ?? '';
+        if (file.content !== original) {
+          stagedDiffs[file.path] = { original, modified: file.content };
+          sendSSE(res, 'staged_diff', { path: file.path, original, modified: file.content });
+        }
+      }
+      sendSSE(res, 'codegen_done', {
+        filesGenerated: Object.keys(stagedDiffs).length,
+        stagedDiffs,
+        requiresReview: true,
+        checks: result.checks,
+        checksPassed: result.checksPassed,
+        review: result.review,
+      });
+    }
   } finally {
     clearTimeout(timer); res.removeListener('close', close); await release?.();
   }

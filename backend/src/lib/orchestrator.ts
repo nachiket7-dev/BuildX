@@ -13,7 +13,7 @@ import { initSSE, sendSSE } from './stream';
 import { parseAgentJSON, extractJSON, extractFieldsFromBrokenJson, extractFilesFromBrokenJsonOrText } from './jsonExtract';
 import { coerceBlueprintInput } from './normalizeBlueprint';
 import { parseDiffBlocks, applySearchReplace } from './codegen/diffParser';
-import { skeletonizeCode } from './codegen/skeletonizer';
+import { skeletonizeCode, isPlausibleSourceCode } from './codegen/skeletonizer';
 import type { PipelineStage, LLMMessage } from './llm/types';
 import { UI_GENERATOR_SYSTEM_PROMPT } from '../prompts/uiGenerator';
 
@@ -179,7 +179,7 @@ export async function runAgenticBlueprintPipeline(
   // Determine stack labels based on explicit user choices
   let initialFrontend = 'Next.js 14+ (App Router) + TypeScript + Tailwind CSS';
   let initialBackend = 'Next.js Route Handlers (app/api/.../route.ts)';
-  let initialDatabase = 'PostgreSQL (Prisma ORM)';
+  let initialDatabase = 'PostgreSQL (pg)';
   let initialAuth = 'Clerk Authentication (SDK & Webhooks)';
   let initialHosting = 'Vercel';
 
@@ -204,7 +204,7 @@ export async function runAgenticBlueprintPipeline(
     initialDatabase = 'MongoDB (Mongoose ODM)';
     initialHosting = 'Vercel (FE) + MongoDB Atlas (DB)';
   } else {
-    initialDatabase = 'PostgreSQL (Prisma ORM)';
+    initialDatabase = 'PostgreSQL (pg)';
   }
 
   if (authChoice === 'clerk') {
@@ -349,12 +349,12 @@ export async function runAgenticBlueprintPipeline(
   );
   events.section?.('endpoints', endpoints);
 
-  // ─── STAGE 4: UI/UX DESIGNER AGENT (INGESTION Stage) ──────────────────────
-  notifyAgent('designer', 'thinking', 'Creating UI layout definitions and frontend routing paths...', 'INGESTION');
+  // ─── STAGE 4: UI/UX DESIGNER AGENT (PREVIEW_GENERATION Stage) ──────────────
+  notifyAgent('designer', 'thinking', 'Creating UI layout definitions and frontend routing paths...', 'PREVIEW_GENERATION');
   events.progress?.(60);
 
   const uiRaw = await executeStage(
-    'INGESTION',
+    'PREVIEW_GENERATION',
     [{ role: 'user', content: uiPrompt(appName, features, endpoints) }],
     events,
     0.3,
@@ -383,7 +383,7 @@ export async function runAgenticBlueprintPipeline(
     'designer',
     'completed',
     `Designed layouts for ${screens.length} layout templates (Archetype: ${productArchetype || 'B2B_SAAS_WORKSPACE'}, Paradigm: ${layoutParadigm || 'LEFT_SIDEBAR_DASHBOARD'}).`,
-    'INGESTION'
+    'PREVIEW_GENERATION'
   );
   events.section?.('screens', screens);
   if (productArchetype) events.section?.('productArchetype', productArchetype);
@@ -680,7 +680,7 @@ Generate a JSON output matching exactly:
   "layoutParadigm": "TOP_NAV_STOREFRONT" | "LEFT_SIDEBAR_DASHBOARD" | "MOBILE_EMULATOR_SHELL" | "FULLSCREEN_CANVAS" | "SPLIT_CONSOLE",
   "primaryLandingScreenId": "Exact screen name representing core app experience (e.g. 'Restaurant Discovery' or 'Deals Pipeline')",
   "screens": [
-    { "name": "Dashboard", "icon": "📊", "components": "layout widgets, statistics cards, action buttons" }
+    { "name": "Dashboard", "icon": "bar-chart", "components": "layout widgets, statistics cards, action buttons" }
   ],
   "apiFlowDiagram": "sequenceDiagram\\n  participant User\\n  participant Frontend\\n  participant API\\n  participant DB\\n  User->>Frontend: Interaction\\n  Frontend->>API: Request\\n  API->>DB: Query\\n  DB-->>API: Result\\n  API-->>Frontend: Response\\n  Frontend-->>User: Render"
 }
@@ -706,7 +706,7 @@ function codePrompt(
   const isNextAuth = stack?.auth === 'nextauth';
 
   const frameworkDesc = isNext ? 'Next.js 14+ App Router' : isFastify ? 'Fastify TypeScript server' : 'Express TypeScript router';
-  const dbDesc = isSupabase ? 'Supabase Client (@supabase/supabase-js)' : isMongo ? 'Mongoose models' : 'Prisma client';
+  const dbDesc = isSupabase ? 'Supabase Client (@supabase/supabase-js)' : isMongo ? 'Mongoose models' : 'PostgreSQL (pg)';
   const authDesc = isClerk ? 'Clerk auth' : isNextAuth ? 'NextAuth session' : 'JWT auth';
 
   return `CRITICAL: Return ONLY raw, valid JSON. Do NOT wrap the JSON in markdown code blocks (\`\`\`json), do NOT add conversational introductions or trailers, and ensure all object keys are double-quoted.
@@ -908,46 +908,6 @@ Respond with ONLY valid JSON: { "plan": string[], "targetFiles": string[] }`;
     executionTimeMs: subagentResult.executionTimeMs,
     wasFallback: subagentResult.wasFallback,
   };
-}
-
-function isPlausibleSourceCode(text: string, filePath: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length < 5) return false;
-
-  // If text contains search/replace diff markers, it's a valid diff payload
-  if (trimmed.includes('<<<<<<< SEARCH') && trimmed.includes('=======') && trimmed.includes('>>>>>>> REPLACE')) {
-    return true;
-  }
-
-  // If text starts with conversational English chatter, it's NOT valid code
-  const proseRegex = /^(?:wait|let's|here\s+is|sure|certainly|below\s+is|okay|i\s+have|note:?|as\s+requested|in\s+this|to\s+implement|first|second|i'll|i\s+will)/i;
-  const firstLine = trimmed.split('\n')[0].trim();
-  if (proseRegex.test(firstLine) && !firstLine.startsWith('//') && !firstLine.startsWith('/*')) {
-    return false;
-  }
-
-  // Extension-based validation
-  const ext = filePath.split('.').pop()?.toLowerCase();
-  if (ext === 'tsx' || ext === 'ts' || ext === 'jsx' || ext === 'js') {
-    const hasCodeTokens = /(?:import\s|export\s|const\s|let\s|function\s|class\s|interface\s|type\s|<\w+|\/\*|\/\/)/.test(trimmed);
-    return hasCodeTokens;
-  }
-
-  if (ext === 'css') {
-    const hasCssTokens = /(?:@tailwind|@apply|@layer|[:;{}]|--\w+)/.test(trimmed);
-    return hasCssTokens;
-  }
-
-  if (ext === 'json') {
-    try {
-      JSON.parse(trimmed);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  return true;
 }
 
 /**

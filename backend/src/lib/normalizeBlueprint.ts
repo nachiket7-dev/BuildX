@@ -1,5 +1,6 @@
 import { Blueprint, BlueprintSchema } from './types';
 import { generateMonorepoFiles } from './scaffold';
+import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 type ValidMethod = (typeof VALID_METHODS)[number];
@@ -327,8 +328,8 @@ export function applyBlueprintFallbacks(
       flow: String(a.flow ?? 'Frontend → API → Database'),
     },
     code: {
-      frontend: unescapeString(String(code.frontend ?? '// No frontend code generated')),
-      backend: unescapeString(String(code.backend ?? '// No backend code generated')),
+      frontend: unescapeString(String(code.frontend ?? '')),
+      backend: unescapeString(String(code.backend ?? '')),
       sql: isMongo ? sqlCode : formatSQL(sqlCode),
       // Carry forward any existing files map (populated below if missing)
       files: (typeof code.files === 'object' && code.files !== null && !Array.isArray(code.files))
@@ -357,8 +358,8 @@ export function applyBlueprintFallbacks(
   // Auto-populate code.files for AI output — skip when loading an already-saved blueprint
   const hasDbMismatch = blueprint.code.files && (
     isMongo
-      ? (!blueprint.code.files['backend/schema.js'] || blueprint.code.files['backend/prisma/schema.prisma'])
-      : (!blueprint.code.files['backend/schema.sql'] || blueprint.code.files['backend/schema.js'])
+      ? !blueprint.code.files['backend/schema.js']
+      : (!blueprint.code.files['backend/schema.sql'] || Boolean(blueprint.code.files['backend/schema.js']))
   );
 
   if (
@@ -375,27 +376,43 @@ export function applyBlueprintFallbacks(
 
   // Ensure that files in the folder tree stay in sync with the top-level custom code properties
   if (blueprint.code.files) {
-    if (blueprint.code.frontend && blueprint.code.frontend.trim()) {
-      blueprint.code.files['frontend/src/App.tsx'] = blueprint.code.frontend;
-    }
-    if (blueprint.code.backend && blueprint.code.backend.trim()) {
-      blueprint.code.files['backend/src/app.ts'] = blueprint.code.backend;
-    }
-    if (blueprint.code.sql && blueprint.code.sql.trim()) {
-      if (isMongo) {
-        blueprint.code.files['backend/schema.js'] = blueprint.code.sql;
-        // Remove stale SQL/Prisma files for MongoDB projects
-        delete blueprint.code.files['backend/schema.sql'];
-        delete blueprint.code.files['backend/prisma/schema.prisma'];
-      } else {
-        blueprint.code.files['backend/schema.sql'] = blueprint.code.sql;
-        // Remove stale Mongoose files for SQL projects
-        delete blueprint.code.files['backend/schema.js'];
-      }
-    }
+    syncBlueprintCodeFiles(blueprint, isMongo);
   }
 
   return blueprint;
+}
+
+/** Sync plausible top-level blueprint.code fields into blueprint.code.files without overwriting scaffolds with placeholders or broken snippets. */
+export function syncBlueprintCodeFiles(blueprint: Blueprint, isMongo: boolean): void {
+  const files = blueprint.code.files;
+  if (!files) return;
+
+  const isNext =
+    blueprint.stack?.framework === 'next' ||
+    blueprint.architecture.frontend.toLowerCase().includes('next');
+
+  if (isPlausibleFrontendApp(blueprint.code.frontend)) {
+    const code = blueprint.code.frontend.trim();
+    if (isNext) {
+      files['frontend/src/app/page.tsx'] = /^['"]use client['"]/.test(code) ? code : `'use client';\n\n${code}`;
+    } else {
+      files['frontend/src/App.tsx'] = code;
+    }
+  }
+
+  if (isPlausibleBackendApp(blueprint.code.backend)) {
+    files['backend/src/app.ts'] = blueprint.code.backend.trim();
+  }
+
+  if (blueprint.code.sql && blueprint.code.sql.trim()) {
+    if (isMongo) {
+      files['backend/schema.js'] = blueprint.code.sql;
+      delete files['backend/schema.sql'];
+    } else {
+      files['backend/schema.sql'] = blueprint.code.sql;
+      delete files['backend/schema.js'];
+    }
+  }
 }
 
 /** Generate Mongoose schema code from normalized schema tables (for MongoDB blueprints). */
@@ -461,6 +478,25 @@ function mapToMongooseType(sqlType: string): string {
   if (t.includes('JSON') || t.includes('OBJECT') || t.includes('MIXED')) return 'mongoose.Schema.Types.Mixed';
   if (t.includes('ARRAY') || t === '[]') return '[mongoose.Schema.Types.Mixed]';
   return 'String';
+}
+
+/** Compact blueprint metadata for agent prompts without bloating context with code.files or diagrams. */
+export function trimBlueprintForAgent(blueprint: Blueprint): Record<string, unknown> {
+  return {
+    appName: blueprint.appName,
+    description: blueprint.description,
+    targetUsers: blueprint.targetUsers,
+    complexity: blueprint.complexity,
+    stack: blueprint.stack,
+    productArchetype: blueprint.productArchetype,
+    layoutParadigm: blueprint.layoutParadigm,
+    primaryLandingScreenId: blueprint.primaryLandingScreenId,
+    architecture: blueprint.architecture,
+    features: blueprint.features,
+    schema: blueprint.schema,
+    endpoints: blueprint.endpoints,
+    screens: blueprint.screens,
+  };
 }
 
 /** Coerce client-sent blueprint payloads (including saved metadata) into a valid Blueprint. */

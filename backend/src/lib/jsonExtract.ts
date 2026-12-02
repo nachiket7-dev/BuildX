@@ -180,7 +180,7 @@ function sanitizeJsonString(input: string): string {
 
   // 1. Strip reasoning-model thinking tags
   s = s
-    .replace(/<think>[\s\S]*?<\/redacted_thinking>/gi, '')
+    .replace(/<redacted_thinking>[\s\S]*?<\/redacted_thinking>/gi, '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '');
 
   // 2. Strip markdown code fences (```json ... ``` or plain ```)

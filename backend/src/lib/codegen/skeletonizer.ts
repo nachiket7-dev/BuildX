@@ -119,6 +119,12 @@ export function skeletonizeCode(code: string, options: SkeletonOptions = {}): st
   return skeletonLines.join('\n');
 }
 
+function stripJsComments(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
+}
+
 /**
  * Universal source code plausibility validator:
  * Validates that an AI output is genuine code rather than conversational English prose or stub commentary.
@@ -143,12 +149,16 @@ export function isPlausibleSourceCode(text: string | undefined | null, filePath?
   // Extension-based validation
   const ext = (filePath || '').split('.').pop()?.toLowerCase();
   if (ext === 'tsx' || ext === 'ts' || ext === 'jsx' || ext === 'js') {
-    const hasCodeTokens = /(?:import\s|export\s|const\s|let\s|function\s|class\s|interface\s|type\s|<\w+|\/\*|\/\/)/.test(trimmed);
+    const uncommented = stripJsComments(trimmed).trim();
+    if (!uncommented) return false;
+    const hasCodeTokens = /(?:import\s|export\s|const\s|let\s|var\s|function\s|class\s|interface\s|type\s|return\b|<\w+)/.test(uncommented);
     return hasCodeTokens;
   }
 
   if (ext === 'css') {
-    const hasCssTokens = /(?:@tailwind|@apply|@layer|[:;{}]|--\w+)/.test(trimmed);
+    const uncommented = trimmed.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (!uncommented) return false;
+    const hasCssTokens = /(?:@tailwind|@apply|@layer|[:;{}]|--\w+)/.test(uncommented);
     return hasCssTokens;
   }
 
@@ -162,4 +172,20 @@ export function isPlausibleSourceCode(text: string | undefined | null, filePath?
   }
 
   return true;
+}
+
+/** Checks that generated frontend code is a complete component module before replacing App/page templates. */
+export function isPlausibleFrontendApp(text: string | undefined | null): boolean {
+  if (!isPlausibleSourceCode(text, 'App.tsx')) return false;
+  const uncommented = stripJsComments(text!.trim());
+  return /\bexport\s+default\b/.test(uncommented);
+}
+
+/** Checks that generated backend app code defines a server app with health/route mounting before replacing backend/src/app.ts. */
+export function isPlausibleBackendApp(text: string | undefined | null): boolean {
+  if (!isPlausibleSourceCode(text, 'app.ts')) return false;
+  const uncommented = stripJsComments(text!.trim());
+  const exportsApp = /\bexport\s+default\b/.test(uncommented) || /\bmodule\.exports\b/.test(uncommented);
+  const mountsHealthOrRoutes = /\/health\b/.test(uncommented) || /\.(?:use|register)\s*\(/.test(uncommented);
+  return exportsApp && mountsHealthOrRoutes;
 }

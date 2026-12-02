@@ -1,5 +1,6 @@
 import type { Blueprint } from '../types';
-import { UI_GENERATOR_SYSTEM_PROMPT } from '../../prompts/uiGenerator';
+import { UI_DESIGN_RULES } from '../../prompts/uiGenerator';
+import { sanitizeTerminalError } from './agent';
 
 // ─── Mode Constants ──────────────────────────────────────────────────────────
 
@@ -41,7 +42,7 @@ CRITICAL RULES:
 4. Do not use placeholders or write "// TODO: implement later". Implement full logic, database fields, validations, and UI templates.
 5. All code must compile and integrate cleanly with previously generated files.
 
-${UI_GENERATOR_SYSTEM_PROMPT}`;
+${UI_DESIGN_RULES}`;
 
 /**
  * Build a user prompt for FULL_FILE_MODE — generates the complete content of one file.
@@ -79,13 +80,11 @@ TASK:
 Write the complete file content for the file path: "${filePath}"
 
 Instructions specific to "${filePath}":
-- If this is a frontend React component, strictly apply the dark glassmorphic design system (#09090b backgrounds, bg-zinc-900/80 border border-white/10 cards, gradient accents, Lucide icons).
+- If this is a frontend React component, apply a cohesive, domain-matched design system (explicit root background/text tokens, crisp 1px borders, restrained accent color, Lucide icons, and zero AI-slop gradients or generic placeholder cards).
 - Match imports exactly with previously generated files (e.g. import types from "./types" or relative paths matching the file tree).
 - Handle edge cases, errors, and loading states. Use mock state logic with domain realism for frontend files that simulate API requests.
 - Provide clean database setup if this is database schemas or configurations.
 - Write actual functional logic, not comments.
-
-${UI_GENERATOR_SYSTEM_PROMPT}
 
 Output the content of "${filePath}" now:`;
 }
@@ -150,8 +149,6 @@ ${instruction}
 
 Emit the minimal Search/Replace diff blocks to apply this change. Follow the output format exactly.`;
 }
-
-import { sanitizeTerminalError } from './agent';
 
 /**
  * Build a user prompt for DIFF_PATCH_MODE targeting an AUTO_FIX scenario

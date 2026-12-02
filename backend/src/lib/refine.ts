@@ -4,10 +4,8 @@ import { extractJSON } from './jsonExtract';
 import { tryParsePartial } from './stream';
 import type { Blueprint } from './types';
 import { BlueprintSchema } from './types';
-import { formatSQL } from './normalizeBlueprint';
+import { formatSQL, syncBlueprintCodeFiles } from './normalizeBlueprint';
 import { generateMonorepoFiles } from './scaffold';
-import { applySearchReplace } from './codegen/diffParser';
-import { DIFF_PATCH_SYSTEM_PROMPT, buildAutoFixPrompt } from './codegen/prompts';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 type ValidMethod = (typeof VALID_METHODS)[number];
@@ -224,8 +222,8 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
 
   const hasDbMismatch = blueprint.code.files && (
     isMongo
-      ? (!blueprint.code.files['backend/schema.js'] || blueprint.code.files['backend/prisma/schema.prisma'])
-      : (!blueprint.code.files['backend/schema.sql'] || blueprint.code.files['backend/schema.js'])
+      ? !blueprint.code.files['backend/schema.js']
+      : (!blueprint.code.files['backend/schema.sql'] || Boolean(blueprint.code.files['backend/schema.js']))
   );
 
   if (!blueprint.code.files || isMongo !== originalIsMongo || hasDbMismatch) {
@@ -237,22 +235,7 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
   }
 
   if (blueprint.code.files) {
-    if (blueprint.code.frontend && blueprint.code.frontend.trim()) {
-      blueprint.code.files['frontend/src/App.tsx'] = blueprint.code.frontend;
-    }
-    if (blueprint.code.backend && blueprint.code.backend.trim()) {
-      blueprint.code.files['backend/src/app.ts'] = blueprint.code.backend;
-    }
-    if (blueprint.code.sql && blueprint.code.sql.trim()) {
-      if (isMongo) {
-        blueprint.code.files['backend/schema.js'] = blueprint.code.sql;
-        delete blueprint.code.files['backend/schema.sql'];
-        delete blueprint.code.files['backend/prisma/schema.prisma'];
-      } else {
-        blueprint.code.files['backend/schema.sql'] = blueprint.code.sql;
-        delete blueprint.code.files['backend/schema.js'];
-      }
-    }
+    syncBlueprintCodeFiles(blueprint, isMongo);
   }
 
   return blueprint;
@@ -425,53 +408,4 @@ async function runWithoutJsonMode(
   }
 
   throw new Error('AI returned malformed JSON during refinement. Please try again.');
-}
-
-// ─── PHASE 4: Automated Sandbox Self-Correction Loop ───────────────────────
-
-export interface AutoFixResult {
-  code: string;
-  appliedCount: number;
-  failedCount: number;
-  usedFallback: boolean;
-  model: string;
-  noChange: boolean;
-}
-
-/**
- * Phase 4: Automated Sandbox Self-Correction Loop
- * Automatically pipes sandbox stderr and failing stack traces to the Router in AUTO_FIX mode
- * (Gemini 3.5 Flash primary with Kimi fallback) to apply surgical patches.
- */
-export async function autoFixCodeFile(
-  filePath: string,
-  originalCode: string,
-  stderr: string,
-  stdout?: string
-): Promise<AutoFixResult> {
-  const prompt = buildAutoFixPrompt(filePath, originalCode, stderr, stdout);
-
-  console.log(`[AutoFix] Dispatching AUTO_FIX pipeline stage for file: ${filePath}`);
-
-  const response = await completeWithPipelineFallback(
-    'AUTO_FIX',
-    [
-      { role: 'system', content: DIFF_PATCH_SYSTEM_PROMPT },
-      { role: 'user', content: prompt },
-    ],
-    { temperature: 0.1, maxTokens: getPipelineMaxTokens('AUTO_FIX') }
-  );
-
-  console.log(`[AutoFix] Model ${response.model} responded (${response.text.length} chars, fallback=${response.usedFallback})`);
-
-  const patchResult = applySearchReplace(originalCode, response.text);
-
-  return {
-    code: patchResult.code,
-    appliedCount: patchResult.applied,
-    failedCount: patchResult.failed.length,
-    usedFallback: response.usedFallback,
-    model: response.model,
-    noChange: patchResult.noChange,
-  };
 }

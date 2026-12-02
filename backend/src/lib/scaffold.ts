@@ -3,9 +3,18 @@ import { generatedAuth, generatedRepository, generatedHandler } from './scaffold
 import archiver from 'archiver';
 import { Response } from 'express';
 import type { Blueprint } from './types';
-import { isPlausibleSourceCode } from './codegen/skeletonizer';
+import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 
 // ─── Helpers ───────────────────────────────────────────────
+
+function escHtmlText(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function toKebabCase(str: string): string {
   return str
@@ -25,25 +34,11 @@ function toCamelCase(str: string): string {
   return pascal.charAt(0).toLowerCase() + pascal.slice(1);
 }
 
-/** Map SQL types to Prisma scalar types */
-function sqlTypeToPrisma(sqlType: string, isMongo: boolean): string {
-  const t = sqlType.toUpperCase();
-  if (t.includes('UUID')) return isMongo ? 'String' : 'String @default(uuid())';
-  if (t.includes('SERIAL') || t.includes('BIGSERIAL')) return isMongo ? 'Int' : 'Int @default(autoincrement())';
-  if (t.includes('INT')) return 'Int';
-  if (t.includes('FLOAT') || t.includes('DOUBLE') || t.includes('DECIMAL') || t.includes('NUMERIC'))
-    return 'Float';
-  if (t.includes('BOOL')) return 'Boolean';
-  if (t.includes('TIMESTAMP') || t.includes('DATE')) return 'DateTime';
-  if (t.includes('JSON')) return isMongo ? 'Json' : 'Json'; // Json is supported on both
-  if (t.includes('TEXT')) return 'String';
-  if (t.includes('VARCHAR')) return 'String';
-  return 'String';
-}
-
-function isPrimaryKey(col: { name: string; type: string; note?: string }): boolean {
-  const t = (col.type + ' ' + (col.note || '')).toUpperCase();
-  return t.includes('PRIMARY KEY') || t.includes('PK');
+function toIdentifier(raw: string, prefix = 'item', pascal = false): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9\s_-]+/g, ' ').trim();
+  const base = pascal ? toPascalCase(cleaned) : toCamelCase(cleaned);
+  if (!base) return prefix;
+  return /^[0-9]/.test(base) ? `${prefix}${base}` : base;
 }
 
 // ─── File generators ───────────────────────────────────────
@@ -60,6 +55,9 @@ function generateRootPackageJson(bp: Blueprint): string {
         'dev:backend': 'cd backend && npm run dev',
         'dev:frontend': 'cd frontend && npm run dev',
         dev: 'concurrently "npm run dev:backend" "npm run dev:frontend"',
+        build: 'cd backend && npm run build && cd ../frontend && npm run build',
+        typecheck: 'cd backend && npm run typecheck && cd ../frontend && npm run typecheck',
+        test: 'cd backend && npm test && cd ../frontend && npm test',
         install: 'cd backend && npm install && cd ../frontend && npm install',
       },
       devDependencies: {
@@ -82,37 +80,30 @@ function generateBackendPackageJson(bp: Blueprint): string {
   const dependencies: Record<string, string> = {
     dotenv: '^16.3.1',
     zod: '^3.22.4',
-    // The generated route modules use the Express Router contract for every
-    // stack, so keep the runtime dependency present even when Fastify is also
-    // requested as an integration option.
-    express: '^4.18.2',
-    cors: '^2.8.5',
-    helmet: '^7.1.0',
   };
   
   const devDependencies: Record<string, string> = {
     '@types/node': '^20.10.0',
     'ts-node-dev': '^2.0.0',
     typescript: '^5.3.2',
-    '@types/express': '^4.17.21',
-    '@types/cors': '^2.8.17',
   };
 
   if (isFastify) {
     dependencies['fastify'] = '^4.25.0';
     dependencies['@fastify/cors'] = '^9.0.0';
     dependencies['@fastify/helmet'] = '^11.1.1';
+  } else {
+    dependencies['express'] = '^4.18.2';
+    dependencies['cors'] = '^2.8.5';
+    dependencies['helmet'] = '^7.1.0';
+    devDependencies['@types/express'] = '^4.17.21';
+    devDependencies['@types/cors'] = '^2.8.17';
   }
 
   if (isMongo) {
     dependencies['mongoose'] = '^8.0.0';
   } else if (isSupabase) {
     dependencies['@supabase/supabase-js'] = '^2.39.0';
-    dependencies['@prisma/client'] = '^5.7.0';
-    devDependencies['prisma'] = '^5.7.0';
-  } else {
-    dependencies['@prisma/client'] = '^5.7.0';
-    devDependencies['prisma'] = '^5.7.0';
   }
 
   if (isClerk) {
@@ -135,11 +126,13 @@ function generateBackendPackageJson(bp: Blueprint): string {
       scripts: {
         dev: 'ts-node-dev --respawn --transpile-only src/index.ts',
         build: 'tsc',
+        typecheck: 'tsc --noEmit',
+        test: 'tsc --noEmit',
         start: 'node dist/index.js',
       },
       dependencies: Object.fromEntries(Object.entries(dependencies).map(([name, version]) => [name, (dependencyVersions as Record<string,string>)[name] || version])),
       devDependencies: Object.fromEntries(Object.entries(devDependencies).map(([name, version]) => [name, (dependencyVersions as Record<string,string>)[name] || version])),
-      overrides: { qs: '^6.16.0', ...(devDependencies.postcss ? { postcss: '$postcss', rolldown: '1.2.5' } : {}) },
+      overrides: { qs: '^6.16.0' },
     },
     null,
     2
@@ -170,65 +163,8 @@ function generateBackendTsconfig(): string {
   );
 }
 
-function generatePrismaSchema(bp: Blueprint): string {
-  const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-  const provider = isMongo ? 'mongodb' : 'postgresql';
-  let schema = `// Prisma schema generated by BuildX
-// https://pris.ly/d/prisma-schema
-
-generator client {
-  provider = "prisma-client-js"
-}
-
-datasource db {
-  provider = "${provider}"
-  url      = env("DATABASE_URL")
-}
-`;
-
-  for (const table of bp.schema) {
-    const modelName = toPascalCase(table.table);
-    schema += `\nmodel ${modelName} {\n`;
-
-    for (const col of table.columns) {
-      const fieldName = toCamelCase(col.name);
-      let prismaType = sqlTypeToPrisma(col.type, isMongo);
-
-      // Handle primary key
-      if (isPrimaryKey(col)) {
-        if (isMongo) {
-          prismaType = 'String @id @default(auto()) @map("_id") @db.ObjectId';
-        } else {
-          prismaType = prismaType.includes('@default')
-            ? prismaType + ' @id'
-            : prismaType + ' @id @default(autoincrement())';
-        }
-      }
-
-      // Handle unique
-      if (col.type.toUpperCase().includes('UNIQUE')) {
-        prismaType += ' @unique';
-      }
-
-      // Handle NOT NULL — Prisma fields are required by default, add ? for nullable
-      const isRequired = col.type.toUpperCase().includes('NOT NULL') || isPrimaryKey(col);
-      const typeStr = isRequired ? prismaType : prismaType + '?';
-
-      // Handle default timestamps
-      if (col.type.toUpperCase().includes('DEFAULT NOW()') || col.type.toUpperCase().includes('DEFAULT CURRENT_TIMESTAMP')) {
-        schema += `  ${fieldName.padEnd(20)} DateTime  @default(now())\n`;
-      } else {
-        schema += `  ${fieldName.padEnd(20)} ${typeStr}\n`;
-      }
-    }
-
-    schema += '}\n';
-  }
-
-  return schema;
-}
-
 function generateBackendIndex(bp: Blueprint): string {
+  const safeAppNameLiteral = JSON.stringify(`${bp.appName} API running on http://localhost:`);
   const isFastify = bp.architecture.backend.toLowerCase().includes('fastify');
   if (isFastify) {
     return `import 'dotenv/config';
@@ -237,7 +173,7 @@ import app from './app';
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
 app.listen({ port: PORT, host: '0.0.0.0' })
-  .then(() => console.log(\`\\n⚡ ${bp.appName} API running on http://localhost:\${PORT}\\n\`))
+  .then(() => console.log('\\n⚡ ' + ${safeAppNameLiteral} + PORT + '\\n'))
   .catch((error) => {
     console.error(error);
     process.exit(1);
@@ -251,7 +187,7 @@ import app from './app';
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
 app.listen(PORT, () => {
-  console.log(\`\\n⚡ ${bp.appName} API running on http://localhost:\${PORT}\`);
+  console.log('\\n⚡ ' + ${safeAppNameLiteral} + PORT);
   console.log(\`   ENV: \${process.env.NODE_ENV || 'development'}\\n\`);
 });
 `;
@@ -271,19 +207,19 @@ function generateBackendApp(bp: Blueprint): string {
   }
 
   const imports = Array.from(resources)
-    .map((r) => `import ${toCamelCase(r)}Router from './routes/${r}';`)
+    .map((r) => `import ${toIdentifier(r, 'r')}Router from './routes/${r}';`)
     .join('\n');
 
   const routes = Array.from(resources)
-    .map((r) => `app.use('/api/${r}', ${toCamelCase(r)}Router);`)
+    .map((r) => `app.use('/api/${r}', ${toIdentifier(r, 'r')}Router);`)
     .join('\n');
 
   if (isFastify) {
     const fastifyImports = Array.from(resources)
-      .map((r) => `import ${toCamelCase(r)}Routes from './routes/${r}';`)
+      .map((r) => `import ${toIdentifier(r, 'r')}Routes from './routes/${r}';`)
       .join('\n');
     const fastifyRegistrations = Array.from(resources)
-      .map((r) => `app.register(${toCamelCase(r)}Routes, { prefix: '/api/${r}' });`)
+      .map((r) => `app.register(${toIdentifier(r, 'r')}Routes, { prefix: '/api/${r}' });`)
       .join('\n');
     return `import Fastify from 'fastify';
 import cors from '@fastify/cors';
@@ -396,11 +332,15 @@ function generateFrontendPackageJson(bp: Blueprint): string {
         ? {
             dev: 'next dev',
             build: 'next build --webpack',
+            typecheck: 'tsc --noEmit',
+            test: 'tsc --noEmit',
             start: 'next start',
           }
         : {
             dev: 'vite',
             build: 'tsc && vite build',
+            typecheck: 'tsc --noEmit',
+            test: 'tsc --noEmit',
             preview: 'vite preview',
           },
       dependencies: Object.fromEntries(Object.entries(dependencies).map(([name, version]) => [name, (dependencyVersions as Record<string,string>)[name] || version])),
@@ -458,17 +398,14 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
 }
 
 function generateNextPage(bp: Blueprint): string {
-  const source = isPlausibleSourceCode(bp.code.frontend, 'App.tsx')
-    ? bp.code.frontend
+  const source = isPlausibleFrontendApp(bp.code.frontend)
+    ? bp.code.frontend.trim()
     : generateFrontendApp(bp);
-  return `'use client';
-
-${source}
-`;
+  return /^['"]use client['"]/.test(source) ? `${source}\n` : `'use client';\n\n${source}\n`;
 }
 
 export function generateFrontendPage(screen: Blueprint['screens'][number], _bp?: Partial<Blueprint>): string {
-  const componentName = toPascalCase(screen.name.replace(/[^a-zA-Z0-9]/g, ''));
+  const componentName = toIdentifier(screen.name, 'Screen', true);
   const screenName = JSON.stringify(screen.name);
   const text = `${screen.name} ${screen.components || ''}`.toLowerCase();
 
@@ -1101,6 +1038,8 @@ export default function ${componentName}Page() {
 export function generateFrontendApp(bp: Blueprint): string {
   const name = bp.appName || 'BuildX App';
   const desc = bp.description || '';
+  const safeNameJsx = `{${JSON.stringify(name)}}`;
+  const safeDescJsx = `{${JSON.stringify(desc.length > 80 ? `${desc.slice(0, 80)}...` : desc)}}`;
   const domainLower = (name + ' ' + desc + ' ' + JSON.stringify(bp.screens || []) + ' ' + JSON.stringify(bp.features || {})).toLowerCase();
 
   const isCrm = domainLower.includes('crm') || domainLower.includes('pipeline') || domainLower.includes('sales') || domainLower.includes('deal') || domainLower.includes('lead') || domainLower.includes('flowcrm');
@@ -1155,7 +1094,7 @@ export default function App() {
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${name}</h1>
+            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
               LIVE PIPELINE
             </span>
@@ -1343,7 +1282,7 @@ export default function App() {
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${name}</h1>
+            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
               HIPAA COMPLIANT
             </span>
@@ -1495,7 +1434,7 @@ export default function App() {
             <span className="text-zinc-600">|</span>
             <span className="text-zinc-400">Environment: Production (us-east-1)</span>
           </div>
-          <h1 className="text-xl font-bold text-white font-sans mt-1">${name} Developer Console</h1>
+          <h1 className="text-xl font-bold text-white font-sans mt-1">${safeNameJsx} Developer Console</h1>
         </div>
 
         <div className="flex items-center gap-3">
@@ -1570,7 +1509,7 @@ export default function App() {
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
         <div>
           <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${name} Operations Console</h1>
+            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx} Operations Console</h1>
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
               LIVE DISPATCH
             </span>
@@ -1656,8 +1595,8 @@ export default function App() {
     <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6">
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
         <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">${name}</h1>
-          <p className="text-xs text-zinc-400 font-mono mt-1">${desc.slice(0, 80)}...</p>
+          <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
+          <p className="text-xs text-zinc-400 font-mono mt-1">${safeDescJsx}</p>
         </div>
         <div className="flex items-center gap-3">
           <button className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold text-xs">
@@ -1736,11 +1675,18 @@ const api = axios.create({
     groups.get(resource)!.push(ep);
   }
 
+  const usedNames = new Set<string>();
   for (const [resource, endpoints] of groups) {
     code += `// ─── ${toPascalCase(resource)} ─────────────────────────────\n\n`;
     for (const ep of endpoints) {
       const parts = ep.path.split('/').filter(Boolean);
-      const funcName = toCamelCase(ep.method.toLowerCase() + '_' + parts.slice(1).join('_').replace(/[^a-zA-Z0-9_]/g, '_'));
+      const baseName = toIdentifier(ep.method.toLowerCase() + '_' + parts.slice(1).join('_').replace(/[^a-zA-Z0-9_]/g, '_'), 'request');
+      let funcName = baseName;
+      let suffix = 2;
+      while (usedNames.has(funcName)) {
+        funcName = `${baseName}${suffix++}`;
+      }
+      usedNames.add(funcName);
       const method = ep.method.toLowerCase();
       const hasBody = ['post', 'put', 'patch'].includes(method);
 
@@ -1851,8 +1797,7 @@ cp .env.example .env
 # Edit .env with your DATABASE_URL`
     : `cd backend
 cp .env.example .env
-# Edit .env with your DATABASE_URL
-npx prisma db push`;
+# Edit .env with your DATABASE_URL and ensure PostgreSQL is running`;
 
   const schemaHeader = isMongo ? 'Field' : 'Column';
   const dbSchemaSection = bp.schema.map((t) => `### ${t.table}
@@ -2050,14 +1995,11 @@ export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
   files['backend/package.json'] = generateBackendPackageJson(bp);
   files['backend/tsconfig.json'] = generateBackendTsconfig();
   files['backend/.env.example'] = generateEnvExample(bp);
-  if (!isMongo) {
-    files['backend/prisma/schema.prisma'] = generatePrismaSchema(bp);
-  }
   files['backend/src/runtime/auth.ts'] = generatedAuth(bp);
   files['backend/src/runtime/repository.ts'] = generatedRepository(bp);
   files['backend/src/runtime/handler.ts'] = generatedHandler();
   files['backend/src/index.ts'] = generateBackendIndex(bp);
-  files['backend/src/app.ts'] = isPlausibleSourceCode(bp.code.backend, 'app.ts') ? bp.code.backend : generateBackendApp(bp);
+  files['backend/src/app.ts'] = isPlausibleBackendApp(bp.code.backend) ? bp.code.backend : generateBackendApp(bp);
 
   // Route files — one per resource
   const resources = new Set<string>();
@@ -2084,26 +2026,31 @@ export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
     files['frontend/vite.config.ts'] = generateFrontendViteConfig();
   }
   if (isNext) {
+    files['frontend/next-env.d.ts'] = '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n';
     files['frontend/next.config.js'] = 'module.exports = { experimental: { cpus: 1 } };\n';
     files['frontend/src/app/page.tsx'] = generateNextPage(bp);
     files['frontend/src/app/layout.tsx'] = generateNextLayout(bp);
     files['frontend/src/app/globals.css'] = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n';
   } else {
-    files['frontend/src/App.tsx'] = isPlausibleSourceCode(bp.code.frontend, 'App.tsx') ? bp.code.frontend : generateFrontendApp(bp);
+    files['frontend/src/App.tsx'] = isPlausibleFrontendApp(bp.code.frontend) ? bp.code.frontend : generateFrontendApp(bp);
     files['frontend/src/main.tsx'] = `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App';\nimport './index.css';\n\nReactDOM.createRoot(document.getElementById('root')!).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`;
     files['frontend/src/index.css'] = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n';
   }
   files['frontend/src/lib/api.ts'] = generateApiClient(bp);
 
-  // Page files — one per screen
+  // Screen files — pages/ for Vite, components/screens/ for Next App Router
   for (const screen of bp.screens) {
-    const name = toPascalCase(screen.name.replace(/[^a-zA-Z0-9]/g, ''));
-    files[`frontend/src/pages/${name}Page.tsx`] = generateFrontendPage(screen);
+    const screenName = toIdentifier(screen.name, 'Screen', true);
+    if (isNext) {
+      files[`frontend/src/components/screens/${screenName}View.tsx`] = `'use client';\n\n${generateFrontendPage(screen)}`;
+    } else {
+      files[`frontend/src/pages/${screenName}Page.tsx`] = generateFrontendPage(screen);
+    }
   }
 
   // Index HTML (Vite only; Next owns the document shell in layout.tsx)
   if (!isNext) {
-    files['frontend/index.html'] = `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${bp.appName}</title>\n</head>\n<body>\n  <div id="root"></div>\n  <script type="module" src="/src/main.tsx"></script>\n</body>\n</html>\n`;
+    files['frontend/index.html'] = `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escHtmlText(bp.appName)}</title>\n</head>\n<body>\n  <div id="root"></div>\n  <script type="module" src="/src/main.tsx"></script>\n</body>\n</html>\n`;
   }
 
   // DB Schema File

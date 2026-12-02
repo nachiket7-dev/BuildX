@@ -21,11 +21,13 @@ export function sendSSE(
   event: string,
   data: unknown
 ): void {
+  if (res.destroyed || res.writableEnded) return;
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
 /** End the SSE stream gracefully */
 export function endSSE(res: Response): void {
+  if (res.destroyed || res.writableEnded) return;
   res.write('event: done\ndata: {}\n\n');
   res.end();
 }
