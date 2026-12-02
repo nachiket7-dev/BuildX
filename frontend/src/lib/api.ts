@@ -65,7 +65,7 @@ export interface SSEEvent {
   data: unknown;
 }
 
-async function* readSSEStream(
+export async function* readSSEStream(
   response: Response,
   signal?: AbortSignal
 ): AsyncGenerator<SSEEvent> {
@@ -74,36 +74,53 @@ async function* readSSEStream(
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let currentEvent = '';
+  let currentData: string[] = [];
+
+  const flushEvent = (): SSEEvent | null => {
+    if (!currentEvent && currentData.length === 0) return null;
+    const rawData = currentData.join('\n');
+    const eventName = currentEvent || 'message';
+    currentEvent = '';
+    currentData = [];
+    if (!rawData) return null;
+    try {
+      return { event: eventName, data: JSON.parse(rawData) };
+    } catch {
+      return { event: eventName, data: rawData };
+    }
+  };
 
   while (true) {
     if (signal?.aborted) break;
     const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
+    if (done) {
+      buffer += decoder.decode();
+    } else {
+      buffer += decoder.decode(value, { stream: true });
+    }
 
     const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
+    buffer = done ? '' : (lines.pop() ?? '');
 
-    let currentEvent = '';
-    let currentData = '';
-
-    for (const line of lines) {
-      if (line.startsWith('event: ')) {
-        currentEvent = line.slice(7).trim();
-      } else if (line.startsWith('data: ')) {
-        currentData = line.slice(6);
-      } else if (line === '' && currentEvent && currentData) {
-        try {
-          yield { event: currentEvent, data: JSON.parse(currentData) };
-        } catch {
-          yield { event: currentEvent, data: currentData };
-        }
-        currentEvent = '';
-        currentData = '';
+    for (const rawLine of lines) {
+      const line = rawLine.replace(/\r$/, '');
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(line.startsWith('event: ') ? 7 : 6).trim();
+      } else if (line.startsWith('data:')) {
+        currentData.push(line.slice(line.startsWith('data: ') ? 6 : 5));
+      } else if (line === '') {
+        const evt = flushEvent();
+        if (evt) yield evt;
       } else if (line.startsWith(':')) {
         // SSE comment
       }
+    }
+
+    if (done) {
+      const evt = flushEvent();
+      if (evt) yield evt;
+      break;
     }
   }
 }
@@ -147,8 +164,56 @@ export async function* regenerateBlueprintStream(
 ): AsyncGenerator<SSEEvent> {
   if (import.meta.env.VITE_AGENT_QUEUE_ENABLED === 'true') {
     const { runSpecJob } = await import('./specJobs');
-    const data = await runSpecJob(blueprintId,'regenerate','Regenerate the saved blueprint',model,signal);
-    yield {event:'complete',data};yield {event:'saved',data:{id:blueprintId}};return;
+    const queue: SSEEvent[] = [];
+    let notify: (() => void) | null = null;
+    let finished = false;
+    let failure: unknown = null;
+    let resultData: Blueprint | null = null;
+    const wake = () => {
+      const fn = notify;
+      notify = null;
+      fn?.();
+    };
+    void runSpecJob(
+      blueprintId,
+      'regenerate',
+      'Regenerate the saved blueprint',
+      model,
+      signal,
+      (status) => {
+        queue.push({
+          event: 'agent_event',
+          data: { agent: 'pm', status: 'thinking', log: status },
+        });
+        wake();
+      }
+    ).then(
+      (data) => {
+        resultData = data;
+        finished = true;
+        wake();
+      },
+      (err) => {
+        failure = err;
+        finished = true;
+        wake();
+      }
+    );
+    while (!finished || queue.length > 0) {
+      if (queue.length > 0) {
+        yield queue.shift()!;
+      } else {
+        await new Promise<void>((resolve) => {
+          notify = resolve;
+        });
+      }
+    }
+    if (failure) throw failure;
+    if (resultData) {
+      yield { event: 'complete', data: resultData };
+      yield { event: 'saved', data: { id: blueprintId } };
+    }
+    return;
   }
   const url = `${BASE_URL}/api/blueprint/regenerate-stream`;
 
@@ -245,34 +310,9 @@ export async function refineBlueprint(
     const response = await apiClient.post<ApiResponse<Blueprint>>(
       '/api/blueprint/refine',
       { blueprint, message, model, id: blueprintId ?? undefined },
-      { headers: getAuthHeaders() }
+      { headers: getAuthHeaders(), signal }
     );
     return response.data.data;
-  } catch (err) {
-    throw new Error(extractErrorMessage(err));
-  }
-}
-
-/**
- * Refine a saved blueprint by ID — the server loads the spec from DB, so no
- * need to send the full blueprint object. Uses POST /api/blueprint/:id/refine.
- */
-export async function refineByIdBlueprint(
-  blueprintId: string,
-  prompt: string,
-  model?: string
-): Promise<Blueprint> {
-  try {
-    if (import.meta.env.VITE_AGENT_QUEUE_ENABLED === 'true') {
-      const { runSpecJob } = await import('./specJobs');
-      return await runSpecJob(blueprintId,'refine',prompt,model);
-    }
-    const response = await apiClient.post<{ success: boolean; blueprint: Blueprint }>(
-      `/api/blueprint/${blueprintId}/refine`,
-      { prompt, model },
-      { headers: getAuthHeaders() }
-    );
-    return response.data.blueprint;
   } catch (err) {
     throw new Error(extractErrorMessage(err));
   }
@@ -422,43 +462,7 @@ export async function* generateCodeStream(
     throw new Error(errorMsg);
   }
 
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('Streaming not supported by browser');
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-
-    // Parse SSE events from the buffer
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || ''; // Keep the incomplete last line
-
-    let currentEvent = '';
-    let currentData = '';
-
-    for (const line of lines) {
-      if (line.startsWith('event: ')) {
-        currentEvent = line.slice(7).trim();
-      } else if (line.startsWith('data: ')) {
-        currentData = line.slice(6);
-      } else if (line === '' && currentEvent && currentData) {
-        try {
-          yield { event: currentEvent, data: JSON.parse(currentData) };
-        } catch {
-          yield { event: currentEvent, data: currentData };
-        }
-        currentEvent = '';
-        currentData = '';
-      } else if (line.startsWith(':')) {
-        // SSE comment, skip
-      }
-    }
-  }
+  yield* readSSEStream(response, signal);
 }
 
 // ─── Live Preview API ──────────────────────────────────────
@@ -472,4 +476,41 @@ export async function createBlueprintPreviewLink(blueprintId: string): Promise<s
   );
   const base = import.meta.env.VITE_API_URL ?? '';
   return `${base}${response.data.data.path}`;
+}
+
+export interface PreviewRuntimeStatus {
+  available: boolean;
+  mode: 'docker' | 'local' | 'disabled';
+  running: boolean;
+  status: 'idle' | 'starting' | 'running' | 'error' | 'unavailable';
+  url: string | null;
+  port: number | null;
+  logs: string[];
+  reason?: string;
+}
+
+export async function getPreviewRuntimeStatus(blueprintId: string): Promise<PreviewRuntimeStatus> {
+  const response = await apiClient.get<ApiResponse<PreviewRuntimeStatus>>(
+    `/api/blueprint/${blueprintId}/runtime`,
+    { headers: getAuthHeaders() }
+  );
+  return response.data.data;
+}
+
+export async function startPreviewRuntime(blueprintId: string): Promise<PreviewRuntimeStatus> {
+  const response = await apiClient.post<ApiResponse<PreviewRuntimeStatus>>(
+    `/api/blueprint/${blueprintId}/runtime/start`,
+    {},
+    { headers: getAuthHeaders(), validateStatus: (s) => s === 200 || s === 503 }
+  );
+  return response.data.data;
+}
+
+export async function stopPreviewRuntime(blueprintId: string): Promise<PreviewRuntimeStatus> {
+  const response = await apiClient.post<ApiResponse<PreviewRuntimeStatus>>(
+    `/api/blueprint/${blueprintId}/runtime/stop`,
+    {},
+    { headers: getAuthHeaders() }
+  );
+  return response.data.data;
 }

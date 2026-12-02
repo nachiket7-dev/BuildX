@@ -1,10 +1,12 @@
 import { queuedJobsEnabled } from '../lib/jobClient';
 import { stopSpecJob } from '../lib/specJobs';
 import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Link } from "react-router-dom";
 import {
   Check,
   ChevronDown,
+  Code2,
   Download,
   Globe,
   Github,
@@ -98,6 +100,7 @@ export function BlueprintOutput({
   const effectiveModel = modelUsed ?? selectedModel;
   const { user } = useAuth();
   const { toast } = useToast();
+  const reducedMotion = useReducedMotion();
   const codegen = useCodeGeneration();
   const visibility = useVisibilityMutation(blueprintId);
   const [publicState, setPublicState] = useState(isPublic);
@@ -109,8 +112,14 @@ export function BlueprintOutput({
     setPublicState(isPublic);
   }, [isPublic, blueprintId]);
 
+  const latestBlueprintRef = useRef(blueprint);
+  latestBlueprintRef.current = blueprint;
+  const latestOnUpdateRef = useRef(onBlueprintUpdate);
+  latestOnUpdateRef.current = onBlueprintUpdate;
+
+  const hasUser = Boolean(user);
   useEffect(() => {
-    if (!user) {
+    if (!hasUser) {
       setRepoExists(null);
       return;
     }
@@ -119,6 +128,7 @@ export function BlueprintOutput({
     async function checkRepo() {
       setCheckingRepo(true);
       try {
+        const currentBlueprint = latestBlueprintRef.current;
         const BASE_URL = import.meta.env.VITE_API_URL ?? "";
         const response = await fetch(
           `${BASE_URL}/api/blueprint/check-github-repo`,
@@ -129,8 +139,8 @@ export function BlueprintOutput({
               ...getAuthHeaders(),
             },
             body: JSON.stringify({
-              githubUrl: blueprint.githubUrl,
-              appName: blueprint.appName,
+              githubUrl: currentBlueprint.githubUrl,
+              appName: currentBlueprint.appName,
               id: blueprintId,
             }),
           },
@@ -142,10 +152,10 @@ export function BlueprintOutput({
           if (
             data.exists &&
             data.repoUrl &&
-            blueprint.githubUrl !== data.repoUrl
+            currentBlueprint.githubUrl !== data.repoUrl
           ) {
-            if (onBlueprintUpdate) {
-              onBlueprintUpdate({ ...blueprint, githubUrl: data.repoUrl });
+            if (latestOnUpdateRef.current) {
+              latestOnUpdateRef.current({ ...currentBlueprint, githubUrl: data.repoUrl });
             }
           }
         }
@@ -165,7 +175,7 @@ export function BlueprintOutput({
     return () => {
       isMounted = false;
     };
-  }, [blueprintId, blueprint, user, onBlueprintUpdate]);
+  }, [blueprintId, blueprint.githubUrl, blueprint.appName, hasUser]);
 
   const hasRepo = blueprint.githubUrl && repoExists !== false;
 
@@ -286,7 +296,7 @@ export function BlueprintOutput({
     try {
       const stream = regenerateBlueprintStream(
         blueprintId,
-        effectiveModel,
+        selectedModel,
         controller.signal,
       );
 
@@ -334,7 +344,7 @@ export function BlueprintOutput({
       if (!controller.signal.aborted && gotComplete && resultBlueprint) {
         const withModel: Blueprint = {
           ...resultBlueprint,
-          ...(resultBlueprint.modelUsed ? {} : {modelUsed: effectiveModel}),
+          ...(resultBlueprint.modelUsed ? {} : { modelUsed: selectedModel }),
           ...(blueprint.githubUrl ? { githubUrl: blueprint.githubUrl } : {}),
         };
         toast("Blueprint regenerated successfully!", "success");
@@ -401,15 +411,17 @@ export function BlueprintOutput({
 
   if (regenStreaming) {
     return (
-      <StreamingView
-        progress={regenProgress}
-        partialBlueprint={regenPartial}
-        agentEvents={regenAgentEvents}
-        onCancel={() => {
-          if(queuedJobsEnabled && blueprintId)void stopSpecJob(blueprintId).catch(err=>toast(err.message,'error'));
-          else regenAbortRef.current?.abort();
-        }}
-      />
+      <div className="blueprint-scroll flex-1 min-h-0 overflow-y-auto custom-scrollbar relative">
+        <StreamingView
+          progress={regenProgress}
+          partialBlueprint={regenPartial}
+          agentEvents={regenAgentEvents}
+          onCancel={() => {
+            if(queuedJobsEnabled && blueprintId)void stopSpecJob(blueprintId).catch(err=>toast(err.message,'error'));
+            else regenAbortRef.current?.abort();
+          }}
+        />
+      </div>
     );
   }
 
@@ -452,7 +464,17 @@ export function BlueprintOutput({
               <span>{blueprint.schema?.length ?? 0} tables</span>
               <span>{blueprint.endpoints?.length ?? 0} endpoints</span>
               <span>{blueprint.screens?.length ?? 0} screens</span>
-              <span>{blueprint.complexity} complexity</span>
+              <span
+                className={`bp-meta--complexity-${
+                  (blueprint.complexity || "medium").toLowerCase().includes("low")
+                    ? "low"
+                    : (blueprint.complexity || "").toLowerCase().includes("high")
+                      ? "high"
+                      : "medium"
+                }`}
+              >
+                {blueprint.complexity} complexity
+              </span>
             </div>
             <p className="blueprint-audience">
               For {blueprint.targetUsers}
@@ -473,11 +495,31 @@ export function BlueprintOutput({
                 Open workspace
               </Link>
             )}
+            {blueprintId && isOwner && (
+              <button
+                type="button"
+                className="bp-action bp-action--accent"
+                disabled={codegen.isGenerating}
+                onClick={() => {
+                  void codegen.generateCode(blueprintId, effectiveModel).then(() => {
+                    toast("Application code generated — open workspace to review", "success");
+                  }).catch((err: unknown) => {
+                    toast(err instanceof Error ? err.message : "Code generation failed", "error");
+                  });
+                }}
+                aria-label="Generate application code"
+              >
+                <Code2 size={15} />{" "}
+                {codegen.isGenerating
+                  ? (codegen.progress.currentFilePath || "Generating code…")
+                  : "Generate app code"}
+              </button>
+            )}
             {blueprintId && (
               <button
                 type="button"
                 onClick={handleShare}
-                className="bp-action"
+                className={`bp-action ${copied ? "bp-action--success" : "bp-action--accent"}`}
                 aria-label={copied ? "Link copied" : "Copy share link"}
               >
                 {copied ? <Check size={15} /> : <Link2 size={15} />}{" "}
@@ -487,7 +529,7 @@ export function BlueprintOutput({
             {blueprintId && isOwner && (
               <button
                 type="button"
-                className="bp-action"
+                className={`bp-action ${publicState ? "bp-action--visibility-public" : "bp-action--visibility-private"}`}
                 onClick={handleToggleVisibility}
                 disabled={visibility.isPending}
                 aria-pressed={publicState}
@@ -503,7 +545,7 @@ export function BlueprintOutput({
             )}
             <Dropdown
               trigger={
-                <button type="button" className="bp-action">
+                <button type="button" className="bp-action bp-action--ghost">
                   Project actions
                   <ChevronDown size={16} aria-hidden="true" />
                 </button>
@@ -593,7 +635,16 @@ export function BlueprintOutput({
 
         <div ref={tabsAnchorRef} aria-hidden="true" />
         <div className="tab-bar-sticky">
-          <TabBar activeTab={activeTab} onChange={setActiveTab} />
+          <TabBar
+            activeTab={activeTab}
+            onChange={setActiveTab}
+            counts={{
+              features: blueprint.features?.core?.length || 0,
+              schema: blueprint.schema?.length || 0,
+              api: blueprint.endpoints?.length || 0,
+              ui: blueprint.screens?.length || 0,
+            }}
+          />
         </div>
 
         <div
@@ -601,22 +652,31 @@ export function BlueprintOutput({
           role="tabpanel"
           aria-labelledby={`blueprint-tab-${activeTab}`}
           className="blueprint-content"
-          key={activeTab}
         >
-          {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
-          {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
-          {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
-          {activeTab === "ui" && <UiPanel blueprint={blueprint} />}
-          {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
-          {activeTab === "diagrams" && (
-            <Suspense
-              fallback={<p className="p-8 text-zinc-400">Loading diagrams…</p>}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeTab}
+              initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={{ duration: reducedMotion ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
             >
-              <DiagramsPanel blueprint={blueprint} />
-            </Suspense>
-          )}
+              {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
+              {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
+              {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
+              {activeTab === "ui" && <UiPanel blueprint={blueprint} />}
+              {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
+              {activeTab === "diagrams" && (
+                <Suspense
+                  fallback={<p className="p-8 text-zinc-400">Loading diagrams…</p>}
+                >
+                  <DiagramsPanel blueprint={blueprint} />
+                </Suspense>
+              )}
 
-          {activeTab === "effort" && <EffortPanel blueprint={blueprint} />}
+              {activeTab === "effort" && <EffortPanel blueprint={blueprint} />}
+            </motion.div>
+          </AnimatePresence>
         </div>
         {refinement && isOwner && (
           <RefinementChat

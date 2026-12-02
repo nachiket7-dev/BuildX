@@ -226,10 +226,10 @@ export function generateArchDiagram(arch: Architecture): string {
   BE -.->|"Deployed on"| HOST
   DB -.->|"Hosted on"| HOST
 
-  style Client fill:#18181B,stroke:#14b8a6,color:#f4f4f5
-  style Server fill:#18181B,stroke:#2dd4bf,color:#f4f4f5
-  style Data fill:#18181B,stroke:#f59e0b,color:#f0f0f8
-  style Infra fill:#18181B,stroke:#60a5fa,color:#f0f0f8
+  style Client fill:#18181B,stroke:#7C7CF4,color:#F4F4F5
+  style Server fill:#18181B,stroke:#8F8FF7,color:#F4F4F5
+  style Data fill:#18181B,stroke:#6464E8,color:#F4F4F5
+  style Infra fill:#18181B,stroke:#9494A3,color:#F4F4F5
 `;
 }
 
@@ -237,50 +237,148 @@ export function generateArchDiagram(arch: Architecture): string {
  * Generate a Mermaid sequence diagram showing typical API request flow.
  */
 export function generateAPIFlow(endpoints: ApiEndpoint[]): string {
-  // Pick a representative set of endpoints (max 8) covering different methods
+  if (!endpoints || endpoints.length === 0) {
+    return `sequenceDiagram
+  autonumber
+  participant U as User
+  participant FE as Frontend
+  participant API as Backend API
+  participant DB as Database
+  U->>FE: Open application
+  FE->>API: GET /api/health
+  API->>DB: Verify connection
+  DB-->>API: Ready
+  API-->>FE: 200 OK
+  FE-->>U: Render workspace`;
+  }
+
+  // Pick a concise representative set of endpoints (max 5) covering distinct methods and auth flows
   const selected: ApiEndpoint[] = [];
   const methodsSeen = new Set<string>();
 
-  // First pass: one of each method
   for (const ep of endpoints) {
-    if (!methodsSeen.has(ep.method) && selected.length < 8) {
+    const m = (ep.method || 'GET').toUpperCase();
+    if (!methodsSeen.has(m) && selected.length < 5) {
       selected.push(ep);
-      methodsSeen.add(ep.method);
+      methodsSeen.add(m);
     }
   }
 
-  // Second pass: fill up to 8 with auth-required endpoints
   for (const ep of endpoints) {
-    if (selected.length >= 8) break;
+    if (selected.length >= 5) break;
     if (ep.auth && !selected.includes(ep)) {
       selected.push(ep);
     }
   }
 
+  for (const ep of endpoints) {
+    if (selected.length >= 5) break;
+    if (!selected.includes(ep)) {
+      selected.push(ep);
+    }
+  }
+
   let diagram = `sequenceDiagram
-  participant U as User/Browser
+  autonumber
+  participant U as User
   participant FE as Frontend
   participant API as Backend API
   participant DB as Database
 `;
 
   for (const ep of selected) {
-    const desc = escapeMermaid(ep.description);
-    diagram += `\n  Note over U,FE: ${ep.method} ${escapeMermaid(ep.path)}\n`;
-    diagram += `  U->>FE: ${desc}\n`;
-    diagram += `  FE->>API: ${ep.method} ${escapeMermaid(ep.path)}\n`;
+    const method = (ep.method || 'GET').toUpperCase();
+    const path = truncateSequenceLabel(escapeSequenceText(ep.path || '/api'), 38);
+    const desc = truncateSequenceLabel(
+      escapeSequenceText(ep.description || `${method} ${path}`),
+      44
+    );
+
+    diagram += `\n  rect rgba(124, 124, 244, 0.06)\n`;
+    diagram += `    Note over U,API: ${method} ${path}\n`;
+    diagram += `    U->>FE: ${desc}\n`;
+    diagram += `    FE->>API: ${method} ${path}\n`;
 
     if (ep.auth) {
-      diagram += `  API->>API: Verify Auth Token\n`;
+      diagram += `    API->>API: Verify auth session\n`;
     }
 
-    diagram += `  API->>DB: Query\n`;
-    diagram += `  DB-->>API: Result\n`;
-    diagram += `  API-->>FE: JSON Response\n`;
-    diagram += `  FE-->>U: Update UI\n`;
+    diagram += `    API->>DB: ${method === 'GET' ? 'Query records' : method === 'DELETE' ? 'Delete record' : 'Persist changes'}\n`;
+    diagram += `    DB-->>API: Result\n`;
+    diagram += `    API-->>FE: JSON response\n`;
+    diagram += `    FE-->>U: Update view\n`;
+    diagram += `  end\n`;
   }
 
   return diagram;
+}
+
+/** Normalize LLM-generated or saved Mermaid syntax before parsing. */
+export function cleanMermaidChart(chart: string): string {
+  if (!chart) return '';
+
+  let normalized = chart.trim();
+  if (
+    (normalized.startsWith('"') && normalized.endsWith('"')) ||
+    (normalized.startsWith("'") && normalized.endsWith("'"))
+  ) {
+    try {
+      const unquoted = JSON.parse(normalized);
+      if (typeof unquoted === 'string') normalized = unquoted;
+    } catch {
+      normalized = normalized.slice(1, -1);
+    }
+  }
+
+  normalized = normalized
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '  ')
+    .replace(/\r\n/g, '\n')
+    .replace(/^```mermaid\s*/i, '')
+    .replace(/^```\s*/, '')
+    .replace(/```\s*$/, '')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .trim();
+
+  const headerMatch = normalized.match(
+    /^(sequenceDiagram|erDiagram|flowchart\s+\w+|graph\s+\w+)/m
+  );
+  if (headerMatch && headerMatch.index && headerMatch.index > 0) {
+    normalized = normalized.slice(headerMatch.index).trim();
+  }
+
+  if (/^sequenceDiagram\b/m.test(normalized)) {
+    normalized = normalized
+      .split('\n')
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('%%')) return line;
+        // Strip sequence-breaking semicolons inside message/note payloads cleanly
+        if (/(->>|-->>|->|-->|Note\s+)/.test(trimmed)) {
+          return line.replace(/;/g, ',');
+        }
+        return line;
+      })
+      .join('\n');
+  }
+
+  return normalized;
+}
+
+function truncateSequenceLabel(str: string, maxLen: number): string {
+  if (str.length <= maxLen) return str;
+  return `${str.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function escapeSequenceText(str: string): string {
+  if (!str) return '';
+  return str
+    .replace(/["`]/g, "'")
+    .replace(/[;[\]{}()#&<>]/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** Escape special characters that break Mermaid syntax */
@@ -288,7 +386,8 @@ function escapeMermaid(str: string): string {
   if (!str) return '';
   return str
     .replace(/"/g, "'")
-    .replace(/[[\]{}()#&]/g, ' ')
-    .replace(/\n/g, ' ')
+    .replace(/[;[\]{}()#&<>]/g, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 }

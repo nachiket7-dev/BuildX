@@ -1,27 +1,30 @@
 export function BlueprintCardSkeleton() {
   return (
-    <div className="p-5 rounded-2xl bg-[#111113]/90 border border-white/[0.08] flex flex-col justify-between h-[240px] animate-pulse" aria-hidden>
-      <div>
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div className="h-3.5 w-1/3 bg-white/10 rounded" />
-          <div className="flex gap-1.5">
-            <div className="h-4 w-14 bg-indigo-500/20 rounded-full" />
-            <div className="h-4 w-12 bg-white/10 rounded-full" />
-          </div>
-        </div>
-        <div className="h-3 w-full bg-white/5 rounded mb-2" />
-        <div className="h-3 w-4/5 bg-white/5 rounded mb-4" />
-        <div className="grid grid-cols-3 gap-2 p-2 rounded-xl bg-white/[0.02] border border-white/[0.04] mb-3">
-          <div className="h-3 bg-white/10 rounded" />
-          <div className="h-3 bg-white/10 rounded" />
-          <div className="h-3 bg-white/10 rounded" />
+    <div
+      className="rounded-xl bg-surface-1 border border-default flex flex-col justify-between min-h-[340px] overflow-hidden"
+      aria-hidden
+    >
+      <div className="p-5 bg-bg-surface2/60 border-b border-default">
+        <div className="skeleton h-2.5 w-24 rounded mb-4" />
+        <div className="grid grid-cols-3 gap-2.5">
+          <div className="skeleton h-14 rounded-lg" />
+          <div className="skeleton h-14 rounded-lg" />
+          <div className="skeleton h-14 rounded-lg" />
         </div>
       </div>
-      <div className="pt-3 border-t border-white/[0.06] flex justify-between items-center">
-        <div className="h-3 w-16 bg-white/5 rounded" />
-        <div className="flex gap-2">
-          <div className="h-6 w-16 bg-white/5 rounded-lg" />
-          <div className="h-6 w-16 bg-indigo-500/20 rounded-lg" />
+      <div className="p-5 flex-1 flex flex-col justify-between">
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="skeleton h-3 w-20 rounded" />
+            <div className="skeleton h-3 w-24 rounded" />
+          </div>
+          <div className="skeleton h-5 w-2/3 rounded mb-2.5" />
+          <div className="skeleton h-3.5 w-full rounded mb-1.5" />
+          <div className="skeleton h-3.5 w-4/5 rounded" />
+        </div>
+        <div className="pt-4 mt-4 border-t border-default flex justify-between items-center gap-2">
+          <div className="skeleton h-8 w-28 rounded-lg" />
+          <div className="skeleton h-8 w-24 rounded-lg" />
         </div>
       </div>
     </div>

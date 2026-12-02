@@ -3,19 +3,14 @@ import React, {
   useRef,
   useEffect,
   useLayoutEffect,
-  useCallback,
 } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronUp,
   Send,
-  AlertTriangle,
-  Wrench,
-  X,
   Sparkles,
 } from "./ui/icons";
-import { motion, AnimatePresence } from "framer-motion";
-import { useVFS } from "../context/VFSContext";
+import { motion } from "framer-motion";
 import type { ChatMessage } from "../hooks/useRefinement";
 import type { Blueprint } from "../lib/types";
 import {
@@ -98,7 +93,7 @@ function resolveSuggestions(blueprint?: Blueprint): string[] {
   ];
 }
 
-const SHELL_TRANSITION_MS = 320;
+const SHELL_TRANSITION_MS = 360;
 
 interface ConversationTurn {
   user: ChatMessage;
@@ -142,7 +137,7 @@ function useAnchorBounds(
     const observer = new ResizeObserver(update);
     observer.observe(el);
 
-    const shell = el.closest(".app-shell-content");
+    const shell = el.closest(".app-shell__main");
     if (shell) {
       observer.observe(shell);
       shell.addEventListener("transitionend", update);
@@ -201,9 +196,6 @@ export function RefinementChat({
   const [input, setInput] = useState("");
   const [mounted, setMounted] = useState(false);
 
-  const [sandboxError, setSandboxError] = useState<string | null>(null);
-  const [isAutoFixing, setIsAutoFixing] = useState(false);
-
   const inputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -226,56 +218,6 @@ export function RefinementChat({
   }, [mounted, anchorRef]);
 
   const anchorBounds = useAnchorBounds(anchorRef, layoutSyncKey);
-  const vfs = useVFS();
-
-  // Buffer code during streaming and stage complete diff to VFS once streaming completes
-  const prevIsRefiningRef = useRef(isRefining);
-
-  useEffect(() => {
-    // When refinement finishes (transitions from true to false), parse full buffered code
-    if (prevIsRefiningRef.current && !isRefining && messages.length > 0) {
-      const lastMsg = messages[messages.length - 1];
-      if (lastMsg && lastMsg.role === "assistant" && lastMsg.content) {
-        const codeBlockRegex =
-          /(?:(?:###|##|#|\*\*|File:?|\/\/)\s*[`*]?([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)[`*]?\s*\n\s*)?```(?:[a-zA-Z0-9_-]+)?(?:\s+(?:filepath:?|path:?|file:?)?\s*([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+))?\s*(?:\n\s*(?:\/\/|\/\*|#)\s*(?:filepath:?|path:?|file:?)?\s*([a-zA-Z0-9_\-./\\]+\.[a-zA-Z0-9]+)(?:\s*\*\/)?)?\n([\s\S]*?)```/gi;
-        let match;
-        while ((match = codeBlockRegex.exec(lastMsg.content)) !== null) {
-          const rawPath =
-            match[1]?.trim() || match[2]?.trim() || match[3]?.trim();
-          const code = match[4]?.trim();
-          if (rawPath && code) {
-            const matchingKey = Object.keys(vfs.files).find(
-              (k) =>
-                k === rawPath ||
-                k.endsWith(`/${rawPath}`) ||
-                rawPath.endsWith(`/${k}`) ||
-                k.split("/").pop() === rawPath,
-            );
-            const targetPath = matchingKey || rawPath;
-            vfs.stageDiff(targetPath, code);
-            vfs.setActiveFile(targetPath);
-          }
-        }
-      }
-    }
-    prevIsRefiningRef.current = isRefining;
-  }, [isRefining, messages, vfs]);
-
-  // Listen for external stage diff window messages
-  useEffect(() => {
-    const handleStageEvent = (e: MessageEvent) => {
-      if (
-        e.data?.type === "BUILDX_STAGE_FILE_DIFF" &&
-        e.data.filePath &&
-        e.data.incomingCode
-      ) {
-        vfs.stageDiff(e.data.filePath, e.data.incomingCode);
-        vfs.setActiveFile(e.data.filePath);
-      }
-    };
-    window.addEventListener("message", handleStageEvent);
-    return () => window.removeEventListener("message", handleStageEvent);
-  }, [vfs]);
 
   useEffect(() => {
     setMounted(true);
@@ -291,73 +233,6 @@ export function RefinementChat({
     }
   }, [messages, isRefining]);
 
-  const triggerAutoFix = useCallback(
-    (promptText: string) => {
-      if (isRefining || isAutoFixing) return;
-      setIsAutoFixing(true);
-      setIsExpanded(true);
-      const fullPrompt =
-        promptText.startsWith("Fix ") || promptText.startsWith("[AUTO-FIX")
-          ? promptText
-          : `[AUTO-FIX DISPATCH] Fix sandbox execution error: ${promptText}`;
-      onSend(fullPrompt);
-      setTimeout(() => {
-        setIsAutoFixing(false);
-        setSandboxError(null);
-      }, 2000);
-    },
-    [isRefining, isAutoFixing, onSend],
-  );
-
-  // Listen for sandbox errors and autofix triggers from live preview iframe postMessage & window events
-  useEffect(() => {
-    function handleMessage(event: MessageEvent) {
-      if (event.data?.type === "BUILDX_SANDBOX_ERROR") {
-        const errPayload = event.data.error;
-        const msg =
-          typeof errPayload === "string"
-            ? errPayload
-            : errPayload?.message || "Runtime execution error captured";
-        setSandboxError(msg);
-      } else if (event.data?.type === "BUILDX_TRIGGER_AUTO_FIX") {
-        const err = event.data.error;
-        const prompt =
-          event.data.prompt ||
-          (err
-            ? `Fix runtime preview error in file ${err.path || "active component"}: ${err.message || err}${err.line ? ` at line ${err.line}` : ""}`
-            : sandboxError
-              ? `Fix sandbox execution error: ${sandboxError}`
-              : null);
-        if (prompt) {
-          triggerAutoFix(prompt);
-        }
-      }
-    }
-
-    function handleCustomAutoFix(e: Event) {
-      if (isRefining || isAutoFixing) return;
-      const customEvent = e as CustomEvent;
-      const detail = customEvent.detail;
-      const prompt =
-        detail?.message ||
-        detail?.prompt ||
-        (detail?.error
-          ? `Fix runtime preview error in file ${detail.error.path || "active component"}: ${detail.error.message || detail.error}${detail.error.line ? ` at line ${detail.error.line}` : ""}`
-          : null);
-      if (prompt) {
-        triggerAutoFix(prompt);
-      }
-    }
-
-    window.addEventListener("message", handleMessage);
-    window.addEventListener("buildx:trigger-autofix", handleCustomAutoFix);
-
-    return () => {
-      window.removeEventListener("message", handleMessage);
-      window.removeEventListener("buildx:trigger-autofix", handleCustomAutoFix);
-    };
-  }, [sandboxError, isRefining, isAutoFixing, triggerAutoFix]);
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isRefining) return;
@@ -365,11 +240,18 @@ export function RefinementChat({
     setInput("");
   };
 
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    return () => clearTimeout(focusTimerRef.current);
+  }, []);
+
   const handleSuggestion = (suggestionText: string) => {
     if (isRefining) return;
     setInput(suggestionText);
     setIsExpanded(true);
-    setTimeout(() => inputRef.current?.focus(), 50);
+    clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 50);
   };
 
   const suggestions = resolveSuggestions(blueprint);
@@ -383,86 +265,71 @@ export function RefinementChat({
       variants={commandDockVariants}
       initial="hidden"
       animate="show"
-      className={`refine-chat pointer-events-auto bg-[#111113]/90 backdrop-blur-xl border border-white/10 rounded-2xl p-3.5 space-y-3 shadow-2xl relative overflow-hidden transition-all duration-200 ${
+      className={`refine-chat pointer-events-auto bg-bg-surface/95 backdrop-blur-xl border border-default rounded-2xl p-3.5 shadow-2xl relative overflow-hidden transition-all duration-200 ${
         isExpanded
-          ? "border-indigo-500/30 ring-1 ring-indigo-500/20"
-          : "hover:border-white/20"
+          ? "border-accent/40 ring-1 ring-accent/20"
+          : "hover:border-strong"
       }`}
     >
-      {/* Sandbox Error Interceptor Bar */}
-      <AnimatePresence>
-        {sandboxError && (
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            className="flex items-center justify-between p-2.5 bg-red-950/90 border-b border-red-500/30 text-xs font-mono text-red-200"
-          >
-            <div className="flex items-center gap-2 truncate">
-              <AlertTriangle size={14} className="text-red-400 shrink-0" />
-              <span className="truncate">Sandbox error: {sandboxError}</span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => triggerAutoFix(sandboxError)}
-                disabled={isAutoFixing || isRefining}
-                className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-sans font-semibold text-xs flex items-center gap-1 transition-all"
-              >
-                <Wrench size={11} />
-                <span>Ask agent to repair</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSandboxError(null)}
-                className="text-neutral-400 hover:text-white"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Dock Bar / Toggle */}
-      <div className="flex items-center justify-between px-4 py-3 bg-black/40 border-b border-white/[0.06]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-black/40 border-b border-white/[0.06]">
         <button
           type="button"
           onClick={() => {
             const next = !isExpanded;
             setIsExpanded(next);
             if (next) {
-              setTimeout(() => inputRef.current?.focus(), 100);
+              clearTimeout(focusTimerRef.current);
+              focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 100);
             }
           }}
-          className="flex-1 flex items-center justify-between gap-3 text-left group cursor-pointer border-0 bg-transparent p-0 outline-none"
+          className="flex-1 flex items-center justify-between gap-3 text-left group cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-accent rounded-md"
           aria-expanded={isExpanded}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 group-hover:scale-105 transition-transform shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-accent-muted border border-accent/30 flex items-center justify-center text-accent-hover group-hover:scale-105 transition-transform shrink-0">
               <Sparkles size={14} />
             </div>
-            <span className="font-sans text-xs font-semibold text-neutral-200 group-hover:text-white transition-colors truncate">
+            <span className="font-sans text-xs font-semibold text-zinc-200 group-hover:text-white transition-colors truncate">
               Refine this blueprint
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {messages.length > 0 && (
-              <span className="font-mono text-xs px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium tracking-tight">
+              <span className="font-mono text-xs px-2.5 py-0.5 rounded-full bg-accent-muted text-accent-hover border border-accent/30 font-medium tracking-tight">
                 {messages.length} message{messages.length !== 1 ? "s" : ""}
               </span>
             )}
-            <div className="p-1 rounded-lg hover:bg-white/[0.08] text-neutral-400 group-hover:text-white transition-colors flex items-center justify-center">
+            <div className="p-1 rounded-lg hover:bg-white/[0.08] text-zinc-400 group-hover:text-white transition-colors flex items-center justify-center">
               <ChevronUp
                 size={15}
                 strokeWidth={2}
-                className={`transition-transform duration-300 ${isExpanded ? "rotate-180 text-indigo-400" : ""}`}
+                className={`transition-transform duration-300 ${isExpanded ? "rotate-180 text-accent-hover" : ""}`}
                 aria-hidden
               />
             </div>
           </div>
         </button>
+
+        {!isExpanded && messages.length === 0 && (
+          <div className="hidden md:flex items-center gap-1.5 overflow-x-auto">
+            {suggestions.slice(0, 2).map((s) => (
+              <button
+                key={s}
+                type="button"
+                disabled={isRefining}
+                onClick={() => {
+                  setIsExpanded(true);
+                  handleSuggestion(s);
+                }}
+                className="px-2.5 py-1 rounded-full text-[11px] bg-white/5 hover:bg-accent-muted border border-white/10 hover:border-accent/40 text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
 
         {messages.length > 0 && isExpanded && (
           <button
@@ -471,7 +338,7 @@ export function RefinementChat({
               e.stopPropagation();
               onClear();
             }}
-            className="ml-3 px-2 py-1 text-[10px] font-sans text-neutral-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
+            className="ml-3 px-2 py-1 text-[11px] font-sans text-zinc-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
             title="Clear chat"
           >
             Clear
@@ -481,7 +348,7 @@ export function RefinementChat({
 
       {/* Timeline Event Feed */}
       <div
-        className="refine-chat__collapse overflow-hidden transition-all duration-300"
+        className={`refine-chat__collapse overflow-hidden transition-all duration-300 ${isExpanded ? "mt-3" : ""}`}
         aria-hidden={!isExpanded}
         ref={(node) => {
           if (node) node.inert = !isExpanded;
@@ -496,7 +363,7 @@ export function RefinementChat({
               variants={timelineContainer}
               initial="hidden"
               animate="show"
-              className="timeline-feed border-l border-white/10 ml-4 pl-4 space-y-6 font-sans text-xs"
+              className="border-l border-white/10 ml-3 pl-4 space-y-6 font-sans text-xs"
             >
               {conversationTurns.map((turn, turnIndex) => (
                 <div
@@ -506,16 +373,16 @@ export function RefinementChat({
                   {/* User Question Node */}
                   <motion.div
                     variants={timelineNodeSlide}
-                    className="timeline-node relative"
+                    className="timeline-entry relative"
                   >
-                    <div className="flex items-center gap-2 mb-1.5 text-[10px] text-zinc-400">
-                      <span className="font-mono text-[10px] text-indigo-400 font-semibold">
+                    <div className="flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400">
+                      <span className="font-mono text-[11px] text-accent-hover font-semibold">
                         You
                       </span>
-                      <span className="text-zinc-600">•</span>
+                      <span className="text-zinc-500">•</span>
                       <span>Request #{turnIndex + 1}</span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-indigo-950/40 border border-indigo-500/20 text-neutral-200 leading-relaxed font-sans text-xs">
+                    <div className="p-3.5 rounded-xl bg-accent-muted border border-accent/25 text-zinc-100 leading-relaxed font-sans text-[13px]">
                       {turn.user.content}
                     </div>
                   </motion.div>
@@ -524,10 +391,10 @@ export function RefinementChat({
                   {turn.assistant ? (
                     <motion.div
                       variants={timelineNodeSlide}
-                      className="timeline-node relative"
+                      className="timeline-entry relative"
                     >
-                      <div className="text-xs text-zinc-400 mb-2">BuildX</div>
-                      <div className="p-3.5 rounded-xl bg-[#111113] border border-white/10 text-neutral-300 leading-relaxed font-sans text-xs">
+                      <div className="text-[11px] text-zinc-400 mb-1.5">BuildX</div>
+                      <div className="p-3.5 rounded-xl bg-surface-1 border border-default text-zinc-200 leading-relaxed font-sans text-[13px]">
                         {turn.assistant.content}
                       </div>
                     </motion.div>
@@ -535,9 +402,9 @@ export function RefinementChat({
                     isRefining ? (
                     <motion.div
                       variants={timelineNodeSlide}
-                      className="timeline-node relative"
+                      className="timeline-entry relative"
                     >
-                      <div className="p-3 rounded-xl border border-zinc-800 text-zinc-300" role="status">
+                      <div className="p-3 rounded-xl border border-default text-zinc-300" role="status">
                         {progress || 'Refinement in progress. Waiting for the saved result…'}
                       </div>
                     </motion.div>
@@ -546,12 +413,12 @@ export function RefinementChat({
               ))}
               <div ref={messagesEndRef} />
 
-              {/* CRITICAL: Clearance spacer so content never collides with sticky input bar */}
-              <div className="h-36 w-full pointer-events-none" />
+              {/* Clearance spacer above sticky composer */}
+              <div className="h-8 sm:h-10 w-full pointer-events-none" />
             </motion.div>
           ) : (
             <div className="refine-chat__suggestions p-2.5 space-y-1.5">
-              <span className="font-sans text-[9px] uppercase tracking-widest text-zinc-500 font-semibold block select-none">
+              <span className="font-sans text-[11px] uppercase tracking-wider text-zinc-400 font-semibold block select-none">
                 TRY SAYING
               </span>
               <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar pb-1 whitespace-nowrap">
@@ -561,7 +428,7 @@ export function RefinementChat({
                     type="button"
                     onClick={() => handleSuggestion(s)}
                     disabled={isRefining}
-                    className="bg-white/5 hover:bg-indigo-500/10 border border-white/10 hover:border-indigo-500/30 text-zinc-300 hover:text-indigo-300 font-sans text-xs px-2.5 py-1 rounded-md transition-all shrink-0 cursor-pointer text-left border-0 outline-none tracking-tight"
+                    className="bg-white/5 hover:bg-accent-muted border border-default hover:border-accent/40 text-zinc-300 hover:text-white font-sans text-xs px-2.5 py-1.5 rounded-md transition-all shrink-0 cursor-pointer text-left tracking-tight disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {s}
                   </button>
@@ -576,17 +443,23 @@ export function RefinementChat({
       {isExpanded && (
         <form
           onSubmit={handleSubmit}
-          className="bg-[#0A0A0B]/90 border-t border-white/10 pt-2.5 sticky bottom-0 z-10 backdrop-blur-xl"
+          className="bg-bg/95 border-t border-default pt-3 mt-2 sticky bottom-0 z-10 backdrop-blur-xl"
         >
-          <div className="h-10 flex items-center gap-2">
-            <div className="text-xs font-sans px-2.5 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-lg shrink-0 flex items-center gap-1.5 font-semibold select-none h-full tracking-tight font-sans">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          <div className="min-h-[40px] flex flex-wrap sm:flex-nowrap items-center gap-2">
+            <div className="hidden sm:flex text-xs font-sans px-2.5 py-1 bg-surface-2 border border-default text-zinc-300 rounded-lg shrink-0 items-center gap-1.5 font-medium select-none min-h-[36px] tracking-tight">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${isRefining ? "bg-accent animate-pulse" : "bg-accent"}`}
+                aria-hidden
+              />
               Blueprint refinement
             </div>
 
             <input
+              id="blueprint-refinement-input"
+              name="refinementInstructions"
               ref={inputRef}
               type="text"
+              aria-label="Refinement instructions"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={isRefining}
@@ -596,20 +469,28 @@ export function RefinementChat({
                   : 'e.g. "Add Stripe payment webhooks with idempotency"'
               }
               maxLength={500}
-              className="bg-black/60 border border-white/10 focus:border-indigo-500/50 text-white font-sans text-xs px-3 py-2 rounded-lg flex-1 h-full focus:outline-none placeholder:text-zinc-600 outline-none transition-all"
+              className="bg-surface-0 border border-default focus:border-accent/60 text-white font-sans text-xs px-3 py-2 min-h-[36px] rounded-lg flex-1 min-w-[180px] placeholder:text-zinc-400 transition-all"
             />
 
-            {isRefining && onStop && <button type="button" onClick={onStop}>Stop request</button>}
+            {isRefining && onStop && (
+              <button
+                type="button"
+                className="ui-button ui-button--secondary ui-button--sm shrink-0 min-h-[36px]"
+                onClick={onStop}
+              >
+                Stop request
+              </button>
+            )}
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               type="submit"
               disabled={!input.trim() || isRefining}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white font-sans text-xs font-semibold px-3.5 h-full rounded-lg transition-all shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 gap-1.5"
+              className="bg-accent hover:bg-accent-hover text-[#0A0A0B] font-sans text-xs font-semibold px-3.5 py-2 min-h-[36px] rounded-lg transition-all shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
               aria-label={isRefining ? "Refining" : "Send refinement"}
             >
               {isRefining ? (
-                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                <span className="w-3.5 h-3.5 border-2 border-[#0A0A0B]/30 border-t-[#0A0A0B] rounded-full animate-spin" />
               ) : (
                 <>
                   <span>Send</span>

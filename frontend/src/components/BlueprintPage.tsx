@@ -1,10 +1,12 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import {
+  Link,
   useParams,
   useNavigate,
   useOutletContext,
   useSearchParams,
 } from "react-router-dom";
+import { Button } from "./ui/Button";
 import { useQueryClient } from "@tanstack/react-query";
 import { CreateProjectForm } from "./CreateProjectForm";
 import { StreamingView } from "./StreamingView";
@@ -57,6 +59,7 @@ export function BlueprintPage() {
   );
   const [modelUsed, setModelUsed] = useState<string | null>(null);
   const [loadedId, setLoadedId] = useState<string | null>(null);
+  const wasStreamingRef = useRef(false);
   const blueprintContentKey = `${blueprint?.appName ?? ""}:${blueprint?.schema?.length ?? 0}:${blueprint?.endpoints?.length ?? 0}`;
 
   const activeBlueprint = refinedBlueprint ?? blueprint;
@@ -106,14 +109,14 @@ export function BlueprintPage() {
   useEffect(() => {
     if (!routeId) {
       loadAttemptRef.current = null;
-      if (loadedId && !isStreaming) {
+      if (loadedId !== null && !isStreaming) {
         cancel();
         reset();
         setRefinedBlueprint(null);
         setModelUsed(null);
-        clearHistory();
         setLoadedId(null);
         celebratedRef.current = false;
+        wasStreamingRef.current = false;
       }
       return;
     }
@@ -150,6 +153,7 @@ export function BlueprintPage() {
     setModelUsed(null);
     setLoadedId(routeId);
     celebratedRef.current = false;
+    wasStreamingRef.current = false;
     loadSaved(routeId);
   }, [
     routeId,
@@ -206,8 +210,21 @@ export function BlueprintPage() {
   }, [activeBlueprint?.modelUsed, loadedId]);
 
   useEffect(() => {
-    if (isComplete && activeBlueprint && !celebratedRef.current && modelUsed) {
+    if (isStreaming) {
+      wasStreamingRef.current = true;
+    }
+  }, [isStreaming]);
+
+  useEffect(() => {
+    if (
+      isComplete &&
+      activeBlueprint &&
+      !celebratedRef.current &&
+      modelUsed &&
+      wasStreamingRef.current
+    ) {
       celebratedRef.current = true;
+      wasStreamingRef.current = false;
       toast(
         `"${activeBlueprint.appName}" is ready — explore tabs or refine below`,
         "success",
@@ -329,6 +346,34 @@ export function BlueprintPage() {
                 }}
               />
             </>
+          )}
+          {viewKey === "empty" && (
+            <div className="route-loading" role="status">
+              <h1>Unable to open blueprint</h1>
+              <p>
+                {error ||
+                  "This blueprint could not be loaded or is no longer available."}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {routeId && (
+                  <Button
+                    variant="primary"
+                    onClick={() => {
+                      loadAttemptRef.current = null;
+                      void loadSaved(routeId);
+                    }}
+                  >
+                    Try again
+                  </Button>
+                )}
+                <Link className="ui-button ui-button--secondary" to="/gallery">
+                  Browse gallery
+                </Link>
+                <Link className="ui-button ui-button--ghost" to="/create">
+                  Back to studio
+                </Link>
+              </div>
+            </div>
           )}
         </PageTransition>
       </main>

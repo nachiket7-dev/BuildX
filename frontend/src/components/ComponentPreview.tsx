@@ -159,6 +159,8 @@ export default function ComponentPreview() {
           {GENERATION_STAGES.map((item, index) => (
             <Button
               key={item.agent}
+              variant={stage === index ? "primary" : "secondary"}
+              size="sm"
               onClick={() => setStage(index)}
               aria-pressed={stage === index}
             >
@@ -183,8 +185,10 @@ export default function ComponentPreview() {
         title="Component dialog"
         description="Focus stays in this dialog until you close it."
       >
-        <Input label="Name" />
-        <Button onClick={() => setOpen(false)}>Done</Button>
+        <div className="space-y-4">
+          <Input label="Name" />
+          <Button onClick={() => setOpen(false)}>Done</Button>
+        </div>
       </Modal>
     </main>
   );

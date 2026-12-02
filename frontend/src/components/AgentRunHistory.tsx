@@ -3,6 +3,8 @@ import { useVFS } from "../context/VFSContext";
 import { useAuth } from "../hooks/useAuth";
 import { jobClient, queuedJobsEnabled } from "../lib/jobClient";
 import { getAuthHeaders } from "../lib/api";
+import { Button } from "./ui/Button";
+import { ChevronRight } from "./ui/icons";
 
 interface Run {
   id: string;
@@ -25,6 +27,7 @@ export function AgentRunHistory({
   const { user } = useAuth();
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState("");
+  const [isOpen, setIsOpen] = useState(false);
   const pending = useRef(new Set<string>());
   const restored = useRef(new Set<string>());
   const { stageDiff, isAgentExecuting, stagedDiffs, files } = useVFS();
@@ -78,6 +81,7 @@ export function AgentRunHistory({
     },
     [blueprintId, stageDiff, user],
   );
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
   useEffect(() => {
     const controller = new AbortController();
     let busy = false;
@@ -123,18 +127,41 @@ export function AgentRunHistory({
         busy = false;
       }
     };
+    refreshRef.current = refresh;
     void refresh();
-    const timer = setInterval(refresh, 5000);
     return () => {
-      clearInterval(timer);
       controller.abort();
     };
   }, [blueprintId, isAgentExecuting, restore, user]);
+
+  const hasActiveRun = runs.some((run) => run.status === "running" || run.status === "queued");
+  useEffect(() => {
+    if (!hasActiveRun && !isAgentExecuting && !isOpen) return;
+    const timer = setInterval(() => {
+      void refreshRef.current();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [hasActiveRun, isAgentExecuting, isOpen]);
+
   if (!runs.length && !error) return null;
   return (
-    <details className="agent-run-details">
-      <summary>Run history · {runs.length}</summary>
-      {error && <p role="alert">{error}</p>}
+    <details
+      className="agent-run-details"
+      open={isOpen}
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <ChevronRight size={12} aria-hidden />
+        <span>Run history · {runs.length}</span>
+      </summary>
+      {error && (
+        <p
+          role="alert"
+          className="mt-2 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-2 text-xs text-red-300"
+        >
+          {error}
+        </p>
+      )}
       {runs.map((run) => (
         <article
           className="agent-message agent-message--assistant"
@@ -143,42 +170,61 @@ export function AgentRunHistory({
           <div className="agent-message-author">
             {run.status === 'queued' && run.nextAttemptAt ? 'Waiting for AI capacity' : run.status} · {new Date(run.updatedAt).toLocaleString()}
           </div>
-          {run.status === 'queued' && run.nextAttemptAt && <p>Retry scheduled for {new Date(run.nextAttemptAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. You can leave this page and reconnect later.</p>}
+          {run.status === 'queued' && run.nextAttemptAt && (
+            <p className="mt-1 text-xs text-zinc-400">
+              Retry scheduled for {new Date(run.nextAttemptAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. You can leave this page and reconnect later.
+            </p>
+          )}
           <p className="agent-message-content">{run.prompt.slice(0, 160)}</p>
-          {run.error && !(run.status === 'queued' && run.nextAttemptAt) && <p>{run.error}</p>}
-          {run.id.startsWith('job:') && (run.status === 'queued' || run.status === 'running') && (
-            <button type="button" onClick={() => {
-              void fetch(`${base}/api/agent/${blueprintId}/jobs/${run.id.slice(4)}/cancel`, {method:'POST',headers:getAuthHeaders(),body:'{}'})
-                .then(async response => {
-                  if (!response.ok) throw new Error('Could not stop the job. Try again.');
-                  const data = await response.json();
-                  if (!data.cancelled) throw new Error('Job already finished. Refresh history to retrieve its result.');
-                  if (user) {
-                    jobClient(user.id).acknowledge(`workspace:${blueprintId}`,run.id.slice(4),run.requestKey);
-                  }
-                  setRuns(previous=>previous.map(item=>item.id===run.id?{...item,status:'cancelled',resumable:false}:item));
-                  setError('');
-                }).catch(err=>setError(err.message));
-            }}>Stop job</button>
+          {run.error && !(run.status === 'queued' && run.nextAttemptAt) && (
+            <p className="mt-1.5 text-xs text-red-300" role="alert">{run.error}</p>
           )}
-          {run.status === "completed" && (
-            <button
-              type="button"
-              disabled={isAgentExecuting || Object.keys(stagedDiffs).length > 0}
-              onClick={() => void restore(run.id)}
-            >
-              Review saved changes
-            </button>
-          )}
-          {run.resumable && (run.id.startsWith("job:") || run.status !== "running") && (
-            <button
-              type="button"
-              disabled={isAgentExecuting || Object.keys(stagedDiffs).length > 0}
-              onClick={() => onResume(run.id, run.prompt)}
-            >
-              {run.id.startsWith("job:") ? "Reconnect to job" : "Resume checkpoint"}
-            </button>
-          )}
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {run.id.startsWith('job:') && (run.status === 'queued' || run.status === 'running') && (
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  void fetch(`${base}/api/agent/${blueprintId}/jobs/${run.id.slice(4)}/cancel`, {method:'POST',headers:getAuthHeaders(),body:'{}'})
+                    .then(async response => {
+                      if (!response.ok) throw new Error('Could not stop the job. Try again.');
+                      const data = await response.json();
+                      if (!data.cancelled) throw new Error('Job already finished. Refresh history to retrieve its result.');
+                      if (user) {
+                        jobClient(user.id).acknowledge(`workspace:${blueprintId}`,run.id.slice(4),run.requestKey);
+                      }
+                      setRuns(previous=>previous.map(item=>item.id===run.id?{...item,status:'cancelled',resumable:false}:item));
+                      setError('');
+                    }).catch(err=>setError(err.message));
+                }}
+              >
+                Stop job
+              </Button>
+            )}
+            {run.status === "completed" && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isAgentExecuting || Object.keys(stagedDiffs).length > 0}
+                onClick={() => void restore(run.id)}
+              >
+                Review saved changes
+              </Button>
+            )}
+            {run.resumable && (run.id.startsWith("job:") || run.status !== "running") && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={isAgentExecuting || Object.keys(stagedDiffs).length > 0}
+                onClick={() => onResume(run.id, run.prompt)}
+              >
+                {run.id.startsWith("job:") ? "Reconnect to job" : "Resume checkpoint"}
+              </Button>
+            )}
+          </div>
         </article>
       ))}
     </details>

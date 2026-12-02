@@ -1,12 +1,19 @@
-import React, { useState, useRef, useEffect } from "react";
-import type { Blueprint } from "../lib/types";
+import React, { lazy, Suspense, useState, useRef, useEffect, useMemo } from "react";
+import CodeMirror from "@uiw/react-codemirror";
+import { javascript } from "@codemirror/lang-javascript";
+import { sql } from "@codemirror/lang-sql";
+import NumberFlow from "@number-flow/react";
+import { Drawer } from "vaul";
+import type { Blueprint, HttpMethod, SchemaTable, UiScreen } from "../lib/types";
 import {
   methodClass,
   complexityColor,
   resolveFlowSteps,
   flowStepRole,
 } from "../lib/utils";
-import { CodeStudio } from "./CodeStudio";
+import { classifyColumnRole, deriveForeignKeys } from "../lib/schemaRelations";
+import { buildxEditorTheme, buildxExtensions } from "./theme/buildxTheme";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { SpotlightCard } from "./SpotlightCard";
 import {
   Lock,
@@ -38,7 +45,21 @@ import {
   Wrench,
   Layout,
   Send,
+  Check,
+  Copy,
+  Download,
+  Eye,
+  Link2,
+  X,
 } from "./ui/icons";
+
+const LazySchemaCanvas = lazy(() => import("./canvas/SchemaCanvas"));
+const LazyArchTopologyCanvas = lazy(() => import("./canvas/ArchTopologyCanvas"));
+const LazySchemaUISynthesizer = lazy(() =>
+  import("./preview/SchemaUISynthesizer").then((m) => ({
+    default: m.SchemaUISynthesizer,
+  })),
+);
 
 // ─── Shared ─────────────────────────────────────────────────
 
@@ -228,15 +249,34 @@ export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
 
 export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
   const [activeTab, setActiveTab] = useState<
-    "visual" | "sql" | "prisma" | "mongoose"
+    "visual" | "er" | "sql" | "prisma" | "mongoose"
   >("visual");
   const [copied, setCopied] = useState(false);
+  const [highlightedTable, setHighlightedTable] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    return () => clearTimeout(copyTimerRef.current);
+  }, []);
 
   const isMongo = (blueprint.architecture?.database || "")
     .toLowerCase()
     .includes("mongo");
-  const schemaItems = blueprint.schema || [];
+  const schemaItems = useMemo(
+    () => blueprint.schema || [],
+    [blueprint.schema],
+  );
   const entityLabel = isMongo ? "collections" : "tables";
+  const foreignKeys = useMemo(
+    () => deriveForeignKeys(schemaItems),
+    [schemaItems],
+  );
+
+  const jumpToTable = (tableName: string) => {
+    setHighlightedTable(tableName);
+    const target = document.getElementById(`schema-table-${tableName}`);
+    target?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
 
   const getSqlSchema = () => {
     if (blueprint.code?.sql && blueprint.code.sql.trim())
@@ -347,9 +387,10 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
           : "";
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(activeContent);
+    void navigator.clipboard?.writeText(activeContent);
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleDownload = () => {
@@ -373,42 +414,18 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
           // database schema · {schemaItems.length} {entityLabel}
         </SectionLabel>
 
-        {/* Tab switcher */}
-        <div
-          className="flex rounded-xl p-0.5 overflow-x-auto"
-          style={{
-            background: "var(--surface2)",
-            border: "1px solid var(--border)",
-            scrollbarWidth: "none",
-            msOverflowStyle: "none",
-          }}
-        >
-          {(
-            [
-              { id: "visual", label: "Visual Cards" },
-              { id: "sql", label: "SQL" },
-              { id: "prisma", label: "Prisma" },
-              { id: "mongoose", label: "Mongoose" },
-            ] as const
-          ).map((tabItem) => (
-            <button
-              key={tabItem.id}
-              onClick={() => setActiveTab(tabItem.id)}
-              aria-pressed={activeTab === tabItem.id}
-              className="px-3 py-1.5 rounded-lg font-sans text-[10px] font-medium transition-all duration-150 tracking-tight"
-              style={{
-                background:
-                  activeTab === tabItem.id
-                    ? "var(--accent-glow)"
-                    : "transparent",
-                color:
-                  activeTab === tabItem.id ? "var(--accent2)" : "var(--text3)",
-              }}
-            >
-              {tabItem.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedControl
+          ariaLabel="Schema view mode"
+          value={activeTab}
+          onChange={setActiveTab}
+          options={[
+            { value: "visual", label: "Visual Cards" },
+            { value: "er", label: "Interactive ER" },
+            { value: "sql", label: "SQL" },
+            { value: "prisma", label: "Prisma" },
+            { value: "mongoose", label: "Mongoose" },
+          ]}
+        />
       </div>
 
       {activeTab === "visual" && !schemaItems.length && (
@@ -418,57 +435,124 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
         <div className="blueprint-card-grid schema-grid">
           {schemaItems.map((table) => {
             const cols = table.columns || [];
+            const isHighlighted = highlightedTable === table.table;
             return (
-              <SpotlightCard
+              <div
                 key={table.table}
-                className="schema-definition"
-                spotlightColor="rgba(124, 124, 244, 0.10)"
+                id={`schema-table-${table.table}`}
+                className={isHighlighted ? "schema-table-highlighted" : undefined}
               >
-                <div className="schema-definition-heading">
-                  <Database size={16} aria-hidden="true" />
-                  <h3>{table.table}</h3>
-                  <span>{cols.length} {isMongo ? "fields" : "columns"}</span>
-                </div>
+                <SpotlightCard
+                  className="schema-definition"
+                  spotlightColor="rgba(124, 124, 244, 0.10)"
+                >
+                  <div className="schema-definition-heading">
+                    <Database size={16} aria-hidden="true" />
+                    <h3>{table.table}</h3>
+                    <span>
+                      {cols.length} {isMongo ? "fields" : "columns"}
+                    </span>
+                  </div>
 
-                {/* Columns */}
-                <div style={{ background: "var(--surface)" }}>
-                  {cols.length === 0 ? (
-                    <div
-                      className="px-5 py-4 text-xs font-sans tracking-tight"
-                      style={{ color: "var(--text3)" }}
-                    >
-                      No fields defined
-                    </div>
-                  ) : (
-                    cols.map((col) => (
-                      <div key={col.name} className="schema-definition-row">
-                        <span className="schema-field-label">{col.name}</span>
-                        <span className="schema-field-type">{col.type}</span>
-                        {col.note && <span className="schema-field-note">{col.note}</span>}
+                  {/* Columns */}
+                  <div style={{ background: "var(--surface)" }}>
+                    {cols.length === 0 ? (
+                      <div
+                        className="px-5 py-4 text-xs font-sans tracking-tight"
+                        style={{ color: "var(--text3)" }}
+                      >
+                        No fields defined
                       </div>
-                    ))
-                  )}
-                </div>
-              </SpotlightCard>
+                    ) : (
+                      cols.map((col) => {
+                        const { isPk, isFk, isUnique } = classifyColumnRole(col);
+                        const fkTarget = foreignKeys.find(
+                          (fk) =>
+                            fk.fromTable === table.table &&
+                            fk.fromColumn === col.name,
+                        );
+                        return (
+                          <div key={col.name} className="schema-definition-row">
+                            <div className="schema-field-main">
+                              {isPk && (
+                                <span
+                                  className="bx-schema-badge bx-schema-badge--pk"
+                                  title="Primary key"
+                                >
+                                  <Key size={9} aria-hidden /> PK
+                                </span>
+                              )}
+                              {!isPk && isFk && (
+                                <span
+                                  className="bx-schema-badge bx-schema-badge--fk"
+                                  title="Foreign key"
+                                >
+                                  <Link2 size={9} aria-hidden /> FK
+                                </span>
+                              )}
+                              {!isPk && !isFk && isUnique && (
+                                <span
+                                  className="bx-schema-badge bx-schema-badge--uq"
+                                  title="Unique constraint"
+                                >
+                                  UQ
+                                </span>
+                              )}
+                              <span className="schema-field-label" title={col.name}>{col.name}</span>
+                            </div>
+                            <span className="schema-field-type">{col.type}</span>
+                            {fkTarget && (
+                              <button
+                                type="button"
+                                className="schema-fk-jump"
+                                onClick={() => jumpToTable(fkTarget.toTable)}
+                              >
+                                → {fkTarget.toTable}.id
+                              </button>
+                            )}
+                            {col.note && (
+                              <span className="schema-field-note">{col.note}</span>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </SpotlightCard>
+              </div>
             );
           })}
         </div>
+      ) : activeTab === "er" ? (
+        <Suspense
+          fallback={
+            <div className="panel-empty" role="status">
+              Loading interactive ER canvas…
+            </div>
+          }
+        >
+          <LazySchemaCanvas
+            tables={schemaItems}
+            highlightedTable={highlightedTable}
+            onSelectTable={setHighlightedTable}
+          />
+        </Suspense>
       ) : (
         <div
-          className="rounded-2xl border overflow-hidden"
-          style={{ borderColor: "var(--border)", background: "var(--surface)" }}
+          className="rounded-2xl border overflow-hidden schema-code-frame"
+          style={{ borderColor: "var(--color-border)", background: "var(--surface)" }}
         >
           {/* Toolbar */}
           <div
-            className="flex items-center justify-between px-4 py-2 border-b"
+            className="flex items-center justify-between px-4 py-2.5 border-b"
             style={{
-              borderColor: "var(--border)",
+              borderColor: "var(--color-border)",
               background: "var(--surface2)",
             }}
           >
             <span
-              className="font-mono text-[10px] tracking-tight"
-              style={{ color: "var(--text3)" }}
+              className="font-mono text-[11px] tracking-tight"
+              style={{ color: "var(--text2)" }}
             >
               schema.
               {activeTab === "sql"
@@ -479,49 +563,49 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
             </span>
             <div className="flex items-center gap-2">
               <button
+                type="button"
                 onClick={handleCopy}
-                className="px-2.5 py-1 rounded-md text-[10px] font-sans border transition-colors animate-fade-in tracking-tight"
-                style={{
-                  borderColor: "var(--border2)",
-                  background: "var(--surface)",
-                  color: "var(--text2)",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = "var(--accent2)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = "var(--border2)";
-                }}
+                className="diagram-tool-btn"
               >
-                {copied ? "Copied!" : "Copy"}
+                {copied ? (
+                  <>
+                    <Check size={12} className="text-emerald-400" aria-hidden />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} aria-hidden />
+                    <span>Copy</span>
+                  </>
+                )}
               </button>
               <button
+                type="button"
                 onClick={handleDownload}
-                className="px-2.5 py-1 rounded-md text-[10px] font-sans border transition-colors tracking-tight"
-                style={{
-                  borderColor: "var(--border2)",
-                  background: "var(--surface)",
-                  color: "var(--text2)",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.borderColor = "var(--accent2)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.borderColor = "var(--border2)";
-                }}
+                className="diagram-tool-btn"
               >
-                Download
+                <Download size={12} aria-hidden />
+                <span>Download</span>
               </button>
             </div>
           </div>
 
-          {/* Code Viewer */}
-          <pre
-            className="p-5 font-mono text-xs overflow-x-auto text-[var(--text2)] max-h-[500px] leading-relaxed select-text"
-            style={{ background: "var(--surface)" }}
-          >
-            <code>{activeContent}</code>
-          </pre>
+          <div className="schema-codemirror-wrap">
+            <CodeMirror
+              value={activeContent}
+              editable={false}
+              readOnly
+              maxHeight="520px"
+              theme={buildxEditorTheme}
+              extensions={[
+                activeTab === "sql"
+                  ? sql()
+                  : javascript({ typescript: activeTab === "prisma" }),
+                ...buildxExtensions,
+              ]}
+              className="text-xs font-mono"
+            />
+          </div>
         </div>
       )}
     </div>
@@ -530,156 +614,272 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
 
 // ─── API Endpoints ───────────────────────────────────────────
 
+function sampleValueForColumn(
+  name: string,
+  type: string,
+  index = 0,
+): string | number | boolean {
+  const n = name.toLowerCase();
+  const t = type.toLowerCase();
+  if (n === "id" || n.endsWith("_id")) return `rec_${1040 + index}`;
+  if (n.includes("email")) return `member${index + 1}@workspace.dev`;
+  if (n.includes("status") || n.includes("state"))
+    return index % 2 === 0 ? "active" : "pending";
+  if (n.includes("role")) return index === 0 ? "admin" : "member";
+  if (n.includes("title") || n.includes("name"))
+    return `Sample record ${index + 1}`;
+  if (n.includes("created") || n.includes("updated") || t.includes("timestamp") || t.includes("date"))
+    return "2026-11-28T10:30:00Z";
+  if (t.includes("bool")) return index % 2 === 0;
+  if (t.includes("int") || t.includes("float") || t.includes("decimal") || t.includes("numeric"))
+    return (index + 1) * 24;
+  return `${name}_value_${index + 1}`;
+}
+
+export function synthesizeSchemaPayload(
+  blueprint: Blueprint,
+  method: string,
+  path: string,
+  kind: "request" | "response",
+  statusCode = "200",
+): Record<string, unknown> {
+  if (kind === "response" && statusCode === "401") {
+    return { error: "unauthorized", message: "Missing or expired bearer token." };
+  }
+  if (kind === "response" && statusCode === "422") {
+    return {
+      error: "validation_error",
+      details: [{ field: "payload", message: "Expected valid schema fields." }],
+    };
+  }
+
+  const lowerPath = path.toLowerCase();
+  const tables: SchemaTable[] = blueprint.schema || [];
+  const cleanSegments = lowerPath
+    .split("/")
+    .map((s) => s.replace(/[^a-z0-9_]/g, ""))
+    .filter((s) => s && s !== "api" && s !== "v1" && !s.startsWith("id"));
+  const matchedTable =
+    tables.find((t) =>
+      cleanSegments.some((seg) => {
+        const tl = t.table.toLowerCase();
+        return tl === seg || tl === `${seg}s` || tl.replace(/s$/, "") === seg;
+      }),
+    ) || tables[0];
+
+  const makeRow = (idx: number, excludeIds: boolean) => {
+    if (!matchedTable?.columns?.length) {
+      return excludeIds
+        ? { name: `${blueprint.appName} entry`, status: "active" }
+        : {
+            id: `rec_${1040 + idx}`,
+            project: blueprint.appName,
+            status: "active",
+            updated_at: "2026-11-28T10:30:00Z",
+          };
+    }
+    const row: Record<string, unknown> = {};
+    for (const col of matchedTable.columns.slice(0, 6)) {
+      if (excludeIds && (col.name === "id" || col.name === "_id" || col.name.includes("created_at")))
+        continue;
+      row[col.name] = sampleValueForColumn(col.name, col.type, idx);
+    }
+    return row;
+  };
+
+  if (lowerPath.includes("login") || lowerPath.includes("auth") || lowerPath.includes("signup")) {
+    if (kind === "request") {
+      return lowerPath.includes("signup") || lowerPath.includes("register")
+        ? { name: "Alex Rivera", email: "alex@workspace.dev", password: "••••••••••••" }
+        : { email: "alex@workspace.dev", password: "••••••••••••" };
+    }
+    return {
+      authenticated: true,
+      token_type: "Bearer",
+      user: { id: "usr_1041", email: "alex@workspace.dev", role: "owner" },
+    };
+  }
+
+  if (kind === "request") {
+    return method === "POST" || method === "PUT" || method === "PATCH"
+      ? makeRow(0, true)
+      : {};
+  }
+
+  if (method === "DELETE") {
+    return {
+      deleted: true,
+      resource: matchedTable?.table || "record",
+      id: "rec_1040",
+    };
+  }
+  if (method === "POST" || statusCode === "201") {
+    return {
+      created: true,
+      resource: matchedTable?.table || "record",
+      record: makeRow(0, false),
+    };
+  }
+  if (method === "GET" && !lowerPath.includes(":") && !lowerPath.includes("{")) {
+    return {
+      resource: matchedTable?.table || "items",
+      items: [makeRow(0, false), makeRow(1, false)],
+      total: 2,
+    };
+  }
+  return {
+    resource: matchedTable?.table || "record",
+    data: makeRow(0, false),
+  };
+}
+
 export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
+  const endpoints = useMemo(
+    () => blueprint.endpoints || [],
+    [blueprint.endpoints],
+  );
   const [query, setQuery] = useState("");
   const [method, setMethod] = useState("ALL");
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(() =>
+    endpoints.length ? 0 : null,
+  );
   const [sandboxLoading, setSandboxLoading] = useState(false);
   const [sandboxResponse, setSandboxResponse] = useState<string | null>(null);
-  const [consoleTab, setConsoleTab] = useState<"headers" | "body">("headers");
+  const [statusSim, setStatusSim] = useState<"200" | "201" | "401" | "422">("200");
+  const [consoleTab, setConsoleTab] = useState<"headers" | "body" | "snippet">(
+    "headers",
+  );
+  const [snippetKind, setSnippetKind] = useState<"curl" | "fetch">("curl");
+  const [headersJson, setHeadersJson] = useState("");
+  const [bodyJson, setBodyJson] = useState("");
+  const [copiedRoute, setCopiedRoute] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
 
   const requestTimer = useRef<ReturnType<typeof setTimeout>>();
+  const copyRouteTimer = useRef<ReturnType<typeof setTimeout>>();
+  const snippetTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    if (endpoints.length === 0) {
+      if (selectedIdx !== null) setSelectedIdx(null);
+    } else if (selectedIdx === null || selectedIdx >= endpoints.length) {
+      setSelectedIdx(0);
+    }
+  }, [endpoints.length, selectedIdx]);
+
+  const selectedEndpoint =
+    selectedIdx !== null ? endpoints[selectedIdx] ?? null : null;
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(requestTimer.current);
+      clearTimeout(copyRouteTimer.current);
+      clearTimeout(snippetTimer.current);
+    };
+  }, []);
+
   useEffect(() => {
     setSandboxLoading(false);
     setSandboxResponse(null);
-    return () => clearTimeout(requestTimer.current);
-  }, [selectedIdx]);
+    setCopiedRoute(false);
+    if (selectedEndpoint) {
+      setHeadersJson(
+        JSON.stringify(
+          {
+            "Content-Type": "application/json",
+            ...(selectedEndpoint.auth
+              ? { Authorization: "Bearer <session-jwt>" }
+              : {}),
+          },
+          null,
+          2,
+        ),
+      );
+      setBodyJson(
+        JSON.stringify(
+          synthesizeSchemaPayload(
+            blueprint,
+            selectedEndpoint.method,
+            selectedEndpoint.path,
+            "request",
+          ),
+          null,
+          2,
+        ),
+      );
+      setStatusSim(selectedEndpoint.method === "POST" ? "201" : "200");
+    }
+    return () => {
+      clearTimeout(requestTimer.current);
+      clearTimeout(copyRouteTimer.current);
+    };
+  }, [selectedIdx, selectedEndpoint, blueprint]);
 
-  const triggerSandboxTest = (method: string, path: string) => {
+  const methodCounts = useMemo(() => {
+    const counts: Record<string, number> = { ALL: endpoints.length };
+    for (const ep of endpoints) {
+      counts[ep.method] = (counts[ep.method] || 0) + 1;
+    }
+    return counts;
+  }, [endpoints]);
+
+  const handleCopyRoute = () => {
+    if (!selectedEndpoint) return;
+    navigator.clipboard
+      ?.writeText(`${selectedEndpoint.method} ${selectedEndpoint.path}`)
+      .catch(() => {});
+    setCopiedRoute(true);
+    clearTimeout(copyRouteTimer.current);
+    copyRouteTimer.current = setTimeout(() => setCopiedRoute(false), 1500);
+  };
+
+  const triggerSandboxTest = (epMethod: string, epPath: string) => {
     setSandboxLoading(true);
     setSandboxResponse(null);
-
-    // Simulate endpoint request delay. Changing routes cancels the prior result.
     clearTimeout(requestTimer.current);
     requestTimer.current = setTimeout(() => {
       setSandboxLoading(false);
-
-      // Generate realistic mock response payloads
-      const lowerPath = path.toLowerCase();
-      let payload: any = { success: true };
-
-      if (lowerPath.includes("login") || lowerPath.includes("signup")) {
-        payload = {
-          success: true,
-          token:
-            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJjMmI4ZDNhNC1mNTlhLTRmMDItYmVmMC0xNmZkNDBlNTVjOGEiLCJlbWFpbCI6InVzZXJAZXhhbXBsZS5jb20iLCJpYXQiOjE3MTU5Nzg4MDB9.s7zD_...",
-          user: {
-            id: "c2b8d3a4-f59a-4f02-bef0-16fd40e55c8a",
-            email: "user@example.com",
-            role: "user",
-            created_at: new Date().toISOString(),
-          },
-        };
-      } else if (lowerPath.includes("profile") || lowerPath.includes("me")) {
-        payload = {
-          id: "c2b8d3a4-f59a-4f02-bef0-16fd40e55c8a",
-          email: "user@example.com",
-          profile: {
-            first_name: "John",
-            last_name: "Doe",
-            avatar_url:
-              "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=80&h=80&q=80",
-          },
-        };
-      } else if (
-        lowerPath.includes("product") ||
-        lowerPath.includes("item") ||
-        lowerPath.includes("list")
-      ) {
-        payload = {
-          items: [
-            {
-              id: "p1",
-              title: "Premium Leather Jacket",
-              price: 129.99,
-              rating: 4.8,
-              in_stock: true,
-            },
-            {
-              id: "p2",
-              title: "Vintage Leather Boots",
-              price: 89.5,
-              rating: 4.5,
-              in_stock: true,
-            },
-            {
-              id: "p3",
-              title: "Minimalist Leather Belt",
-              price: 34.0,
-              rating: 4.2,
-              in_stock: false,
-            },
-          ],
-          total_count: 3,
-        };
-      } else if (method === "POST") {
-        payload = {
-          success: true,
-          message: "Resource successfully created in workspace",
-          id: Math.random().toString(36).substring(2, 11),
-          timestamp: new Date().toISOString(),
-        };
-      } else if (method === "DELETE") {
-        payload = {
-          success: true,
-          message: "Resource successfully deleted from workspace",
-        };
-      } else {
-        payload = {
-          success: true,
-          data: {
-            status: "ready",
-            updated_at: new Date().toISOString(),
-          },
-        };
-      }
-
+      const payload = synthesizeSchemaPayload(
+        blueprint,
+        epMethod,
+        epPath,
+        "response",
+        statusSim,
+      );
       setSandboxResponse(JSON.stringify(payload, null, 2));
-    }, 600);
+    }, 360);
   };
 
-  const getMockRequestBody = (method: string, path: string) => {
-    const lowerPath = path.toLowerCase();
-    if (lowerPath.includes("login") || lowerPath.includes("signin")) {
-      return JSON.stringify(
-        { email: "user@example.com", password: "••••••••" },
-        null,
-        2,
-      );
+  const snippetText = useMemo(() => {
+    if (!selectedEndpoint) return "";
+    const url = `https://api.example.com${selectedEndpoint.path}`;
+    const hasBody = ["POST", "PUT", "PATCH"].includes(selectedEndpoint.method);
+    if (snippetKind === "curl") {
+      const authFlag = selectedEndpoint.auth
+        ? ` \\\n  -H "Authorization: Bearer $TOKEN"`
+        : "";
+      const dataFlag = hasBody ? ` \\\n  -d '${bodyJson.replace(/\s+/g, " ")}'` : "";
+      return `curl -X ${selectedEndpoint.method} "${url}" \\\n  -H "Content-Type: application/json"${authFlag}${dataFlag}`;
     }
-    if (lowerPath.includes("signup") || lowerPath.includes("register")) {
-      return JSON.stringify(
-        { name: "John Doe", email: "user@example.com", password: "••••••••" },
-        null,
-        2,
-      );
-    }
-    if (method === "POST" || method === "PUT" || method === "PATCH") {
-      return JSON.stringify(
-        {
-          name: "Premium Leather Jacket",
-          price: 129.99,
-          rating: 4.8,
-          in_stock: true,
-        },
-        null,
-        2,
-      );
-    }
-    return JSON.stringify({}, null, 2);
-  };
+    return `const res = await fetch("${url}", {\n  method: "${selectedEndpoint.method}",\n  headers: ${headersJson.replace(/\n/g, "\n  ")}${
+      hasBody ? `,\n  body: JSON.stringify(${bodyJson.replace(/\n/g, "\n  ")})` : ""
+    }\n});\nconst data = await res.json();`;
+  }, [selectedEndpoint, snippetKind, headersJson, bodyJson]);
 
-  const selectedEndpoint =
-    selectedIdx !== null ? (blueprint.endpoints || [])[selectedIdx] : null;
+  const filteredEndpoints = endpoints.filter(
+    (ep) =>
+      (method === "ALL" || ep.method === method) &&
+      `${ep.path} ${ep.description}`.toLowerCase().includes(query.toLowerCase()),
+  );
 
   return (
     <div className="api-explorer">
       {/* Endpoints List */}
       <div className="api-routes">
         <SectionLabel>
-          // api endpoints · {(blueprint.endpoints || []).length} routes
+          // api endpoints · {endpoints.length} routes
         </SectionLabel>
-        <div className="api-filter-bar">
+        <div className="api-filter-bar api-filter-bar--stack">
           <label>
             <Search size={16} aria-hidden="true" />
             <input
@@ -689,28 +889,26 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               placeholder="Search routes or descriptions"
             />
           </label>
-          <select
-            aria-label="Filter by HTTP method"
-            value={method}
-            onChange={(e) => setMethod(e.target.value)}
-          >
-            <option value="ALL">All methods</option>
-            {Array.from(
-              new Set((blueprint.endpoints || []).map((ep) => ep.method)),
-            ).map((value) => (
-              <option key={value}>{value}</option>
+          <div className="api-method-pills" role="group" aria-label="Filter by HTTP method">
+            {Object.keys(methodCounts).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={method === m}
+                onClick={() => setMethod(m)}
+                className={`api-method-pill ${
+                  m === "ALL" ? "" : methodClass(m as HttpMethod)
+                } ${method === m ? "is-active" : ""}`}
+              >
+                <span>{m}</span>
+                <b>{methodCounts[m]}</b>
+              </button>
             ))}
-          </select>
+          </div>
         </div>
         <div className="api-endpoint-list" aria-label="Endpoint routes">
-          {(blueprint.endpoints || []).map((ep, i) => {
-            if (
-              (method !== "ALL" && ep.method !== method) ||
-              !`${ep.path} ${ep.description}`
-                .toLowerCase()
-                .includes(query.toLowerCase())
-            )
-              return null;
+          {endpoints.map((ep, i) => {
+            if (!filteredEndpoints.includes(ep)) return null;
             const isSelected = selectedIdx === i;
             return (
               <button
@@ -742,15 +940,9 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               </button>
             );
           })}
-          {!(blueprint.endpoints || []).some(
-            (ep) =>
-              (method === "ALL" || ep.method === method) &&
-              `${ep.path} ${ep.description}`
-                .toLowerCase()
-                .includes(query.toLowerCase()),
-          ) && (
+          {filteredEndpoints.length === 0 && (
             <p className="panel-empty">
-              {blueprint.endpoints?.length
+              {endpoints.length
                 ? "No routes match your filters."
                 : "No endpoints defined in this blueprint."}
             </p>
@@ -765,24 +957,34 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
           <SpotlightCard
             fillHeight
             className="api-sandbox-card api-sandbox-card--active"
-            spotlightColor="rgba(20, 184, 166, 0.1)"
+            spotlightColor="rgba(124, 124, 244, 0.10)"
           >
             <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
               <span
                 className="font-mono text-xs font-semibold flex items-center gap-1.5"
                 style={{ color: "var(--text)" }}
               >
-                <Terminal size={13} className="text-purple-400" />
-                Mock request console
+                <Terminal size={13} className="text-accent-hover" aria-hidden />
+                Schema-aware sandbox
               </span>
-              <span className="text-[9px] font-sans text-green-400 bg-green-500/10 border border-green-500/25 px-1.5 py-0.5 rounded tracking-tight">
-                SIMULATED
-              </span>
+              <div className="flex items-center gap-1.5" role="group" aria-label="Simulated response status">
+                {(["200", "201", "401", "422"] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    aria-pressed={statusSim === code}
+                    onClick={() => setStatusSim(code)}
+                    className={`api-status-chip ${statusSim === code ? "is-active" : ""}`}
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Request input bar */}
             <div
-              className="flex items-center gap-2 p-2.5 rounded-lg bg-bg-surface2 border border-white/10 mb-3 text-xs font-mono"
+              className="flex items-center gap-2 p-2.5 rounded-lg bg-surface-2 border border-default mb-3 text-xs font-mono"
               style={{ color: "var(--text)" }}
             >
               <span
@@ -793,77 +995,110 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               <span className="break-all font-mono leading-snug">
                 {selectedEndpoint.path}
               </span>
+              <button
+                type="button"
+                onClick={handleCopyRoute}
+                aria-label={copiedRoute ? "Copied route" : "Copy endpoint route"}
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-[10px] font-sans text-zinc-300 shrink-0 transition-colors"
+              >
+                {copiedRoute ? (
+                  <>
+                    <Check size={11} className="text-emerald-400" aria-hidden="true" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={11} aria-hidden="true" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
             </div>
 
             {/* Parameter Selection Tabs */}
-            <div className="flex border-b border-white/10 mb-3 text-[10px] font-sans">
-              <button
-                type="button"
-                onClick={() => setConsoleTab("headers")}
-                aria-pressed={consoleTab === "headers"}
-                className={`pb-1.5 px-3 border-b-2 transition-all ${
-                  consoleTab === "headers"
-                    ? "border-purple-500 text-purple-300"
-                    : "border-transparent"
-                }`}
-                style={
-                  consoleTab !== "headers"
-                    ? { color: "var(--text2)" }
-                    : undefined
-                }
-              >
-                Headers
-              </button>
-              <button
-                type="button"
-                onClick={() => setConsoleTab("body")}
-                aria-pressed={consoleTab === "body"}
-                className={`pb-1.5 px-3 border-b-2 transition-all ${
-                  consoleTab === "body"
-                    ? "border-purple-500 text-purple-300"
-                    : "border-transparent"
-                }`}
-                style={
-                  consoleTab !== "body" ? { color: "var(--text2)" } : undefined
-                }
-              >
-                Body Params
-              </button>
+            <div className="flex border-b border-white/10 mb-3 text-[11px] font-sans gap-1">
+              {(
+                [
+                  { id: "headers", label: "Headers" },
+                  { id: "body", label: "Body JSON" },
+                  { id: "snippet", label: "cURL / fetch" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setConsoleTab(t.id)}
+                  aria-pressed={consoleTab === t.id}
+                  className={`pb-1.5 px-3 border-b-2 transition-all ${
+                    consoleTab === t.id
+                      ? "border-accent text-accent-hover"
+                      : "border-transparent text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
 
             {/* Parameter panels */}
-            <div className="flex-1 overflow-y-auto space-y-3 font-mono text-xs pr-1 min-h-0">
-              {consoleTab === "headers" ? (
-                <div
-                  className="p-2.5 rounded-lg bg-bg-surface2 border border-white/10 space-y-1.5 font-mono text-xs"
-                  style={{ color: "var(--text2)" }}
-                >
-                  <div className="flex justify-between gap-3">
-                    <span style={{ color: "var(--text)" }}>Content-Type</span>
-                    <span>application/json</span>
-                  </div>
-                  {selectedEndpoint.auth && (
-                    <div className="flex justify-between gap-3">
-                      <span style={{ color: "var(--text)" }}>
-                        Authorization
-                      </span>
-                      <span className="text-amber-300 break-all">
-                        Bearer eyJhbGciOiJIUzI1NiIsInR5c...
-                      </span>
+            <div className="flex-1 overflow-y-auto custom-scrollbar space-y-3 font-mono text-xs pr-1 min-h-0">
+              {consoleTab === "headers" && (
+                <textarea
+                  aria-label="Editable request headers JSON"
+                  value={headersJson}
+                  onChange={(e) => setHeadersJson(e.target.value)}
+                  rows={4}
+                  className="api-sandbox-textarea"
+                />
+              )}
+              {consoleTab === "body" && (
+                <textarea
+                  aria-label="Editable request body JSON"
+                  value={bodyJson}
+                  onChange={(e) => setBodyJson(e.target.value)}
+                  rows={5}
+                  className="api-sandbox-textarea"
+                />
+              )}
+              {consoleTab === "snippet" && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex gap-1.5">
+                      {(["curl", "fetch"] as const).map((kind) => (
+                        <button
+                          key={kind}
+                          type="button"
+                          onClick={() => setSnippetKind(kind)}
+                          aria-pressed={snippetKind === kind}
+                          className={`api-status-chip ${snippetKind === kind ? "is-active" : ""}`}
+                        >
+                          {kind}
+                        </button>
+                      ))}
                     </div>
-                  )}
+                    <button
+                      type="button"
+                      className="diagram-tool-btn"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(snippetText).catch(() => {});
+                        setCopiedSnippet(true);
+                        clearTimeout(snippetTimer.current);
+                        snippetTimer.current = setTimeout(() => setCopiedSnippet(false), 1500);
+                      }}
+                    >
+                      {copiedSnippet ? <Check size={11} /> : <Copy size={11} />}
+                      <span>{copiedSnippet ? "Copied" : "Copy"}</span>
+                    </button>
+                  </div>
+                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-zinc-200 overflow-x-auto text-[11px] font-mono leading-relaxed">
+                    {snippetText}
+                  </pre>
                 </div>
-              ) : (
-                <pre className="p-2.5 rounded-lg bg-black/50 border border-white/10 text-purple-200 overflow-x-auto text-[11px] font-mono leading-normal max-h-[120px] scrollbar-none">
-                  {getMockRequestBody(
-                    selectedEndpoint.method,
-                    selectedEndpoint.path,
-                  )}
-                </pre>
               )}
 
               {/* Action Trigger Button */}
               <button
+                type="button"
                 onClick={() =>
                   triggerSandboxTest(
                     selectedEndpoint.method,
@@ -875,44 +1110,52 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               >
                 {sandboxLoading ? (
                   <>
-                    <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin-slow" />
+                    <div className="w-3.5 h-3.5 border-2 border-bg/30 border-t-bg rounded-full animate-spin" />
                     Executing Request...
                   </>
                 ) : (
                   <>
                     <Send size={13} />
-                    Send Mock Request
+                    Simulate {statusSim} Request
                   </>
                 )}
               </button>
 
-              {/* Response window with full metadata badges */}
               {(sandboxResponse || sandboxLoading) && (
                 <div className="space-y-1.5">
                   <div
-                    className="flex items-center justify-between text-[10px] uppercase tracking-wider font-sans"
+                    className="flex items-center justify-between text-[11px] uppercase tracking-wider font-sans"
                     style={{ color: "var(--text2)" }}
                   >
                     <span>Response Payload</span>
                     {!sandboxLoading && (
                       <div className="flex items-center gap-2">
-                        <span className="text-green-400 font-bold bg-green-500/5 px-1 py-0.5 rounded border border-green-500/10">
-                          200 OK
+                        <span
+                          className={`font-bold px-1.5 py-0.5 rounded border ${
+                            statusSim.startsWith("2")
+                              ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
+                              : "text-amber-300 bg-amber-500/10 border-amber-500/20"
+                          }`}
+                        >
+                          {statusSim}{" "}
+                          {statusSim === "201"
+                            ? "CREATED"
+                            : statusSim === "401"
+                              ? "UNAUTHORIZED"
+                              : statusSim === "422"
+                                ? "INVALID"
+                                : "OK"}
                         </span>
-                        <span className="text-blue-400 bg-blue-500/5 px-1 py-0.5 rounded border border-blue-500/10">
+                        <span className="text-accent-hover bg-accent-muted px-1.5 py-0.5 rounded border border-accent/25">
                           14ms
                         </span>
                       </div>
                     )}
                   </div>
-                  <pre className="p-2.5 rounded-lg bg-black/60 border border-white/10 text-green-400 text-[11px] font-mono overflow-auto max-h-[140px] scrollbar-thin leading-relaxed">
-                    {sandboxLoading ? (
-                      <span style={{ color: "var(--text2)" }}>
-                        Waiting for response from simulator...
-                      </span>
-                    ) : (
-                      sandboxResponse
-                    )}
+                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-emerald-300 text-[11px] font-mono overflow-auto max-h-[150px] custom-scrollbar leading-relaxed">
+                    {sandboxLoading
+                      ? "Synthesizing response from schema…"
+                      : sandboxResponse}
                   </pre>
                 </div>
               )}
@@ -922,15 +1165,14 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
           <SpotlightCard
             fillHeight
             className="api-sandbox-card api-sandbox-card--empty"
-            spotlightColor="rgba(20, 184, 166, 0.05)"
+            spotlightColor="rgba(124, 124, 244, 0.08)"
           >
-            <Terminal size={28} className="mb-3 text-purple-400/80" />
+            <Terminal size={28} className="mb-3 text-accent-hover opacity-80" aria-hidden />
             <p
               className="text-sm leading-relaxed max-w-[16rem] font-sans"
               style={{ color: "var(--text2)" }}
             >
-              Select a route to inspect its contract, run a simulated request,
-              and explore response JSON objects.
+              No routes defined yet in this blueprint.
             </p>
           </SpotlightCard>
         )}
@@ -941,19 +1183,70 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
 
 // ─── UI Screens ──────────────────────────────────────────────
 
+function classifyWireframeKind(screen: UiScreen): "dashboard" | "form" | "list" | "auth" {
+  const txt = `${screen.name} ${screen.components || ""}`.toLowerCase();
+  if (/login|auth|sign|register/.test(txt)) return "auth";
+  if (/dashboard|metric|overview|analytic/.test(txt)) return "dashboard";
+  if (/form|create|edit|setting|new/.test(txt)) return "form";
+  return "list";
+}
+
+function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
+  const kind = classifyWireframeKind(screen);
+  return (
+    <div className={`ui-mini-wireframe ui-mini-wireframe--${kind}`} aria-hidden="true">
+      <div className="ui-mini-wireframe__bar">
+        <span />
+        <i />
+        <i />
+      </div>
+      {kind === "dashboard" ? (
+        <div className="ui-mini-wireframe__dash">
+          <div className="ui-mini-wireframe__kpis">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="ui-mini-wireframe__bars">
+            <b style={{ height: "45%" }} />
+            <b style={{ height: "80%" }} />
+            <b style={{ height: "60%" }} />
+            <b style={{ height: "92%" }} />
+          </div>
+        </div>
+      ) : kind === "form" || kind === "auth" ? (
+        <div className="ui-mini-wireframe__form">
+          <span />
+          <span />
+          <b />
+        </div>
+      ) : (
+        <div className="ui-mini-wireframe__rows">
+          <span />
+          <span />
+          <span />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
+  const [activeScreen, setActiveScreen] = useState<UiScreen | null>(null);
+  const screens = blueprint.screens || [];
   return (
     <div>
       <SectionLabel>
-        // ui screens · {(blueprint.screens || []).length} screens
+        // ui screens · {screens.length} screens
       </SectionLabel>
       <div className="screen-definition-grid">
-        {(blueprint.screens || []).map((screen, index) => (
+        {screens.map((screen, index) => (
           <Card key={`${screen.name}-${index}`} className="screen-definition">
             <div className="screen-definition-heading">
               <span className="panel-icon">{emojiToIcon(screen.icon, 18)}</span>
               <span>Screen {String(index + 1).padStart(2, "0")}</span>
             </div>
+            <ScreenMiniWireframe screen={screen} />
             <h3>{screen.name}</h3>
             <p>Interface components</p>
             <ul>
@@ -964,12 +1257,64 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
                   <li key={i}>{c.trim()}</li>
                 ))}
             </ul>
+            <div className="screen-definition-footer">
+              <button
+                type="button"
+                className="screen-preview-trigger"
+                onClick={() => setActiveScreen(screen)}
+              >
+                <Eye size={13} aria-hidden />
+                <span>Interactive preview</span>
+              </button>
+            </div>
           </Card>
         ))}
       </div>
-      {!blueprint.screens?.length && (
+      {!screens.length && (
         <p className="panel-empty">No screen definitions in this blueprint.</p>
       )}
+      <Drawer.Root
+        open={Boolean(activeScreen)}
+        onOpenChange={(open) => !open && setActiveScreen(null)}
+      >
+        <Drawer.Portal>
+          <Drawer.Overlay className="bx-vaul-overlay" />
+          <Drawer.Content
+            className="bx-vaul-drawer bx-vaul-drawer--wide"
+            aria-describedby={undefined}
+          >
+            <div className="bx-vaul-handle" aria-hidden="true" />
+            <div className="bx-vaul-header">
+              <Drawer.Title className="bx-vaul-title">
+                {activeScreen?.name || "Screen preview"} · Interactive Synthesizer
+              </Drawer.Title>
+              <Drawer.Close asChild>
+                <button
+                  type="button"
+                  className="ui-icon-button"
+                  aria-label="Close screen preview"
+                >
+                  <X size={18} />
+                </button>
+              </Drawer.Close>
+            </div>
+            <div className="bx-vaul-body">
+              {activeScreen && (
+                <Suspense
+                  fallback={
+                    <div className="panel-empty">Loading live synthesizer…</div>
+                  }
+                >
+                  <LazySchemaUISynthesizer
+                    blueprint={blueprint}
+                    activeScreenId={activeScreen.name}
+                  />
+                </Suspense>
+              )}
+            </div>
+          </Drawer.Content>
+        </Drawer.Portal>
+      </Drawer.Root>
     </div>
   );
 }
@@ -977,6 +1322,7 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
 // ─── Architecture ────────────────────────────────────────────
 
 export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
+  const [viewMode, setViewMode] = useState<"flow" | "canvas">("flow");
   const architecture = blueprint.architecture || {};
   if (!Object.values(architecture).some(Boolean))
     return (
@@ -987,11 +1333,13 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
         </p>
       </div>
     );
-  const layers = [
+  const appLayers = [
     { label: "Frontend", value: architecture.frontend || "Not specified" },
     { label: "Backend", value: architecture.backend || "Not specified" },
-    { label: "Database", value: architecture.database || "Not specified" },
     { label: "Auth", value: architecture.auth || "Not specified" },
+  ];
+  const infraLayers = [
+    { label: "Database", value: architecture.database || "Not specified" },
     { label: "Hosting", value: architecture.hosting || "Not specified" },
   ];
   const flowSteps = resolveFlowSteps(architecture.flow || "", {
@@ -1001,111 +1349,125 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
   });
 
   return (
-    <div>
-      <SectionLabel>// architecture</SectionLabel>
-
-      {/* Tech stack grid */}
-      <div className="architecture-layers">
-        {layers.map(({ label, value }) => (
-          <SpotlightCard
-            key={label}
-            className="p-4"
-            spotlightColor="rgba(15, 118, 110, 0.12)"
-          >
-            <div
-              className="font-sans text-[10px] uppercase tracking-widest mb-2"
-              style={{ color: "var(--text2)" }}
-            >
-              {label}
-            </div>
-            <div
-              className="text-sm font-medium leading-snug font-sans"
-              style={{ color: "var(--text)" }}
-            >
-              {value}
-            </div>
-          </SpotlightCard>
-        ))}
+    <div className="space-y-6">
+      <div className="schema-panel-heading">
+        <SectionLabel>// architecture</SectionLabel>
+        <SegmentedControl
+          ariaLabel="Architecture visualization"
+          value={viewMode}
+          onChange={setViewMode}
+          options={[
+            { value: "flow", label: "Request Flow" },
+            { value: "canvas", label: "Topology Canvas" },
+          ]}
+        />
       </div>
 
-      {/* Request flow */}
-      <Card>
-        <SectionLabel>// request flow</SectionLabel>
-
-        <div className="arch-flow-track">
-          <div className="arch-flow-row">
-            {flowSteps.map((step, i) => (
-              <React.Fragment key={`${step}-${i}`}>
-                <div className="arch-flow-step">
-                  <div className="arch-flow-step__index">0{i + 1}</div>
-                  <div className="arch-flow-step__role">
-                    {flowStepRole(i, flowSteps.length)}
-                  </div>
-                  <div className="arch-flow-step__title">{step}</div>
-                </div>
-
-                {i < flowSteps.length - 1 && (
-                  <div className="arch-flow-connector" aria-hidden>
-                    <svg
-                      width="48"
-                      height="24"
-                      viewBox="0 0 48 24"
-                      fill="none"
-                      className="arch-flow-connector__svg"
-                    >
-                      <path
-                        d="M0 12h40"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
-                      <path
-                        d="M0 12h40"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        className="arch-flow-signal"
-                      />
-                      <polygon points="38,8 48,12 38,16" fill="currentColor" />
-                    </svg>
-                  </div>
-                )}
-              </React.Fragment>
-            ))}
-          </div>
+      {/* Balanced 3-col App + 2-col Infra Bento */}
+      <div className="space-y-4">
+        <div className="architecture-layers architecture-layers--app">
+          {appLayers.map(({ label, value }) => (
+            <SpotlightCard
+              key={label}
+              className="p-4"
+              spotlightColor="rgba(124, 124, 244, 0.12)"
+            >
+              <div
+                className="font-mono text-[10.5px] uppercase tracking-wider mb-2"
+                style={{ color: "var(--accent2)" }}
+              >
+                {label}
+              </div>
+              <div
+                className="text-sm font-medium leading-snug font-sans"
+                style={{ color: "var(--text)" }}
+              >
+                {value}
+              </div>
+            </SpotlightCard>
+          ))}
         </div>
-      </Card>
-    </div>
-  );
-}
+        <div className="architecture-layers architecture-layers--infra">
+          {infraLayers.map(({ label, value }) => (
+            <SpotlightCard
+              key={label}
+              className="p-4"
+              spotlightColor="rgba(52, 211, 153, 0.1)"
+            >
+              <div
+                className="font-mono text-[10.5px] uppercase tracking-wider mb-2"
+                style={{ color: "#34d399" }}
+              >
+                {label}
+              </div>
+              <div
+                className="text-sm font-medium leading-snug font-sans"
+                style={{ color: "var(--text)" }}
+              >
+                {value}
+              </div>
+            </SpotlightCard>
+          ))}
+        </div>
+      </div>
 
-// ─── Starter Code ────────────────────────────────────────────
+      {viewMode === "canvas" ? (
+        <Suspense
+          fallback={
+            <div className="panel-empty">Loading topology canvas…</div>
+          }
+        >
+          <LazyArchTopologyCanvas architecture={architecture} />
+        </Suspense>
+      ) : (
+        <Card>
+          <SectionLabel>// request flow</SectionLabel>
 
-export function CodePanel({
-  blueprint,
-  blueprintId,
-  blueprintContentKey,
-  onRefineMessage,
-  isRefining,
-  codegen,
-}: {
-  blueprint: Blueprint;
-  blueprintId: string | null;
-  blueprintContentKey?: string;
-  onRefineMessage?: (msg: string) => void;
-  isRefining?: boolean;
-  codegen: any;
-}) {
-  return (
-    <div>
-      <CodeStudio
-        blueprint={blueprint}
-        blueprintId={blueprintId}
-        blueprintContentKey={blueprintContentKey}
-        onRefineMessage={onRefineMessage}
-        isRefining={isRefining}
-        codegen={codegen}
-      />
+          <div className="arch-flow-track">
+            <div className="arch-flow-row">
+              {flowSteps.map((step, i) => (
+                <React.Fragment key={`${step}-${i}`}>
+                  <div className="arch-flow-step">
+                    <div className="arch-flow-step__index">0{i + 1}</div>
+                    <div className="arch-flow-step__role">
+                      {flowStepRole(i, flowSteps.length)}
+                    </div>
+                    <div className="arch-flow-step__title">{step}</div>
+                  </div>
+
+                  {i < flowSteps.length - 1 && (
+                    <div className="arch-flow-connector" aria-hidden>
+                      <svg
+                        width="48"
+                        height="24"
+                        viewBox="0 0 48 24"
+                        fill="none"
+                        className="arch-flow-connector__svg"
+                      >
+                        <path
+                          d="M0 12h40"
+                          stroke="currentColor"
+                          strokeOpacity="0.32"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d="M0 12h40"
+                          stroke="var(--color-accent-hover)"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          className="arch-flow-signal"
+                        />
+                        <polygon points="38,8 48,12 38,16" fill="currentColor" />
+                      </svg>
+                    </div>
+                  )}
+                </React.Fragment>
+              ))}
+            </div>
+          </div>
+        </Card>
+      )}
     </div>
   );
 }
@@ -1117,49 +1479,81 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
   const complexity = blueprint.complexity || "Not estimated";
   const complexityText = effort.complexity || blueprint.complexity || "Not estimated";
   const complexityDetail = complexityText.length > 48 ? complexityText : null;
+
+  const tablesCount = blueprint.schema?.length || 0;
+  const routesCount = blueprint.endpoints?.length || 0;
+  const screensCount = blueprint.screens?.length || 0;
+  const coreWeight = Math.max(1, tablesCount * 2 + routesCount * 1.5 + screensCount * 2 + 3);
+  const dataPct = Math.round(((tablesCount * 2 + 1) / coreWeight) * 86);
+  const apiPct = Math.round(((routesCount * 1.5 + 1) / coreWeight) * 86);
+  const uiPct = Math.round(((screensCount * 2 + 1) / coreWeight) * 86);
+  const qaPct = Math.max(10, 100 - dataPct - apiPct - uiPct);
+  const distribution = [
+    {
+      label: "Data & Schema",
+      pct: dataPct,
+      color: "#34D399",
+    },
+    {
+      label: "API & Auth",
+      pct: apiPct,
+      color: "#7C7CF4",
+    },
+    {
+      label: "UI Screens",
+      pct: uiPct,
+      color: "#38BDF8",
+    },
+    {
+      label: "QA & Deploy",
+      pct: qaPct,
+      color: "#FBBF24",
+    },
+  ];
+
   const cards = [
     {
       label: "Timeline",
       value: effort.time || "Not estimated",
       icon: Calendar,
-      color: "text-purple-400",
+      color: "text-accent-hover",
     },
     {
       label: "Complexity",
       value: complexityDetail ? (blueprint.complexity || "See details") : complexityText,
       icon: Zap,
-      color: "text-amber-400",
+      color: "text-amber-300",
     },
     {
       label: "Est. Cost",
       value: effort.cost || "N/A",
       icon: DollarSign,
-      color: "text-green-400",
+      color: "text-emerald-400",
     },
     {
       label: "Team Size",
       value: effort.team || "Not estimated",
       icon: Users,
-      color: "text-blue-400",
+      color: "text-zinc-200",
     },
   ];
 
   const milestones = [
     {
       phase: "Define the foundations",
-      desc: "Review the architecture, data model, and environment requirements.",
+      desc: `Model ${tablesCount || "core"} tables in ${blueprint.architecture?.database || "the database"} and configure environment secrets.`,
     },
     {
       phase: "Build the core behaviour",
-      desc: "Implement authentication and the project’s essential API contracts.",
+      desc: `Implement ${blueprint.architecture?.auth || "auth"} and wire ${routesCount || "essential"} endpoints in ${blueprint.architecture?.backend || "the backend"}.`,
     },
     {
       phase: "Connect the interface",
-      desc: "Develop the screen definitions and connect them to the application data.",
+      desc: `Build ${screensCount || "key"} views in ${blueprint.architecture?.frontend || "the frontend"} tied to live API contracts.`,
     },
     {
       phase: "Validate and release",
-      desc: "Test critical workflows, accessibility, and deployment configuration.",
+      desc: `Verify critical paths, error boundaries, and deploy to ${blueprint.architecture?.hosting || "target infrastructure"}.`,
     },
   ];
 
@@ -1167,14 +1561,25 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
     <div className="space-y-6">
       <SectionLabel>// effort estimation & timeline planning</SectionLabel>
 
-      {/* Complexity badge */}
-      <div className="mb-4">
+      {/* Scope Drivers Telemetry Strip */}
+      <div className="effort-scope-strip">
         <span
           className={`inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border font-medium ${complexityColor(complexity)}`}
         >
           <span>System Complexity:</span>
           <strong>{complexity}</strong>
         </span>
+        <div className="effort-scope-counts">
+          <span>
+            <NumberFlow value={tablesCount} /> tables
+          </span>
+          <span>
+            <NumberFlow value={routesCount} /> endpoints
+          </span>
+          <span>
+            <NumberFlow value={screensCount} /> screens
+          </span>
+        </div>
       </div>
 
       {/* Effort metrics grid */}
@@ -1185,8 +1590,8 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
             className="effort-metric"
             spotlightColor="rgba(124, 124, 244, 0.10)"
           >
-            <div className="font-sans text-[10px] uppercase tracking-widest mb-2.5 flex items-center gap-1.5 text-muted-foreground">
-              <Icon size={14} className={color} />
+            <div className="font-sans text-[11px] uppercase tracking-wider mb-2.5 flex items-center gap-1.5 text-zinc-400">
+              <Icon size={14} className={color} aria-hidden />
               <span>{label}</span>
             </div>
             <div
@@ -1198,6 +1603,29 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
         ))}
       </div>
 
+      <Card>
+        <SectionLabel>// estimated effort distribution</SectionLabel>
+        <div className="effort-bar-track" aria-label="Estimated work breakdown">
+          {distribution.map((seg) => (
+            <div
+              key={seg.label}
+              className="effort-bar-seg"
+              style={{ width: `${seg.pct}%`, background: seg.color }}
+              title={`${seg.label}: ${seg.pct}%`}
+            />
+          ))}
+        </div>
+        <div className="effort-bar-legend">
+          {distribution.map((seg) => (
+            <div key={seg.label} className="effort-bar-legend__item">
+              <i style={{ background: seg.color }} aria-hidden="true" />
+              <span>{seg.label}</span>
+              <strong>{seg.pct}%</strong>
+            </div>
+          ))}
+        </div>
+      </Card>
+
       {complexityDetail && (
         <p className="effort-complexity-detail"><strong>Complexity notes</strong>{complexityDetail}</p>
       )}
@@ -1205,8 +1633,7 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
       <Card>
         <SectionLabel>// suggested implementation sequence</SectionLabel>
         <p className="panel-description">
-          A planning guide, not tracked project progress. Use the estimates
-          above to scope each phase.
+          Tailored execution sequence scoped to {blueprint.appName}.
         </p>
         <ol className="effort-sequence">
           {milestones.map((item, index) => (

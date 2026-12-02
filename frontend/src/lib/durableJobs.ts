@@ -5,11 +5,19 @@ export interface PendingJob {
   body: Record<string, unknown>;
   jobId?: string;
 }
+export interface JobProgress {
+  stage?: string;
+  activeModel?: string;
+  summary?: string;
+  steps?: string[];
+  updatedAt?: string;
+}
 export interface JobSnapshot<T> {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   attempt: number;
   nextAttemptAt?: string | null;
+  progress?: JobProgress | null;
   result?: T;
   error?: string;
 }
@@ -17,6 +25,9 @@ export function jobProgressLabel(job: JobSnapshot<unknown>): string {
   if (job.status === 'queued' && job.nextAttemptAt) {
     const at = Date.parse(job.nextAttemptAt);
     return Number.isFinite(at) ? `Waiting for AI capacity · retry at ${new Date(at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : 'Waiting for AI capacity';
+  }
+  if (job.status === 'running' && job.progress?.summary) {
+    return job.progress.summary;
   }
   return job.status === 'queued' ? 'Queued — waiting for a worker' : `Worker ${job.status} · attempt ${job.attempt}`;
 }
@@ -68,10 +79,22 @@ export class DurableJobClient {
     const pending = this.pending(scope);
     if (pending && (pending.jobId === jobId || (requestKey && pending.key === requestKey))) this.forget(scope, pending);
   }
-  private async json(url: string, init?: RequestInit) {
+  private async json(url: string, init?: RequestInit): Promise<any> {
     const response = await this.request(url, init);
-    const data = await response.json();
-    if (!response.ok) throw new JobRequestError(data.error || `Job request failed (${response.status})`, response.status);
+    const raw = await response.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    } catch {
+      if (!response.ok) {
+        throw new JobRequestError(raw.slice(0, 200) || `Job request failed (${response.status})`, response.status);
+      }
+      throw new Error('Invalid JSON response from job endpoint');
+    }
+    if (!response.ok) {
+      const message = typeof data.error === 'string' ? data.error : `Job request failed (${response.status})`;
+      throw new JobRequestError(message, response.status);
+    }
     return data;
   }
   async submit(scope: string, record: PendingJob, signal?: AbortSignal): Promise<string> {
@@ -96,10 +119,17 @@ export class DurableJobClient {
     for (;;) {
       signal.throwIfAborted();
       let job:JobSnapshot<T>;
-      try { job=await this.json(`${record.endpoint}/${id}`, { signal }) as JobSnapshot<T>; }
-      catch(error){if(error instanceof JobRequestError && error.status===410)this.forget(scope,record);throw error;}
+      try {
+        job = (await this.json(`${record.endpoint}/${id}`, { signal })) as JobSnapshot<T>;
+      } catch (error) {
+        if (error instanceof JobRequestError && (error.status === 404 || error.status === 410)) {
+          this.forget(scope, record);
+        }
+        throw error;
+      }
       signal.throwIfAborted();
-      const status = `${job.status}:${job.attempt}:${job.nextAttemptAt || ''}`;
+      const progressSig = job.progress ? `${job.progress.updatedAt || ''}:${job.progress.stage || ''}:${job.progress.summary || ''}` : '';
+      const status = `${job.status}:${job.attempt}:${job.nextAttemptAt || ''}:${progressSig}`;
       if (status !== lastStatus) progress?.(job);
       lastStatus = status;
       if (job.status === 'completed') {

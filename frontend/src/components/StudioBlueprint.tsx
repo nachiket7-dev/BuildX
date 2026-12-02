@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import type { StackSpec } from "../lib/types";
 
 export const STACK_LABELS: Record<string, string> = {
@@ -36,6 +37,12 @@ const layers = [
 /** An explorable illustration of blueprint outputs, never a generated preview. */
 export function StudioBlueprint({ stack }: { stack: StackSpec }) {
   const [active, setActive] = useState(0);
+  const pillId = useId();
+  const reducedMotion = useReducedMotion();
+  const isMongo = stack.db === "mongo";
+  const isSupabase = stack.db === "supabase";
+  const apiPrefix = stack.framework === "next" ? "/api" : "/api/v1";
+
   return (
     <figure
       className="studio-blueprint"
@@ -50,6 +57,7 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
         {[2, 1, 0].map((index) => (
           <div
             key={index}
+            onClick={() => setActive(index)}
             className={`studio-plane studio-plane--${index} ${active === index ? "is-active" : ""}`}
           >
             <div className="studio-plane-header">
@@ -87,12 +95,12 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
               <div className="studio-api-art">
                 <div>
                   <b>GET</b>
-                  <span>/api/projects</span>
+                  <span>{apiPrefix}/projects</span>
                   <i />
                 </div>
                 <div>
                   <b>POST</b>
-                  <span>/api/generate</span>
+                  <span>{apiPrefix}/generate</span>
                   <i />
                 </div>
                 <p>
@@ -102,22 +110,22 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
             ) : (
               <div className="studio-data-art">
                 <div>
-                  <strong>projects</strong>
+                  <strong>{isSupabase ? "public.projects" : "projects"}</strong>
                   <span>
-                    id <i>uuid</i>
+                    {isMongo ? "_id" : "id"} <i>{isMongo ? "objectId" : "uuid"}</i>
                   </span>
                   <span>
-                    owner_id <i>ref</i>
+                    {isMongo ? "ownerId" : "owner_id"} <i>{isSupabase ? "auth.uid" : "ref"}</i>
                   </span>
                 </div>
                 <b>─ ─</b>
                 <div>
-                  <strong>members</strong>
+                  <strong>{isSupabase ? "public.members" : "members"}</strong>
                   <span>
-                    id <i>uuid</i>
+                    {isMongo ? "_id" : "id"} <i>{isMongo ? "objectId" : "uuid"}</i>
                   </span>
                   <span>
-                    role <i>text</i>
+                    role <i>{isMongo ? "string" : "text"}</i>
                   </span>
                 </div>
               </div>
@@ -133,20 +141,62 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
         ))}
       </div>
       <figcaption>
-        <div className="studio-layer-controls" aria-label="Blueprint layers">
-          {layers.map((layer, index) => (
-            <button
-              type="button"
-              key={layer.name}
-              aria-pressed={active === index}
-              onClick={() => setActive(index)}
-            >
-              <span>{layer.number}</span>
-              {layer.name}
-            </button>
-          ))}
+        <div
+          className="studio-layer-controls"
+          role="group"
+          aria-label="Blueprint layers"
+        >
+          {layers.map((layer, index) => {
+            const selected = active === index;
+            return (
+              <button
+                type="button"
+                key={layer.name}
+                aria-pressed={selected}
+                onClick={() => setActive(index)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    const next = (index + 1) % layers.length;
+                    setActive(next);
+                    (e.currentTarget.parentElement?.children[next] as HTMLButtonElement | undefined)?.focus();
+                  } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const prev = (index - 1 + layers.length) % layers.length;
+                    setActive(prev);
+                    (e.currentTarget.parentElement?.children[prev] as HTMLButtonElement | undefined)?.focus();
+                  }
+                }}
+              >
+                {selected && (
+                  <motion.i
+                    layoutId={`studio-layer-${pillId}`}
+                    className="studio-layer-pill"
+                    aria-hidden="true"
+                    transition={
+                      reducedMotion
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 380, damping: 32 }
+                    }
+                  />
+                )}
+                <span>{layer.number}</span>
+                <b>{layer.name}</b>
+              </button>
+            );
+          })}
         </div>
-        <p>{layers[active].detail}</p>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.p
+            key={active}
+            initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: reducedMotion ? 0 : 0.16 }}
+          >
+            {layers[active].detail}
+          </motion.p>
+        </AnimatePresence>
         <span className="studio-illustration-label">
           Illustrative architecture · Select a layer to explore
         </span>

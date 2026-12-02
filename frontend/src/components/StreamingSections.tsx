@@ -1,4 +1,5 @@
 import type { PartialBlueprint } from '../lib/types';
+import { Check } from './ui/icons';
 
 const SECTIONS: { key: keyof PartialBlueprint; label: string }[] = [
   { key: 'appName', label: 'Product' },
@@ -28,7 +29,12 @@ export function StreamingSections({ partial }: StreamingSectionsProps) {
             key={key}
             className={`streaming-chip ${ready ? 'streaming-chip--ready' : ''}`}
           >
-            {ready ? '✓' : '○'} {label}
+            {ready ? (
+              <Check size={12} aria-hidden="true" />
+            ) : (
+              <span className="streaming-chip__dot" aria-hidden="true" />
+            )}
+            <span>{label}</span>
           </span>
         );
       })}

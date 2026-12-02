@@ -1,11 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Modal } from './ui/Modal';
+import { Kbd } from './ui/Kbd';
+import { FileTypeIcon } from './ui/FileTypeIcon';
 import {
   Search,
   FileCode,
-  FileJson,
-  FileText,
-  Database,
   Sparkles,
   Zap,
   Eye,
@@ -80,36 +79,23 @@ function fuzzyMatch(query: string, text: string): { match: boolean; score: numbe
 
 // ─── File Icon Helper ─────────────────────────────────────────────────────────
 
-function getFileIcon(path: string) {
-  if (path.endsWith('.sql') || path.includes('schema') || path.includes('mongoose')) {
-    return <Database size={14} className="text-purple-400" />;
-  }
-  if (path.endsWith('.tsx') || path.endsWith('.ts')) {
-    return <FileCode size={14} className="text-blue-400" />;
-  }
-  if (path.endsWith('.json')) {
-    return <FileJson size={14} className="text-amber-400" />;
-  }
-  if (path.endsWith('.md')) {
-    return <FileText size={14} className="text-emerald-400" />;
-  }
-  if (path.endsWith('.css') || path.endsWith('.html')) {
-    return <Palette size={14} className="text-pink-400" />;
-  }
-  return <FileCode size={14} className="text-gray-400" />;
+export function getCommandPaletteFileIcon(path: string) {
+  return <FileTypeIcon name={path} size={15} />;
 }
 
 // ─── Static Action Items ──────────────────────────────────────────────────────
 
+import { AVAILABLE_MODELS, MODEL_PROVIDER_LABELS } from '../hooks/useModel';
+
 const AGENT_ACTIONS: CommandItem[] = [
   {
     id: 'enhance-ui',
-    label: 'Enhance UI with Dark Glassmorphism',
-    description: 'Upgrade App.tsx with rich production-grade UI',
+    label: 'Enhance UI & Layout Hierarchy',
+    description: 'Refine visual hierarchy, spacing, contrast, and responsive polish',
     category: 'action',
     icon: <Sparkles size={14} className="text-purple-400" />,
     action: { type: 'action', id: 'enhance-ui' },
-    keywords: ['enhance', 'ui', 'upgrade', 'glassmorphism', 'dark', 'premium'],
+    keywords: ['enhance', 'ui', 'upgrade', 'layout', 'design', 'polish'],
   },
   {
     id: 'toggle-preview',
@@ -155,35 +141,31 @@ const GLOBAL_ACTIONS: CommandItem[] = [
   { id: 'open-workspace', label: 'Open Workspace', category: 'action', icon: <FileCode size={14} />, action: { type: 'action', id: 'open-workspace' }, keywords: ['agent', 'code'] },
 ];
 
-const MODEL_ITEMS: CommandItem[] = [
-  {
-    id: 'model-auto',
-    label: 'Switch to Auto',
-    description: 'Use the configured free-tier stage route',
-    category: 'model',
-    icon: <Cpu size={14} className="text-blue-400" />,
-    action: { type: 'model', modelKey: 'pipeline' },
-    keywords: ['auto', 'pipeline', 'default'],
-  },
-  {
-    id: 'model-gemini-latest',
-    label: 'Switch to Gemini 3.8 Flash',
-    description: 'Google AI Studio — free-tier default',
-    category: 'model',
-    icon: <Cpu size={14} className="text-blue-400" />,
-    action: { type: 'model', modelKey: 'gemini-3.8-flash' },
-    keywords: ['gemini', 'flash', 'google', 'default'],
-  },
-  {
-    id: 'model-gemini-flash',
-    label: 'Switch to Gemini 3.5 Flash',
-    description: 'Google AI Studio — free-tier fallback',
-    category: 'model',
-    icon: <Cpu size={14} className="text-blue-400" />,
-    action: { type: 'model', modelKey: 'gemini-3.5-flash' },
-    keywords: ['gemini', 'flash', 'google', 'fast'],
-  },
-];
+export const MODEL_ITEMS: CommandItem[] = AVAILABLE_MODELS.map((m) => ({
+  id: `model-${m.id}`,
+  label: `Switch to ${m.label}`,
+  description: m.provider === 'auto'
+    ? 'Use the configured free-tier stage route'
+    : `${MODEL_PROVIDER_LABELS[m.provider] || m.provider} — ${m.badge}`,
+  category: 'model' as const,
+  icon: <Cpu size={14} className="text-blue-400" />,
+  action: { type: 'model', modelKey: m.id } as const,
+  keywords: [m.id, m.label.toLowerCase(), m.provider],
+}));
+
+export function getCommandPaletteCatalog({
+  scope,
+  actions,
+  fileItems,
+}: {
+  scope: 'global' | 'agent';
+  actions: CommandItem[];
+  fileItems: CommandItem[];
+}): CommandItem[] {
+  return scope === 'agent'
+    ? [...fileItems, ...actions, ...MODEL_ITEMS, ...QUICK_PROMPTS]
+    : [...actions, ...MODEL_ITEMS];
+}
 
 const QUICK_PROMPTS: CommandItem[] = [
   {
@@ -262,7 +244,7 @@ export function CommandPalette({
           label: path.split('/').pop() || path,
           description: path,
           category: 'file' as const,
-          icon: getFileIcon(path),
+          icon: getCommandPaletteFileIcon(path),
           action: { type: 'file' as const, path },
           keywords: path.split(/[/.\-_]/).filter(Boolean),
         })),
@@ -274,9 +256,10 @@ export function CommandPalette({
     ...GLOBAL_ACTIONS,
     ...(canExport ? AGENT_ACTIONS.filter(item => item.id === 'deploy-github' || item.id === 'export-zip') : []),
   ], [scope, canExport]);
-  const allItems = useMemo(() => scope === 'agent'
-    ? [...fileItems, ...actions, ...MODEL_ITEMS, ...QUICK_PROMPTS]
-    : actions, [scope, fileItems, actions]);
+  const allItems = useMemo(
+    () => getCommandPaletteCatalog({ scope, actions, fileItems }),
+    [scope, fileItems, actions],
+  );
 
   // Filter & sort by fuzzy score
   const filteredItems = useMemo(() => {
@@ -284,7 +267,7 @@ export function CommandPalette({
       // Default: show actions first, then files, then models, then prompts
       return scope === 'agent'
         ? [...actions.slice(0, 4), ...fileItems.slice(0, 6), ...MODEL_ITEMS.slice(0, 2), ...QUICK_PROMPTS.slice(0, 2)]
-        : actions;
+        : [...actions, ...MODEL_ITEMS.slice(0, 2)];
     }
 
     return allItems
@@ -391,130 +374,131 @@ export function CommandPalette({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Quick actions" description={scope === 'agent' ? 'Search files, workspace actions, and models.' : 'Navigate BuildX and export your project.'} size="lg">
-            <div
-              className="rounded-2xl border border-white/[0.08] bg-[#0c0c10]/95 backdrop-blur-2xl shadow-2xl shadow-black/60 overflow-hidden"
-              onKeyDown={handleKeyDown}
-            >
-              {/* ── Search Input ────────────────────────────────────────── */}
-              <div className="flex items-center gap-3 px-4 py-3 border-b border-white/[0.06]">
-                <Search size={16} className="text-gray-500 shrink-0" />
-                <input
-                  aria-label="Search quick actions"
-                  role="combobox"
-                  aria-expanded="true"
-                  aria-controls="command-results"
-                  aria-activedescendant={flatItems[selectedIndex] ? `command-${selectedIndex}` : undefined}
-                  ref={inputRef}
-                  type="text"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setSelectedIndex(0);
-                  }}
-                  placeholder={appName ? `Search ${appName} workspace…` : 'Search files, actions, models…'}
-                  className="flex-1 bg-transparent text-sm text-white placeholder-gray-500 outline-none font-sans"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <kbd className="hidden sm:flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-white/10 bg-white/[0.04] text-[10px] font-mono text-gray-500">
-                  ESC
-                </kbd>
-              </div>
+      <div className="space-y-3" onKeyDown={handleKeyDown}>
+        {/* ── Search Input ────────────────────────────────────────── */}
+        <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-default bg-surface-1 focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/25 transition-colors">
+          <Search size={16} className="text-zinc-400 shrink-0" aria-hidden />
+          <input
+            aria-label="Search quick actions"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="command-results"
+            aria-activedescendant={flatItems[selectedIndex] ? `command-${selectedIndex}` : undefined}
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
+            placeholder={appName ? `Search ${appName} workspace…` : 'Search files, actions, models…'}
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-zinc-400 outline-none font-sans"
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <Kbd className="hidden sm:inline-flex">ESC</Kbd>
+        </div>
 
-              {/* ── Results List ────────────────────────────────────────── */}
-              <div
-                id="command-results" role="listbox" aria-label="Search results"
-                ref={listRef}
-                className="max-h-[380px] overflow-y-auto custom-scrollbar py-2"
-              >
-                {flatItems.length === 0 ? (
-                  <div className="px-4 py-8 text-center">
-                    <p className="text-sm text-gray-500 font-sans">No results found for "{query}"</p>
-                    <p className="text-xs text-gray-600 mt-1 font-sans">Try a different keyword or file name</p>
-                  </div>
-                ) : (
-                  groupedItems.map((group) => (
-                    <div key={group.category} className="mb-1">
-                      {/* Category Header */}
-                      <div className="px-4 py-1.5 flex items-center gap-2">
-                        <span className="text-[10px] font-sans font-semibold text-gray-500 uppercase tracking-widest">
-                          {group.label}
-                        </span>
-                        <div className="flex-1 h-px bg-white/[0.04]" />
-                      </div>
-
-                      {/* Items */}
-                      {group.items.map((item) => {
-                        const idx = flatIdx++;
-                        const isSelected = idx === selectedIndex;
-                        return (
-                          <button
-                            key={item.id}
-                            id={`command-${idx}`} role="option" aria-selected={isSelected} tabIndex={-1}
-                            data-selected={isSelected}
-                            onClick={() => handleSelect(item)}
-                            onMouseEnter={() => setSelectedIndex(idx)}
-                            className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${
-                              isSelected
-                                ? 'bg-indigo-500/[0.12] text-white'
-                                : 'text-gray-300 hover:bg-white/[0.04]'
-                            }`}
-                          >
-                            <span
-                              className={`shrink-0 p-1 rounded-md ${
-                                isSelected ? 'bg-indigo-500/20' : 'bg-white/[0.04]'
-                              }`}
-                            >
-                              {item.icon}
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <div className="text-[13px] font-medium truncate font-sans">
-                                {item.label}
-                              </div>
-                              {item.description && (
-                                <div className="text-[11px] text-gray-500 truncate font-sans">
-                                  {item.description}
-                                </div>
-                              )}
-                            </div>
-                            {isSelected && (
-                              <span className="shrink-0 flex items-center gap-1 text-[10px] font-mono text-indigo-400">
-                                <CornerDownLeft size={10} />
-                                select
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ))
-                )}
-              </div>
-
-              {/* ── Footer Hints ────────────────────────────────────────── */}
-              <div className="flex items-center justify-between px-4 py-2 border-t border-white/[0.06] bg-white/[0.01]">
-                <div className="flex items-center gap-3 text-[10px] font-mono text-gray-500">
-                  <span className="flex items-center gap-1">
-                    <ChevronUp size={10} />
-                    <ChevronDown size={10} />
-                    navigate
-                  </span>
-                  <span className="flex items-center gap-1">
-                    <CornerDownLeft size={10} />
-                    select
-                  </span>
-                  <span className="flex items-center gap-1">
-                    esc close
-                  </span>
-                </div>
-                {isAgentBusy && (
-                  <span className="flex items-center gap-1.5 text-[10px] font-mono text-amber-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                    Agent running
-                  </span>
-                )}
-              </div>
+        {/* ── Results List ────────────────────────────────────────── */}
+        <div
+          id="command-results"
+          role="listbox"
+          aria-label="Search results"
+          ref={listRef}
+          className="max-h-[360px] overflow-y-auto custom-scrollbar -mx-2 px-1 py-1"
+        >
+          {flatItems.length === 0 ? (
+            <div className="px-4 py-8 text-center">
+              <p className="text-sm text-zinc-300 font-sans">No results found for "{query}"</p>
+              <p className="text-xs text-zinc-400 mt-1 font-sans">Try a different keyword or file name</p>
             </div>
+          ) : (
+            groupedItems.map((group) => (
+              <div key={group.category} className="mb-1.5">
+                {/* Category Header */}
+                <div className="px-3 py-1.5 flex items-center gap-2">
+                  <span className="text-[11px] font-sans font-semibold text-zinc-400 uppercase tracking-wider">
+                    {group.label}
+                  </span>
+                  <div className="flex-1 h-px bg-white/[0.06]" />
+                </div>
+
+                {/* Items */}
+                {group.items.map((item) => {
+                  const idx = flatIdx++;
+                  const isSelected = idx === selectedIndex;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      id={`command-${idx}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      tabIndex={-1}
+                      data-selected={isSelected}
+                      onClick={() => handleSelect(item)}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                      className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-colors ${
+                        isSelected
+                          ? 'bg-accent-muted text-white'
+                          : 'text-zinc-300 hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <span
+                        className={`shrink-0 p-1.5 rounded-md ${
+                          isSelected ? 'bg-accent/20 text-accent-hover' : 'bg-white/[0.04]'
+                        }`}
+                      >
+                        {item.icon}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-medium truncate font-sans">
+                          {item.label}
+                        </div>
+                        {item.description && (
+                          <div className="text-[11px] text-zinc-400 truncate font-sans">
+                            {item.description}
+                          </div>
+                        )}
+                      </div>
+                      {isSelected && (
+                        <span className="shrink-0 flex items-center gap-1 text-[11px] font-mono text-accent-hover">
+                          <CornerDownLeft size={10} />
+                          select
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* ── Footer Hints ────────────────────────────────────────── */}
+        <div className="flex items-center justify-between pt-2.5 border-t border-default text-[11px] font-mono text-zinc-400">
+          <div className="flex items-center gap-3">
+            <span className="flex items-center gap-1">
+              <ChevronUp size={10} />
+              <ChevronDown size={10} />
+              navigate
+            </span>
+            <span className="flex items-center gap-1">
+              <CornerDownLeft size={10} />
+              select
+            </span>
+            <span className="flex items-center gap-1">
+              esc close
+            </span>
+          </div>
+          {isAgentBusy && (
+            <span className="flex items-center gap-1.5 text-[11px] font-mono text-amber-400">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              Agent running
+            </span>
+          )}
+        </div>
+      </div>
     </Modal>
   );
 }

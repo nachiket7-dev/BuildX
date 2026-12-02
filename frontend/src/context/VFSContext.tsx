@@ -58,6 +58,7 @@ interface VFSContextType {
   stageDiff: (filePath: string, incomingCode: string | PendingDiff) => void;
   stageFileDiff: (path: string, incomingCode: string, originalCode?: string) => void;
   acceptDiff: (blueprintIdOrPath?: string, path?: string) => Promise<void>;
+  acceptAllDiffs: (blueprintId?: string) => Promise<void>;
   rejectDiff: (path?: string) => void;
   clearAllDiffs: () => void;
   initVFS: (blueprintId: string) => Promise<Record<string, string>>;
@@ -82,7 +83,7 @@ export interface AgentStreamCallbacks {
   onPlan?: (plan: string[]) => void;
   onPatch?: (patch: any) => void;
   onStagedDiff?: (diff: { path: string; original: string; modified: string }) => void;
-  onPipelineHeartbeat?: (heartbeat: { elapsedMs: number; activeStage: string; activeModel: string }) => void;
+  onPipelineHeartbeat?: (heartbeat: { elapsedMs?: number; activeStage?: string; activeModel?: string }) => void;
   onPipelineStage?: (stagePayload: { stage: string; state: string; detail?: string }) => void;
   onDone?: (payload: any) => void;
   onError?: (error: string) => void;
@@ -103,6 +104,12 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingDiff, setPendingDiff] = useState<PendingDiff | null>(null);
   const [pendingDiffs, setPendingDiffs] = useState<Record<string, PendingDiff>>({});
   const [stagedDiffs, setStagedDiffs] = useState<Record<string, StagedDiff>>({});
+  const latestPendingDiff = React.useRef(pendingDiff);
+  latestPendingDiff.current = pendingDiff;
+  const latestPendingDiffs = React.useRef(pendingDiffs);
+  latestPendingDiffs.current = pendingDiffs;
+  const latestStagedDiffs = React.useRef(stagedDiffs);
+  latestStagedDiffs.current = stagedDiffs;
   const [fileList, setFileList] = useState<VFSFile[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [activeFileLine, setActiveFileLine] = useState<number | null>(null);
@@ -159,7 +166,12 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncFilesState = useCallback((fileArray: VFSFile[]) => {
     setFiles(Object.fromEntries(fileArray.map(file=>[file.path,file.content])));
     setFileList(fileArray);
-    setActiveFilePath(current=>fileArray.some(file=>file.path===current) ? current : (fileArray.find(file=>file.path!=='preview.html' && /\.tsx?$/.test(file.path)) || fileArray[0])?.path || '');
+    setActiveFilePath((current) => {
+      if (current && (fileArray.some((file) => file.path === current) || latestStagedDiffs.current[current])) {
+        return current;
+      }
+      return (fileArray.find((file) => file.path !== 'preview.html' && /\.tsx?$/.test(file.path)) || fileArray[0])?.path || '';
+    });
   }, []);
 
   const loadVFS = useCallback(async (blueprintId: string): Promise<Record<string, string>> => {
@@ -233,7 +245,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const stageFileDiff = useCallback((path: string, incomingCode: string, originalCode?: string) => {
-    const orig = originalCode !== undefined ? originalCode : (files[path] || '');
+    const orig = originalCode !== undefined ? originalCode : (latestFiles.current[path] || '');
     const diffObj: PendingDiff = {
       filePath: path,
       originalCode: orig,
@@ -246,10 +258,10 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setStagedDiffs(prev => ({ ...prev, [path]: diffObj as any }));
     setPendingDiffs(prev => ({ ...prev, [path]: diffObj }));
     setActiveFilePath(path);
-  }, [files]);
+  }, []);
 
   const stageDiff = useCallback((filePath: string, incoming: string | PendingDiff) => {
-    const orig = files[filePath] || '';
+    const orig = latestFiles.current[filePath] || '';
     const incomingCode = typeof incoming === 'string'
       ? incoming
       : (incoming.incomingCode || (incoming as any).modified || '');
@@ -269,10 +281,34 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingDiffs(prev => ({ ...prev, [filePath]: diffObj }));
     setStagedDiffs(prev => ({ ...prev, [filePath]: diffObj as any }));
     setActiveFilePath(filePath);
-  }, [files]);
+  }, []);
+
+  const promoteNextDiff = useCallback((removedPath: string) => {
+    const remainingEntries = Object.entries(latestStagedDiffs.current).filter(([p]) => p !== removedPath);
+    const nextEntry = remainingEntries[0];
+    if (nextEntry) {
+      const [nextPath, nextStaged] = nextEntry;
+      const nextPending: PendingDiff = {
+        filePath: nextPath,
+        originalCode: nextStaged.originalCode,
+        incomingCode: nextStaged.incomingCode,
+        original: nextStaged.originalCode,
+        modified: nextStaged.incomingCode,
+        incoming: nextStaged.incomingCode,
+      };
+      setPendingDiff(nextPending);
+      setActiveFilePath(nextPath);
+    } else {
+      setPendingDiff(null);
+    }
+  }, []);
 
   const acceptDiff = useCallback(async (blueprintIdOrPath?: string, pathParam?: string): Promise<void> => {
-    // Determine path and optional blueprintId from arguments or pendingDiff
+    const curFiles = latestFiles.current;
+    const curStaged = latestStagedDiffs.current;
+    const curPendingMap = latestPendingDiffs.current;
+    const curPending = latestPendingDiff.current;
+
     let path = pathParam;
     let blueprintId: string | undefined;
 
@@ -280,28 +316,27 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       blueprintId = blueprintIdOrPath;
       path = pathParam;
     } else if (blueprintIdOrPath) {
-      if (files[blueprintIdOrPath] !== undefined || stagedDiffs[blueprintIdOrPath] || pendingDiffs[blueprintIdOrPath]) {
+      if (curFiles[blueprintIdOrPath] !== undefined || curStaged[blueprintIdOrPath] || curPendingMap[blueprintIdOrPath]) {
         path = blueprintIdOrPath;
       } else {
         blueprintId = blueprintIdOrPath;
-        path = pendingDiff?.filePath;
+        path = curPending?.filePath;
       }
     } else {
-      path = pendingDiff?.filePath;
+      path = curPending?.filePath;
     }
 
     if (!path) return;
 
-    const staged = stagedDiffs[path] || pendingDiffs[path] || (pendingDiff?.filePath === path ? pendingDiff : undefined);
+    const staged = curStaged[path] || curPendingMap[path] || (curPending?.filePath === path ? curPending : undefined);
     const codeToCommit = staged?.incomingCode || staged?.incoming || (staged as any)?.modified;
     if (codeToCommit === undefined) return;
 
     try {
-      // Persist to backend database strictly upon acceptance if blueprintId is available
       if (blueprintId) {
         await axios.put(
           `${BASE_URL}/api/blueprints/${blueprintId}/vfs/file`,
-          { path, content: codeToCommit, expectedContent: staged?.originalCode ?? files[path] ?? '' },
+          { path, content: codeToCommit, expectedContent: staged?.originalCode ?? curFiles[path] ?? '' },
           { headers: getAuthHeaders() }
         );
       }
@@ -318,7 +353,6 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return [...prev, { path: path!, content: codeToCommit, language: lang }];
       });
 
-      // Clear diff from staged and pending maps
       setStagedDiffs(prev => {
         const copy = { ...prev };
         delete copy[path!];
@@ -329,16 +363,23 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         delete copy[path!];
         return copy;
       });
-      setPendingDiff(prev => (prev?.filePath === path ? null : prev));
+      promoteNextDiff(path);
       setRuntimeError(null);
     } catch (err) {
       console.error('[VFSContext] Failed to accept and persist diff', err);
       throw err;
     }
-  }, [files, stagedDiffs, pendingDiffs, pendingDiff]);
+  }, [promoteNextDiff]);
+
+  const acceptAllDiffs = useCallback(async (blueprintId?: string): Promise<void> => {
+    const entries = Object.entries(latestStagedDiffs.current);
+    for (const [path] of entries) {
+      await acceptDiff(blueprintId, path);
+    }
+  }, [acceptDiff]);
 
   const rejectDiff = useCallback((pathParam?: string) => {
-    const path = pathParam || pendingDiff?.filePath;
+    const path = pathParam || latestPendingDiff.current?.filePath;
     if (path) {
       setStagedDiffs(prev => {
         const copy = { ...prev };
@@ -350,9 +391,11 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         delete copy[path];
         return copy;
       });
+      promoteNextDiff(path);
+    } else {
+      setPendingDiff(null);
     }
-    setPendingDiff(prev => (!path || prev?.filePath === path ? null : prev));
-  }, [pendingDiff]);
+  }, [promoteNextDiff]);
 
   const clearAllDiffs = useCallback(() => {
     setStagedDiffs({});
@@ -384,19 +427,28 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     : null;
 
-  // Unified previewFiles map: base files overlaid with any actively staged incoming diffs
+  // Unified previewFiles map: base files overlaid with any actively staged incoming diffs.
+  // Deletion tombstone: when incoming === '' (file deleted), remove key instead of setting empty string.
   const previewFiles = React.useMemo(() => {
     const overlaid = { ...files };
     for (const [p, staged] of Object.entries(stagedDiffs)) {
-      const incoming = staged.incomingCode || staged.incoming || (staged as any).modified;
+      const incoming = staged.incomingCode ?? staged.incoming ?? (staged as any).modified;
       if (incoming !== undefined) {
-        overlaid[p] = incoming;
+        if (incoming === '') {
+          delete overlaid[p];
+        } else {
+          overlaid[p] = incoming;
+        }
       }
     }
     if (pendingDiff?.filePath) {
-      const incoming = pendingDiff.incomingCode || pendingDiff.incoming || (pendingDiff as any).modified;
+      const incoming = pendingDiff.incomingCode ?? pendingDiff.incoming ?? (pendingDiff as any).modified;
       if (incoming !== undefined) {
-        overlaid[pendingDiff.filePath] = incoming;
+        if (incoming === '') {
+          delete overlaid[pendingDiff.filePath];
+        } else {
+          overlaid[pendingDiff.filePath] = incoming;
+        }
       }
     }
     return overlaid;
@@ -435,7 +487,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn('[VFSContext] Agent pipeline already active; ignoring concurrent trigger');
         return;
       }
-      if (Object.keys(stagedDiffs).length) {
+      if (Object.keys(latestStagedDiffs.current).length) {
         callbacks?.onError?.('Review or discard the staged changes before starting another run.');
         return;
       }
@@ -462,12 +514,31 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   callbacks?.onPipelineStage?.(payload);
                 } else if (event === 'agent_telemetry') {
                   callbacks?.onTelemetry?.(payload);
+                } else if (event === 'agent_routing') {
+                  callbacks?.onPipelineStage?.({ stage: 'PLANNING', state: 'active', detail: payload.author });
+                } else if (event === 'agent_model_attempt') {
+                  if (payload?.modelUsed) {
+                    callbacks?.onTelemetry?.({
+                      stage: payload.stage === 'IMPLEMENTATION' ? 'PLANNER' : payload.stage,
+                      modelUsed: payload.modelUsed,
+                      executionTimeMs: payload.executionTimeMs,
+                      wasFallback: payload.fallback,
+                    });
+                  }
+                } else if (event === 'validation') {
+                  callbacks?.onThinking?.(
+                    payload?.status === 'passed'
+                      ? `Check passed (${payload.kind})`
+                      : payload?.status === 'failed'
+                        ? `Check failed (${payload.kind})`
+                        : `Check ${payload?.status || 'completed'} (${payload?.kind || 'check'})`,
+                  );
                 } else if (event === 'agent_plan') {
                   callbacks?.onPlan?.(payload.plan || []);
                 } else if (event === 'file_patch' || event === 'agent_patch') {
                   callbacks?.onPatch?.(payload);
                   if (payload.filePath && payload.content) {
-                    const orig = files[payload.filePath] || '';
+                    const orig = latestFiles.current[payload.filePath] || '';
                     if (orig.length > 200 && payload.content.length < 100) {
                       console.warn(`[VFSContext] Refusing to stage corrupt patch (<100 chars) for ${payload.filePath}`);
                     } else {
@@ -477,7 +548,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 } else if (event === 'staged_diff') {
                   callbacks?.onStagedDiff?.(payload);
                   if (payload.path && typeof payload.modified === 'string') {
-                    stageFileDiff(payload.path, payload.modified, payload.original ?? files[payload.path] ?? '');
+                    stageFileDiff(payload.path, payload.modified, payload.original ?? latestFiles.current[payload.path] ?? '');
                   }
                 } else if (event === 'done' || event === 'agent_complete') {
                   if (!gotDone) {
@@ -526,6 +597,12 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (cancelRequestedRef.current) cancelAgentStream();
           const result = await jobs.watch<{message: string; stagedDiffs: Record<string, {original: string; modified: string}>}>(scope, record, controller.signal, job => {
             callbacks?.onThinking?.(jobProgressLabel(job));
+            if (job.progress?.stage || job.progress?.activeModel) {
+              callbacks?.onPipelineHeartbeat?.({
+                activeStage: job.progress.stage || 'PLANNING',
+                activeModel: job.progress.activeModel || model || 'auto',
+              });
+            }
           });
           // The completed result remains available in server history, even when
           // current edits prevent staging it. Release the local submission slot.
@@ -552,15 +629,23 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             model,
             resumeRunId,
             activeFilePath,
-            activeFileContent: activeFilePath ? files[activeFilePath] : undefined,
             previewErrors: runtimeError ? [runtimeError] : undefined,
           }),
           signal: controller.signal,
         });
 
         if (!response.ok || !response.body) {
-          const errBody = await response.text().catch(() => '');
-          throw new Error(errBody || `Agent request failed (${response.status})`);
+          const rawErr = await response.text().catch(() => '');
+          let parsedMessage: string | undefined;
+          if (rawErr) {
+            try {
+              const parsed = JSON.parse(rawErr) as { error?: string; message?: string };
+              parsedMessage = parsed.error || parsed.message;
+            } catch {
+              // Plain-text error response
+            }
+          }
+          throw new Error(parsedMessage || rawErr || `Agent request failed (${response.status})`);
         }
 
         const reader = response.body.getReader();
@@ -570,16 +655,15 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // line may arrive in different network chunks, so this must NOT be reset
         // per read — only after the blank line that terminates an SSE message.
         let pendingEvent = '';
+        let pendingDataLines: string[] = [];
         let pendingSequence = sequence;
 
         for (;;) {
           if (controller.signal.aborted) {
-            console.warn('[VFSContext:DIAG] Reader loop exiting: controller.signal.aborted=true');
             break;
           }
           const { done, value } = await reader.read();
           if (done) {
-            console.log(`[VFSContext:DIAG] Reader loop exiting: done=true, gotDone=${gotDone}, aborted=${controller.signal.aborted}`);
             break;
           }
           buffer += decoder.decode(value, { stream: true });
@@ -587,21 +671,26 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const lines = buffer.split('\n');
           buffer = lines.pop() ?? '';
 
-          for (const line of lines) {
+          for (const rawLine of lines) {
+            const line = rawLine.replace(/\r$/, '');
             if (line.startsWith('id: ')) {
               pendingSequence = Number(line.slice(4)) || sequence;
             } else if (line.startsWith('event: ')) {
               pendingEvent = line.slice(7).trim();
             } else if (line.startsWith('data: ')) {
-              const raw = line.slice(6).trim();
-              try {
-                dispatch(pendingEvent, JSON.parse(raw));
-                sequence = pendingSequence;
-              } catch {
-                // ignore individual SSE parse lines
-              }
+              pendingDataLines.push(line.slice(6));
             } else if (line === '') {
+              if (pendingDataLines.length > 0) {
+                const raw = pendingDataLines.join('\n').trim();
+                try {
+                  dispatch(pendingEvent, JSON.parse(raw));
+                  sequence = pendingSequence;
+                } catch {
+                  // ignore individual SSE parse lines
+                }
+              }
               pendingEvent = '';
+              pendingDataLines = [];
             }
           }
         }
@@ -625,7 +714,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!jobs || (resumeRunId && !resumeRunId.startsWith('job:'))) loadVFS(blueprintId).catch(() => {});
       }
     },
-    [files, stagedDiffs, stageFileDiff, isAgentExecuting, activeFilePath, runtimeError, loadVFS, cancelAgentStream, jobs]
+    [stageFileDiff, isAgentExecuting, activeFilePath, runtimeError, loadVFS, cancelAgentStream, jobs]
   );
 
   const enhanceUi = useCallback(async (blueprintId: string): Promise<Record<string, string>> => {
@@ -679,6 +768,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stageDiff,
         stageFileDiff,
         acceptDiff,
+        acceptAllDiffs,
         rejectDiff,
         clearAllDiffs,
         initVFS,

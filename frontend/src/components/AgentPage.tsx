@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { Group, Panel, Separator } from 'react-resizable-panels';
+import { Drawer } from 'vaul';
 import CodeMirror from '@uiw/react-codemirror';
 import { javascript } from '@codemirror/lang-javascript';
 import { html } from '@codemirror/lang-html';
@@ -13,13 +15,15 @@ import { unifiedMergeView } from '@codemirror/merge';
 import { buildxEditorTheme, buildxExtensions } from './theme/buildxTheme';
 import { AgentRunHistory } from './AgentRunHistory';
 import { AgentMessage, AgentRunStatus, type AgentChatMessage as ChatMessage } from './AgentConversation';
-import { PanelResizeHandle } from './PanelResizeHandle';
 import { useEventCallback } from '../hooks/useEventCallback';
 import { useFileSave } from '../hooks/useFileSave';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import type { AppShellOutletContext } from './AppShell';
 import { useAuth } from '../hooks/useAuth';
+import { useModel, type ModelId } from '../hooks/useModel';
 import { useToast } from '../hooks/useToast';
-import { fetchBlueprintFilesWithContent, fetchBlueprint, fetchMyBlueprints } from '../lib/api';
+import { fetchBlueprint, fetchMyBlueprints } from '../lib/api';
+import { methodClass } from '../lib/utils';
 import type { Blueprint } from '../lib/types';
 import { LivePreview } from './LivePreview';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
@@ -28,6 +32,9 @@ import { useVFS } from '../context/VFSContext';
 import { queuedJobsEnabled } from '../lib/jobClient';
 import { CommandPalette, type PaletteAction } from './CommandPalette';
 import { SegmentedControl, Button } from './ui/primitives';
+import { Kbd } from './ui/Kbd';
+import { FileTypeIcon } from './ui/FileTypeIcon';
+import { ModelSelectorPill } from './ModelSelectorPill';
 import {
   Cpu,
   FileCode,
@@ -35,24 +42,46 @@ import {
   Loader2,
   ArrowLeft,
   PlayCircle,
-  FileText,
   ChevronRight,
   Terminal,
   GitCompare,
   CheckCircle2,
   XCircle,
   Search,
-  Database,
   FlaskConical,
+  Columns,
+  Layers,
+  X,
 } from './ui/icons';
 
+function computeLineStats(original: string, modified: string): { added: number; removed: number } {
+  const origLines = original ? original.split('\n') : [];
+  const modLines = modified ? modified.split('\n') : [];
+  const origCounts = new Map<string, number>();
+  for (const line of origLines) {
+    origCounts.set(line, (origCounts.get(line) ?? 0) + 1);
+  }
+  let shared = 0;
+  for (const line of modLines) {
+    const c = origCounts.get(line) ?? 0;
+    if (c > 0) {
+      shared += 1;
+      origCounts.set(line, c - 1);
+    }
+  }
+  return {
+    added: Math.max(0, modLines.length - shared),
+    removed: Math.max(0, origLines.length - shared),
+  };
+}
+
 const cursorInlineDiffTheme = EditorView.theme({
-  '.cm-merge-b, .cm-insertedLine, .cm-change-b': {
-    backgroundColor: 'rgba(16, 185, 129, 0.25) !important',
+  '.cm-insertedLine, .cm-inlineChangedLine, .cm-change-b': {
+    backgroundColor: 'rgba(16, 185, 129, 0.18) !important',
     color: '#34D399 !important',
   },
-  '.cm-merge-a, .cm-deletedLine, .cm-change-a': {
-    backgroundColor: 'rgba(239, 68, 68, 0.25) !important',
+  '.cm-deletedLine, .cm-deletedChunk, .cm-change-a': {
+    backgroundColor: 'rgba(239, 68, 68, 0.18) !important',
     color: '#F87171 !important',
     textDecoration: 'line-through !important',
   },
@@ -94,35 +123,112 @@ export function AgentPage() {
   const navigate = useNavigate();
   const { token } = useAuth();
   const { toast } = useToast();
+  const { selectedModel, setSelectedModel } = useModel();
   const vfs = useVFS();
-  const {loadVFS} = vfs;
-  const {onDeploy} = useOutletContext<AppShellOutletContext>();
+  const vfsRef = useRef(vfs);
+  vfsRef.current = vfs;
+  const { loadVFS } = vfs;
+  const { onDeploy } = useOutletContext<AppShellOutletContext>();
+  const desktopWorkspace = useMediaQuery('(min-width: 1024px)');
   const fileSave = useFileSave(id, vfs.updateFile);
-  const [surface,setSurface] = useState<'files'|'code'|'preview'|'agent'>('code');
-  const [fileWidth,setFileWidth] = useState(220);
-  const [agentWidth,setAgentWidth] = useState(320);
+  const [surface, setSurface] = useState<'files' | 'code' | 'preview' | 'agent'>('code');
+  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const [blueprintDrawerOpen, setBlueprintDrawerOpen] = useState(false);
 
   const [workspaces, setWorkspaces] = useState<any[]>([]);
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(true);
 
-  // Active workspace state
-  const [workspaceError,setWorkspaceError]=useState('');
-  const [loadAttempt,setLoadAttempt]=useState(0);
+  // Active workspace state — file contents and staged diffs come from VFSContext
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [appName, setAppName] = useState<string>('');
   const [blueprint, setBlueprint] = useState<Blueprint | null>(null);
-  const [files, setFiles] = useState<VfsFile[]>([]);
+  const files = vfs.fileList;
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
-  const [selectedFile, setSelectedFile] = useState<VfsFile | null>(null);
-  const [activeTab, setActiveTab] = useState<'editor' | 'preview'>('editor');
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [draftContents, setDraftContents] = useState<Record<string, string>>({});
+  const [activeTab, setActiveTab] = useState<'editor' | 'split' | 'preview'>('editor');
+  const effectiveDesktopMode = desktopWorkspace ? activeTab : surface === 'preview' ? 'preview' : 'editor';
+  const showEditorPane = effectiveDesktopMode === 'editor' || effectiveDesktopMode === 'split';
+  const showPreviewPane = effectiveDesktopMode === 'preview' || effectiveDesktopMode === 'split';
 
   // Command Palette state
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Multi-tab state: track open file tabs with order
   const [openTabs, setOpenTabs] = useState<string[]>([]);
   const [tabDirtyState, setTabDirtyState] = useState<Record<string, boolean>>({});
 
-  useEffect(()=>{setTabDirtyState(prev=>{const next={...prev};for(const [path,state] of Object.entries(fileSave.states))next[path]=state!=='saved';return next;});},[fileSave.states]);
+  useEffect(() => {
+    setTabDirtyState(() => {
+      const next: Record<string, boolean> = {};
+      for (const [path, state] of Object.entries(fileSave.states)) {
+        next[path] = state !== 'saved';
+      }
+      return next;
+    });
+  }, [fileSave.states]);
+
+  // Prune saved drafts once VFS committed content matches
+  useEffect(() => {
+    setDraftContents((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [path, draft] of Object.entries(next)) {
+        if (vfs.files[path] === draft && fileSave.states[path] !== 'pending' && fileSave.states[path] !== 'saving') {
+          delete next[path];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [vfs.files, fileSave.states]);
+
+  const resolveStudioPath = useCallback(
+    (rawPath?: string): string => {
+      if (!rawPath) return '';
+      const clean = rawPath.replace(/^(?:\.\/|\/)+/, '');
+      const exact = files.find((f) => f.path === rawPath || f.path === clean);
+      if (exact) return exact.path;
+      const suffixMatches = files.filter((f) => f.path.endsWith(`/${clean}`));
+      if (suffixMatches.length === 1) return suffixMatches[0].path;
+      const baseMatches = files.filter((f) => f.path.split('/').pop() === clean);
+      if (baseMatches.length === 1) return baseMatches[0].path;
+      return clean || rawPath;
+    },
+    [files]
+  );
+
+  const stagedDiffEntries = useMemo(
+    () => Object.values(vfs.stagedDiffs || {}),
+    [vfs.stagedDiffs]
+  );
+
+  const activeFilePath = selectedFilePath || vfs.activeFilePath || null;
+  const selectedFile = useMemo<VfsFile | null>(() => {
+    if (!activeFilePath) return null;
+    const resolved = resolveStudioPath(activeFilePath);
+    const existing = files.find((f) => f.path === resolved || f.path === activeFilePath);
+    const targetPath = existing?.path || activeFilePath;
+    if (existing) {
+      const draft = draftContents[targetPath];
+      return draft !== undefined && draft !== existing.content
+        ? { ...existing, content: draft }
+        : existing;
+    }
+    const staged =
+      vfs.stagedDiffs[activeFilePath] ||
+      (vfs.pendingDiff?.filePath === activeFilePath ? vfs.pendingDiff : undefined);
+    if (staged) {
+      return {
+        path: activeFilePath,
+        content: staged.originalCode ?? '',
+        language: activeFilePath.split('.').pop() || 'typescript',
+      };
+    }
+    return null;
+  }, [activeFilePath, resolveStudioPath, files, draftContents, vfs.stagedDiffs, vfs.pendingDiff]);
 
   // Tab management functions
   const openFileTab = useCallback((filePath: string) => {
@@ -135,15 +241,14 @@ export function AgentPage() {
   const closeFileTab = useCallback((filePath: string) => {
     setOpenTabs((prev) => {
       const newTabs = prev.filter((t) => t !== filePath);
-      // If closing the active file, switch to the last remaining tab
       if (selectedFile?.path === filePath && newTabs.length > 0) {
         const closingIdx = prev.indexOf(filePath);
         const nextIdx = Math.min(closingIdx, newTabs.length - 1);
         const nextPath = newTabs[nextIdx];
-        const nextFile = files.find((f) => f.path === nextPath);
-        if (nextFile) setSelectedFile(nextFile);
+        setSelectedFilePath(nextPath);
+        vfsRef.current.setActiveFile(nextPath);
       } else if (newTabs.length === 0) {
-        setSelectedFile(null);
+        setSelectedFilePath(null);
       }
       return newTabs;
     });
@@ -152,50 +257,83 @@ export function AgentPage() {
       delete next[filePath];
       return next;
     });
-  }, [files, selectedFile]);
+  }, [selectedFile]);
 
   // Auto-add tab when selecting a file
-  const selectFileAndOpenTab = useCallback((file: VfsFile) => {
-    setSelectedFile(file);
-    setActiveTab('editor');
+  const selectFileAndOpenTab = useCallback((file: VfsFile | string) => {
+    const rawPath = typeof file === 'string' ? file : file.path;
+    const resolved = resolveStudioPath(rawPath) || rawPath;
+    setSelectedFilePath(resolved);
+    vfsRef.current.setActiveFile(resolved);
+    setActiveTab((prev) => (prev === 'preview' ? 'editor' : prev));
     setSurface('code');
-    openFileTab(file.path);
-  }, [openFileTab]);
+    openFileTab(resolved);
+  }, [openFileTab, resolveStudioPath]);
 
   // Subagent Telemetry State
   const runTelemetry = useRef<NonNullable<ChatMessage['telemetry']>>({});
 
-  // AI Diff Review State
-  const [pendingDiff, setPendingDiff] = useState<{
-    original: string;
-    modified: string;
-    filePath?: string;
-  } | null>(null);
+  // AI Diff Review State derived from VFSContext
+  const activeDiff = useMemo(() => {
+    if (!selectedFile) return null;
+    if (vfs.pendingDiff) {
+      const resolvedPending = resolveStudioPath(vfs.pendingDiff.filePath);
+      if (resolvedPending === selectedFile.path || vfs.pendingDiff.filePath === selectedFile.path) {
+        return {
+          filePath: vfs.pendingDiff.filePath,
+          resolvedPath: resolvedPending,
+          original: vfs.pendingDiff.originalCode ?? vfs.pendingDiff.original ?? selectedFile.content,
+          modified: vfs.pendingDiff.incomingCode ?? vfs.pendingDiff.modified ?? '',
+          summary: vfs.pendingDiff.summary,
+        };
+      }
+    }
+    for (const diff of stagedDiffEntries) {
+      const resolvedPath = resolveStudioPath(diff.filePath);
+      if (resolvedPath === selectedFile.path || diff.filePath === selectedFile.path) {
+        return {
+          filePath: diff.filePath,
+          resolvedPath,
+          original: diff.originalCode ?? diff.original ?? selectedFile.content,
+          modified: diff.incomingCode ?? diff.incoming ?? '',
+          summary: diff.summary,
+        };
+      }
+    }
+    return null;
+  }, [selectedFile, vfs.pendingDiff, stagedDiffEntries, resolveStudioPath]);
+
   const [patchFlash, setPatchFlash] = useState(false);
+  const patchFlashTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => {
+    return () => clearTimeout(patchFlashTimerRef.current);
+  }, []);
   const triggerPatchFlash = useCallback(() => {
     setPatchFlash(true);
-    setTimeout(() => setPatchFlash(false), 600);
+    clearTimeout(patchFlashTimerRef.current);
+    patchFlashTimerRef.current = setTimeout(() => setPatchFlash(false), 600);
   }, []);
   const [diffKey, setDiffKey] = useState(0);
   const editorViewRef = useRef<EditorView | null>(null);
   const diffContainerRef = useRef<HTMLDivElement>(null);
   const diffEditorViewRef = useRef<EditorView | null>(null);
-  // Recovery stages changes through VFS, without the live stream callbacks.
+
+  // Focus active file & editor whenever VFS stages or promotes a diff
   useEffect(() => {
     const diff = vfs.pendingDiff;
-    if (!diff) return;
-    setPendingDiff({ filePath: diff.filePath, original: diff.originalCode, modified: diff.incomingCode });
-    setSelectedFile(current => current?.path === diff.filePath ? current : {
-      path: diff.filePath, content: diff.originalCode, language: diff.filePath.split('.').pop() || 'typescript',
-    });
-    setActiveTab('editor');
+    if (!diff?.filePath) return;
+    const targetPath = resolveStudioPath(diff.filePath) || diff.filePath;
+    setSelectedFilePath(targetPath);
+    openFileTab(targetPath);
+    setActiveTab((prev) => (prev === 'split' ? 'split' : 'editor'));
     setSurface('code');
-    setDiffKey(key => key + 1);
-  }, [vfs.pendingDiff]);
+    setDiffKey((key) => key + 1);
+  }, [vfs.pendingDiff, openFileTab, resolveStudioPath]);
 
-  // Mount raw DOM CodeMirror 6 unifiedMergeView when pendingDiff is active for selectedFile
+  // Mount raw DOM CodeMirror 6 unifiedMergeView when activeDiff applies to selectedFile
   useEffect(() => {
-    if (pendingDiff && selectedFile && (pendingDiff.filePath === selectedFile.path || !pendingDiff.filePath) && diffContainerRef.current) {
+    if (!showEditorPane) return;
+    if (activeDiff && selectedFile && (activeDiff.resolvedPath === selectedFile.path || activeDiff.filePath === selectedFile.path) && diffContainerRef.current) {
       if (diffEditorViewRef.current) {
         diffEditorViewRef.current.destroy();
         diffEditorViewRef.current = null;
@@ -203,11 +341,11 @@ export function AgentPage() {
       diffContainerRef.current.innerHTML = '';
 
       const state = EditorState.create({
-        doc: pendingDiff.modified,
+        doc: activeDiff.modified,
         extensions: [
           ...getLanguageExtension(selectedFile.path),
           unifiedMergeView({
-            original: pendingDiff.original,
+            original: activeDiff.original,
             highlightChanges: true,
             syntaxHighlightDeletions: true,
             mergeControls: false,
@@ -215,7 +353,6 @@ export function AgentPage() {
           }),
           cursorInlineDiffTheme,
           ...buildxExtensions,
-          buildxEditorTheme,
           EditorView.lineWrapping,
           EditorState.readOnly.of(true),
         ],
@@ -235,7 +372,7 @@ export function AgentPage() {
         }
       };
     }
-  }, [pendingDiff, selectedFile, diffKey]);
+  }, [activeDiff, selectedFile, diffKey, showEditorPane, effectiveDesktopMode]);
 
   // Agent states
   const [prompt, setPrompt] = useState('');
@@ -243,17 +380,19 @@ export function AgentPage() {
   const [plan, setPlan] = useState<string>('');
   const [isThinking, setIsThinking] = useState(false);
   const [liveThinkingSteps, setLiveThinkingSteps] = useState<string[]>([]);
-  const [previewKey, setPreviewKey] = useState(0);
-  const [agentModel, setAgentModel] = useState<string>('pipeline');
+  const [agentModel, setAgentModel] = useState<string>(selectedModel || 'pipeline');
+  useEffect(() => {
+    setAgentModel(selectedModel);
+  }, [selectedModel]);
   const [pipelineHeartbeat, setPipelineHeartbeat] = useState<{
-    elapsedMs: number;
-    activeStage: string;
-    activeModel: string;
+    elapsedMs?: number;
+    activeStage?: string;
+    activeModel?: string;
   } | null>(null);
   const [activePipelineStage, setActivePipelineStage] = useState<string>('INGESTION');
   const codegen = useCodeGeneration();
 
-  // ── Global Cmd+K listener for Command Palette ─────────────────────────────
+  // ── Global Cmd+K + Header palette event listener ──────────────────────────
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
@@ -261,8 +400,13 @@ export function AgentPage() {
         setIsPaletteOpen((prev) => !prev);
       }
     };
+    const handleCustomOpen = () => setIsPaletteOpen(true);
     window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    window.addEventListener('buildx:open-palette', handleCustomOpen);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      window.removeEventListener('buildx:open-palette', handleCustomOpen);
+    };
   }, []);
 
   const sendMessage = useEventCallback(handleSend);
@@ -290,7 +434,6 @@ export function AgentPage() {
             if (id) {
               vfs.enhanceUi(id).then(() => {
                 toast(queuedJobsEnabled ? 'UI candidate prepared. Review the staged changes.' : 'UI enhancement applied!', 'success');
-                setPreviewKey((k) => k + 1);
               }).catch((err: any) => toast(err.message || 'Enhancement failed', 'error'));
             }
             break;
@@ -317,32 +460,36 @@ export function AgentPage() {
       }
       case 'model':
         setAgentModel(action.modelKey);
+        setSelectedModel(action.modelKey as ModelId);
         toast(`Model switched to ${action.modelKey}`, 'info');
         break;
       case 'prompt':
         sendMessage(undefined, action.prompt);
         break;
     }
-  }, [files, id, vfs, toast, sendMessage, selectFileAndOpenTab, onDeploy]);
+  }, [files, id, vfs, toast, sendMessage, selectFileAndOpenTab, onDeploy, setSelectedModel]);
 
   // Automatically refresh VFS files when codegen is done
   useEffect(() => {
     if (codegen.progress.status === 'completed' && id) {
       setLoadingWorkspace(true);
-      fetchBlueprintFilesWithContent(id)
-        .then(res => {
-          setFiles(res);
-          const first = res.find(
-            f => f.path !== 'preview.html' && (f.path.endsWith('.tsx') || f.path.endsWith('.ts'))
-          ) || res.find(f => f.path !== 'preview.html') || null;
-          setSelectedFile(first);
-          setPreviewKey(k => k + 1);
+      loadVFS(id)
+        .then(tree => {
+          const keys = Object.keys(tree);
+          const firstPath = keys.find(p => p !== 'preview.html' && /\.tsx?$/.test(p))
+            || keys.find(p => p !== 'preview.html')
+            || null;
+          if (firstPath) {
+            setSelectedFilePath(firstPath);
+            vfsRef.current.setActiveFile(firstPath);
+            openFileTab(firstPath);
+          }
           toast('Workspace files initialized successfully!', 'success');
         })
         .catch(() => {})
         .finally(() => setLoadingWorkspace(false));
     }
-  }, [codegen.progress.status, id, toast]);
+  }, [codegen.progress.status, id, loadVFS, openFileTab, toast]);
 
   // Load user's blueprints for workspace selector
   useEffect(() => {
@@ -358,36 +505,70 @@ export function AgentPage() {
   // Keep a late project response from replacing the current workspace.
   useEffect(() => {
     if (!id || !token) return;
-    let cancelled=false;
-    const controller=new AbortController();
-    const BASE_URL=import.meta.env.VITE_API_URL ?? '';
-    setLoadingWorkspace(true); setWorkspaceError('');
+    let cancelled = false;
+    const controller = new AbortController();
+    const BASE_URL = import.meta.env.VITE_API_URL ?? '';
+    setOpenTabs([]);
+    setTabDirtyState({});
+    setSelectedFilePath(null);
+    setDraftContents({});
+    setMessages([]);
+    setPlan('');
+    setLiveThinkingSteps([]);
+    setPipelineHeartbeat(null);
+    setActiveTab('editor');
+    vfsRef.current.clearAllDiffs();
+    setLoadingWorkspace(true);
+    setWorkspaceError('');
     async function load() {
       try {
-        const bp=await fetchBlueprint(id!);
-        if(cancelled)return;
-        if(!bp.isOwner)throw new Error('Only the project owner can edit this workspace. Open its blueprint from the gallery to view it.');
-        setAppName(bp.appName);setBlueprint(bp);
-        let nextFiles=await fetchBlueprintFilesWithContent(id!);
-        if(cancelled)return;
-        if(!nextFiles.length){
-          const response=await fetch(`${BASE_URL}/api/blueprints/${id}/vfs/init`,{method:'POST',headers:{Authorization:`Bearer ${token}`},signal:controller.signal});
-          if(!response.ok)throw new Error('Could not initialize workspace files.');
-          const data=await response.json();nextFiles=data.data?.files || [];
+        const bp = await fetchBlueprint(id!);
+        if (cancelled) return;
+        if (!bp.isOwner) throw new Error('Only the project owner can edit this workspace. Open its blueprint from the gallery to view it.');
+        setAppName(bp.appName);
+        setBlueprint(bp);
+        let tree = await vfsRef.current.loadVFS(id!);
+        if (cancelled) return;
+        if (!Object.keys(tree).length) {
+          tree = await vfsRef.current.initVFS(id!);
         }
-        if(cancelled)return;
-        setFiles(nextFiles);
-        const first=nextFiles.find(file=>file.path!=='preview.html' && /\.tsx?$/.test(file.path)) || nextFiles.find(file=>file.path!=='preview.html') || null;
-        setSelectedFile(first);if(first)openFileTab(first.path);
-        void loadVFS(id!);
-        const chat=await fetch(`${BASE_URL}/api/auth/chat/${id}`,{headers:{Authorization:`Bearer ${token}`},signal:controller.signal});
-        if(chat.ok){const data=await chat.json();if(!cancelled && data.success)setMessages(data.data.map((message:ChatMessage)=>({role:message.role,content:message.content, thinkingSteps:message.thinkingSteps, telemetry:message.telemetry, error:message.error})));}
-      }catch(error){if(!cancelled)setWorkspaceError(error instanceof Error?error.message:'Could not load this workspace.');}
-      finally{if(!cancelled)setLoadingWorkspace(false);}
+        if (cancelled) return;
+        const paths = Object.keys(tree);
+        const firstPath =
+          paths.find(path => path !== 'preview.html' && /\.tsx?$/.test(path)) ||
+          paths.find(path => path !== 'preview.html') ||
+          null;
+        setSelectedFilePath(firstPath);
+        if (firstPath) {
+          vfsRef.current.setActiveFile(firstPath);
+          openFileTab(firstPath);
+        }
+        const chat = await fetch(`${BASE_URL}/api/auth/chat/${id}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
+        if (chat.ok) {
+          const data = await chat.json();
+          if (!cancelled && data.success) {
+            setMessages(data.data.map((message: any) => {
+              const meta = message.metadata && typeof message.metadata === 'object' ? message.metadata : {};
+              return {
+                role: message.role,
+                content: message.content,
+                thinkingSteps: message.thinkingSteps ?? meta.thinkingSteps,
+                telemetry: message.telemetry ?? meta.telemetry,
+                model: message.model ?? meta.model,
+                error: message.error ?? meta.error,
+              };
+            }));
+          }
+        }
+      } catch (error) {
+        if (!cancelled) setWorkspaceError(error instanceof Error ? error.message : 'Could not load this workspace.');
+      } finally {
+        if (!cancelled) setLoadingWorkspace(false);
+      }
     }
     void load();
-    return ()=>{cancelled=true;controller.abort();};
-  }, [id,token,loadVFS,loadAttempt,openFileTab]);
+    return () => { cancelled = true; controller.abort(); };
+  }, [id, token, loadAttempt, openFileTab]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
@@ -458,46 +639,31 @@ export function AgentPage() {
         onPatch: (payload) => {
           const { filePath, content, modelUsed, executionTimeMs, wasFallback } = payload;
           if (modelUsed && filePath) {
-            runTelemetry.current.patches = [...(runTelemetry.current.patches || []).filter(patch => patch.filePath !== filePath), { filePath, modelUsed, executionTimeMs, wasFallback }];
+            runTelemetry.current.patches = [
+              ...(runTelemetry.current.patches || []).filter(patch => patch.filePath !== filePath),
+              { filePath, modelUsed, executionTimeMs, wasFallback },
+            ];
           }
           if (filePath && content) {
-            const origContent = files.find(f => f.path === filePath)?.content || '';
-            if (origContent.length > 200 && content.length < 100) {
-              console.warn(`[AgentPage] Refusing to stage corrupt patch (<100 chars) for ${filePath}`);
-              toast(`Skipped suspicious patch for ${filePath} (content too short to safely diff)`, 'info');
-            } else {
-              const diffObj = { filePath, originalCode: origContent, incomingCode: content, original: origContent, modified: content };
-              setPendingDiff(diffObj);
-              setDiffKey(k => k + 1);
-              const ext = filePath.split('.').pop() || 'typescript';
-              const targetF: VfsFile = files.find(f => f.path === filePath) || { path: filePath, content: origContent, language: ext };
-              setSelectedFile(targetF);
-              setActiveTab('editor');
-              console.log(`[AgentPage] File patch staged for ${filePath}`);
-            }
+            const targetPath = resolveStudioPath(filePath) || filePath;
+            setSelectedFilePath(targetPath);
+            openFileTab(targetPath);
+            setActiveTab((prev) => (prev === 'split' ? 'split' : 'editor'));
+            setSurface('code');
           }
         },
         onStagedDiff: (payload) => {
-          const { path, original, modified } = payload;
+          const { path, modified } = payload;
           if (path && modified) {
-            const origContent = original || files.find(f => f.path === path)?.content || '';
-            if (origContent.length > 200 && modified.length < 100) {
-              console.warn(`[AgentPage] Refusing to stage corrupt diff (<100 chars) for ${path}`);
-              toast(`Skipped suspicious diff for ${path} (content too short to safely diff)`, 'info');
-            } else {
-              const diffObj = { filePath: path, originalCode: origContent, incomingCode: modified, original: origContent, modified };
-              setPendingDiff(diffObj);
-              setDiffKey(k => k + 1);
-              const ext = path.split('.').pop() || 'typescript';
-              const targetF: VfsFile = files.find(f => f.path === path) || { path, content: origContent, language: ext };
-              setSelectedFile(targetF);
-              setActiveTab('editor');
-              console.log(`[AgentPage] Staged diff for ${path}`);
-            }
+            const targetPath = resolveStudioPath(path) || path;
+            setSelectedFilePath(targetPath);
+            openFileTab(targetPath);
+            setActiveTab((prev) => (prev === 'split' ? 'split' : 'editor'));
+            setSurface('code');
           }
         },
         onDone: (payload) => {
-          const { message, plan: newPlan, modifiedFiles, stagedDiffs: serverStagedDiffs, telemetry: doneTelemetry } = payload;
+          const { message, plan: newPlan, modifiedFiles, telemetry: doneTelemetry } = payload;
           setLiveThinkingSteps([]);
           setPipelineHeartbeat(null);
           setMessages(prev => [
@@ -512,22 +678,6 @@ export function AgentPage() {
           ]);
           if (newPlan) setPlan(Array.isArray(newPlan) ? newPlan.join('\n') : newPlan);
 
-          if (serverStagedDiffs && typeof serverStagedDiffs === 'object') {
-            for (const [filePath, diffData] of Object.entries(serverStagedDiffs as Record<string, { original: string; modified: string }>)) {
-              if (diffData.modified) {
-                vfs.stageFileDiff(filePath, diffData.modified, diffData.original || '');
-                const diffObj = { filePath, originalCode: diffData.original || '', incomingCode: diffData.modified, original: diffData.original || '', modified: diffData.modified };
-                setPendingDiff(diffObj);
-                setDiffKey(k => k + 1);
-                const fExt = filePath.split('.').pop() || 'typescript';
-                const targetF: VfsFile = files.find(f => f.path === filePath) || { path: filePath, content: diffData.original || '', language: fExt };
-                setSelectedFile(targetF);
-                setActiveTab('editor');
-              }
-            }
-          }
-
-          setPreviewKey(k => k + 1);
           if (modifiedFiles?.length) {
             toast(`${modifiedFiles.length} file(s) modified — review inline diff below`, 'info');
           }
@@ -560,12 +710,18 @@ export function AgentPage() {
   // ─── Bidirectional Element-to-Code Selection & Auto-Fix Message Listener ──
   useEffect(() => {
     const handleInspectJump = (targetFile?: string, targetLine?: number, el?: any) => {
+      setSurface('code');
       setActiveTab('editor');
-      if (targetFile) {
-        const found = files.find((f) => f.path === targetFile);
-        if (found) {
-          setSelectedFile(found);
-        }
+      const resolvedTarget = targetFile ? resolveStudioPath(targetFile) : '';
+      const found =
+        (resolvedTarget ? files.find((f) => f.path === resolvedTarget || f.path === targetFile) : undefined) ||
+        selectedFile ||
+        files.find((f) => f.path !== 'preview.html' && /\.tsx?$/.test(f.path)) ||
+        null;
+      if (found) {
+        setSelectedFilePath(found.path);
+        vfsRef.current.setActiveFile(found.path);
+        openFileTab(found.path);
       }
 
       setTimeout(() => {
@@ -581,7 +737,7 @@ export function AgentPage() {
           });
           view.focus();
           triggerPatchFlash();
-          const fname = (targetFile || selectedFile?.path || '').split('/').pop() || 'file';
+          const fname = (found?.path || targetFile || selectedFile?.path || '').split('/').pop() || 'file';
           toast(`Inspected component: jumped to line ${clampedLine} in ${fname}`, 'info');
           return;
         }
@@ -667,7 +823,7 @@ export function AgentPage() {
       window.removeEventListener('buildx:inspect_target', handleCustomInspect);
       window.removeEventListener('buildx:trigger-autofix', handleCustomAutoFix);
     };
-  }, [files, selectedFile, toast, isThinking, sendMessage, triggerPatchFlash]);
+  }, [files, selectedFile, resolveStudioPath, openFileTab, toast, isThinking, sendMessage, triggerPatchFlash]);
 
   // ─── Dev Test Diff Trigger: instantly verifies inline diff visuals ─────────
   const handleTestDiff = useCallback(() => {
@@ -676,47 +832,63 @@ export function AgentPage() {
       return;
     }
     const testAddition = '\n// Test Green Addition Line — delete after verifying inline diff visuals';
-    setPendingDiff({
-      filePath: selectedFile.path,
-      original: selectedFile.content,
-      modified: selectedFile.content + testAddition,
-    });
+    vfs.stageFileDiff(
+      selectedFile.path,
+      selectedFile.content + testAddition,
+      selectedFile.content,
+    );
     setDiffKey((k) => k + 1);
     setActiveTab('editor');
+    setSurface('code');
     toast('Test diff staged — verify green/red highlights below', 'info');
-  }, [selectedFile, toast]);
+  }, [selectedFile, toast, vfs]);
 
   // ─── Diff Accept/Reject Handlers & Shortcuts (⌘Enter / Esc) ────────────────
   const handleAcceptDiff = useCallback(async () => {
-    if (!pendingDiff || !selectedFile || !id) return;
-    const targetPath = pendingDiff.filePath || selectedFile.path;
-    const targetContent = pendingDiff.modified;
+    if (!activeDiff || !selectedFile || !id) return;
+    const remainingCount = stagedDiffEntries.filter(
+      (d) => d.filePath !== activeDiff.filePath && resolveStudioPath(d.filePath) !== activeDiff.resolvedPath
+    ).length;
 
     try {
-      await vfs.acceptDiff(id, targetPath);
-
-      setFiles((prev) =>
-        prev.map((f) => (f.path === targetPath ? { ...f, content: targetContent } : f))
+      await vfs.acceptDiff(id, activeDiff.filePath);
+      setDraftContents((prev) => {
+        if (!(activeDiff.resolvedPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[activeDiff.resolvedPath];
+        return next;
+      });
+      triggerPatchFlash();
+      toast(
+        remainingCount > 0
+          ? `Applied ${activeDiff.filePath} — ${remainingCount} staged file(s) remaining`
+          : 'AI changes accepted and applied to workspace!',
+        'success'
       );
-      setSelectedFile((prev) => (prev?.path === targetPath ? { ...prev, content: targetContent } : prev));
-      setPatchFlash(true);
-      setTimeout(() => setPatchFlash(false), 600);
-      setPendingDiff(null);
-      setPreviewKey((k) => k + 1);
-      toast('AI changes accepted and applied to workspace!', 'success');
     } catch (err: any) {
       toast(err.message || 'Failed to apply changes', 'error');
     }
-  }, [pendingDiff, selectedFile, id, toast, vfs]);
+  }, [activeDiff, selectedFile, id, stagedDiffEntries, resolveStudioPath, toast, vfs, triggerPatchFlash]);
+
+  const handleAcceptAllDiffs = useCallback(async () => {
+    if (!id || stagedDiffEntries.length === 0) return;
+    try {
+      await vfs.acceptAllDiffs(id);
+      setDraftContents({});
+      triggerPatchFlash();
+      toast(`Accepted and applied all ${stagedDiffEntries.length} staged change(s)!`, 'success');
+    } catch (err: any) {
+      toast(err.message || 'Failed to apply staged changes', 'error');
+    }
+  }, [id, stagedDiffEntries.length, toast, vfs, triggerPatchFlash]);
 
   const handleRejectDiff = useCallback(() => {
-    if (pendingDiff?.filePath) vfs.rejectDiff(pendingDiff.filePath);
-    setPendingDiff(null);
+    if (activeDiff?.filePath) vfs.rejectDiff(activeDiff.filePath);
     toast('Proposed AI changes discarded', 'info');
-  }, [pendingDiff, vfs, toast]);
+  }, [activeDiff, vfs, toast]);
 
   useEffect(() => {
-    if (!pendingDiff) return;
+    if (!activeDiff) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -728,16 +900,18 @@ export function AgentPage() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [pendingDiff, handleAcceptDiff, handleRejectDiff]);
+  }, [activeDiff, handleAcceptDiff, handleRejectDiff]);
 
   const visibleFiles = files.filter(f => f.path !== 'preview.html');
   const previewFiles = useMemo(() => {
-    const current = Object.fromEntries(files.map(file => [file.path, file.content]));
-    for (const [path, diff] of Object.entries(vfs.stagedDiffs)) {
-      current[path] = diff.incomingCode;
+    const current = { ...vfs.previewFiles };
+    for (const [path, draft] of Object.entries(draftContents)) {
+      if (!vfs.stagedDiffs[path]) {
+        current[path] = draft;
+      }
     }
     return current;
-  }, [files, vfs.stagedDiffs]);
+  }, [vfs.previewFiles, vfs.stagedDiffs, draftContents]);
 
   // ── Workspace selector ────────────────────────────────────────────────────
   if (!id) {
@@ -792,288 +966,648 @@ export function AgentPage() {
 
   if(workspaceError) return <div className="route-loading" role="alert"><h1>Couldn’t open this workspace</h1><p>{workspaceError}</p><Button onClick={()=>setLoadAttempt(value=>value+1)}>Try again</Button><Button variant="ghost" onClick={()=>navigate(`/blueprint/${id}`)}>View blueprint</Button></div>;
 
-  // ── Active workspace: Studio 3-Column Layout ─────────────────────────────
-  return (
-    <div className="agent-workspace w-full h-full overflow-hidden flex flex-col text-white relative font-sans">
-      <nav className="agent-mobile-panels" aria-label="Workspace panels">{(['files','code','preview','agent'] as const).map(view => <button type="button" key={view} aria-pressed={surface === view} onClick={() => { setSurface(view); if(view === 'code' || view === 'preview') setActiveTab(view === 'code' ? 'editor' : 'preview'); }}>{view}</button>)}</nav>
-      {/* ── Flex Workspace Wrapper ── */}
-      <div className="workspace-panels flex-1 min-h-0 w-full flex overflow-hidden relative z-10" data-surface={surface} style={{'--files-width':`${fileWidth}px`,'--agent-width':`${agentWidth}px`} as React.CSSProperties}>
+  const stagedPathsMap: Record<string, boolean> = {};
+  for (const d of stagedDiffEntries) {
+    const resolved = resolveStudioPath(d.filePath) || d.filePath;
+    stagedPathsMap[resolved] = true;
+  }
 
-        {/* ── 1. Workspace File Tree Column ────────────── */}
-        {/* ── 1. Workspace File Tree (240px, clean glassmorphic IDE layout) ── */}
-        <aside className="workspace-files shrink-0 h-full border-r border-white/10 flex flex-col min-h-0">
-          <WorkspaceFileTree
-            files={files}
-            activeFilePath={selectedFile?.path}
-            onSelectFile={(path) => {
-              const file = files.find(f => f.path === path);
-              if (file) {
-                selectFileAndOpenTab(file);
-              }
+  const diffStats = activeDiff ? computeLineStats(activeDiff.original, activeDiff.modified) : null;
+
+  const fileTreeContent = (
+    <WorkspaceFileTree
+      files={files}
+      activeFilePath={selectedFile?.path}
+      dirtyPaths={tabDirtyState}
+      stagedPaths={stagedPathsMap}
+      errorPath={vfs.runtimeError?.path || null}
+      onSelectFile={(path) => {
+        const file = files.find(f => f.path === path);
+        selectFileAndOpenTab(file || path);
+      }}
+      isLoading={loadingWorkspace}
+    />
+  );
+
+  const editorContent = (
+    <div className="h-full flex flex-col overflow-hidden relative bg-surface-0">
+      <AnimatePresence>
+        {patchFlash && (
+          <motion.div
+            key="patch-flash-agent"
+            initial={{ opacity: 0.6 }}
+            animate={{ opacity: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.55, ease: 'easeOut' }}
+            className="absolute inset-0 z-30 pointer-events-none rounded-xl"
+            style={{
+              background:
+                'radial-gradient(ellipse at center, rgba(16,185,129,0.3) 0%, transparent 70%)',
             }}
-            isLoading={loadingWorkspace}
           />
-        </aside>
+        )}
+      </AnimatePresence>
 
-        <PanelResizeHandle label="Resize files panel" value={fileWidth} min={170} max={320} onChange={setFileWidth}/>
-        {/* ── 2. Center Code Editor (w-0 flex-1 — absorbs all remaining space) ── */}
-        <main className="workspace-editor flex-1 w-0 min-w-0 h-full relative overflow-hidden flex flex-col">
+      {visibleFiles.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center text-gray-500 text-xs p-6 text-center max-w-sm mx-auto">
+          <Terminal size={24} className="opacity-30 mb-2" />
+          <span>Initialize the VFS workspace files first to edit or view code.</span>
+        </div>
+      ) : activeDiff !== null && selectedFile ? (
+        <div className="h-full flex flex-col min-h-0 relative">
+          <div className="workspace-diff-actions z-20 flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-surface-2 border-b border-white/10 text-zinc-300 text-xs shrink-0 shadow-sm">
+            <div className="flex items-center gap-2 font-sans min-w-0">
+              <GitCompare size={14} className="text-accent-hover shrink-0" />
+              <span className="truncate">
+                AI Diff Review — <strong className="text-white font-mono">{selectedFile.path}</strong>
+              </span>
+              {diffStats && (
+                <span className="agent-diff-stats">
+                  <span className="text-emerald-400">+{diffStats.added}</span>
+                  <span className="text-red-400">−{diffStats.removed}</span>
+                </span>
+              )}
+              {stagedDiffEntries.length > 1 && (() => {
+                const curIdx = Math.max(0, stagedDiffEntries.findIndex(d => resolveStudioPath(d.filePath) === selectedFile.path || d.filePath === selectedFile.path));
+                const stepDiff = (delta: number) => {
+                  const next = stagedDiffEntries[(curIdx + delta + stagedDiffEntries.length) % stagedDiffEntries.length];
+                  if (next?.filePath) selectFileAndOpenTab(next.filePath);
+                };
+                return (
+                  <span className="inline-flex items-center gap-1 ml-1 text-[11px] font-mono text-zinc-400 shrink-0">
+                    <button type="button" onClick={() => stepDiff(-1)} className="px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-200" aria-label="Previous staged file" title="Previous staged file">Prev</button>
+                    <span>{curIdx + 1}/{stagedDiffEntries.length}</span>
+                    <button type="button" onClick={() => stepDiff(1)} className="px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-200" aria-label="Next staged file" title="Next staged file">Next</button>
+                  </span>
+                );
+              })()}
+            </div>
+            {activeDiff.summary && (
+              <p className="w-full text-[11px] text-zinc-400 font-sans truncate">
+                {activeDiff.summary}
+              </p>
+            )}
+            <div className="flex items-center gap-2 shrink-0">
+              {stagedDiffEntries.length > 1 && (
+                <Button variant="success" size="sm" onClick={handleAcceptAllDiffs} icon={<CheckCircle2 size={13} />} title="Accept All Staged Changes">
+                  Accept All ({stagedDiffEntries.length})
+                </Button>
+              )}
+              <Button variant="success" size="sm" onClick={handleAcceptDiff} icon={<CheckCircle2 size={13} />} title="Accept Changes (⌘+Enter)">
+                Accept Changes <kbd className="text-[10px] font-mono ml-1">⌘Enter</kbd>
+              </Button>
+              <Button variant="danger" size="sm" onClick={handleRejectDiff} icon={<XCircle size={13} />} title="Reject (Esc)">
+                Reject <kbd className="text-[10px] font-mono ml-1">Esc</kbd>
+              </Button>
+            </div>
+          </div>
 
-        {/* Tab Bar Header */}
-        <div className="agent-editor-toolbar">
-          <div className="flex items-center gap-2 min-w-0">
-            <button onClick={() => navigate('/agent')} className="agent-project-switch" title="Back to workspaces" aria-label={`Switch workspace, current project ${appName || 'Workspace'}`}><ArrowLeft size={13} /><strong>{appName || 'Workspace'}</strong></button>
+          <div
+            key={`diff-${selectedFile.path}-${diffKey}`}
+            ref={diffContainerRef}
+            className="flex-1 overflow-auto custom-scrollbar relative min-h-0 bg-surface-0 [&>.cm-editor]:h-full [&>.cm-editor]:text-xs [&>.cm-editor]:font-mono"
+          />
+        </div>
+      ) : selectedFile ? (
+        <div className="h-full flex-1 min-h-0 overflow-hidden relative">
+          <CodeMirror
+            key={selectedFile.path}
+            value={draftContents[selectedFile.path] ?? selectedFile.content}
+            height="100%"
+            theme={buildxEditorTheme}
+            extensions={[
+              ...getLanguageExtension(selectedFile.path),
+              ...buildxExtensions,
+              EditorView.lineWrapping,
+              EditorView.updateListener.of((vu) => {
+                if (vu.selectionSet) {
+                  const head = vu.state.selection.main.head;
+                  const lineObj = vu.state.doc.lineAt(head);
+                  const nextLine = lineObj.number;
+                  const nextCol = head - lineObj.from + 1;
+                  setCursorPos((prev) =>
+                    prev.line === nextLine && prev.col === nextCol
+                      ? prev
+                      : { line: nextLine, col: nextCol },
+                  );
+                }
+              }),
+            ]}
+            onCreateEditor={(view) => {
+              editorViewRef.current = view;
+            }}
+            onChange={(val) => {
+              const path = selectedFile.path;
+              setDraftContents((prev) => ({ ...prev, [path]: val }));
+              fileSave.schedule(path, val);
+              setTabDirtyState(prev => ({ ...prev, [path]: true }));
+            }}
+            className="h-full text-xs font-mono"
+          />
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center font-sans">
+          <div className="w-full max-w-sm rounded-2xl border border-default bg-surface-1 p-6 space-y-4">
+            <div className="w-10 h-10 rounded-xl bg-accent-muted border border-accent/25 text-accent-hover inline-flex items-center justify-center mx-auto">
+              <FileCode size={20} aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-white">Select a file to inspect</h2>
+              <p className="mt-1 text-xs text-zinc-400">
+                Pick a workspace file below or open the command palette.
+              </p>
+            </div>
+            {visibleFiles.length > 0 && (
+              <div className="flex flex-col gap-1.5 text-left" role="list" aria-label="Quick open files">
+                {visibleFiles.slice(0, 4).map((file) => (
+                  <button
+                    key={file.path}
+                    type="button"
+                    onClick={() => selectFileAndOpenTab(file.path)}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-default bg-surface-0 hover:border-accent/40 hover:bg-surface-2 text-xs font-mono text-zinc-200 transition-colors"
+                  >
+                    <span className="truncate">{file.path}</span>
+                    <ChevronRight size={13} className="text-zinc-400 shrink-0" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setIsPaletteOpen(true)}
+              >
+                Quick open <Kbd>⌘K</Kbd>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setActiveTab('preview');
+                  setSurface('preview');
+                }}
+              >
+                Live preview
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const previewContent = (
+    <div className="h-full overflow-y-auto p-2 lg:p-2.5 bg-surface-0">
+      <LivePreview
+        files={previewFiles}
+        blueprintId={id}
+        appName={appName}
+        layoutParadigm={blueprint?.layoutParadigm}
+        productArchetype={blueprint?.productArchetype}
+        primaryLandingScreenId={blueprint?.primaryLandingScreenId}
+        blueprint={blueprint}
+        isVisible={showPreviewPane}
+        onPromptAgent={(p) => {
+          setPrompt(p);
+          return sendMessage(undefined, p);
+        }}
+      />
+    </div>
+  );
+
+  const starterPrompts = [
+    ...(vfs.runtimeError
+      ? [
+          `Fix preview error in ${vfs.runtimeError.path || 'workspace'}: ${vfs.runtimeError.message.slice(0, 80)}`,
+        ]
+      : []),
+    ...(selectedFile ? [`Review and improve @${selectedFile.path}`] : []),
+    'Add input validation & clear error states',
+    'Polish dark layout symmetry & responsive spacing',
+    'Add unit tests and realistic seed fixtures',
+  ].slice(0, 3);
+
+  const agentPanelContent = (
+    <aside className="workspace-agent shrink-0 h-full overflow-hidden border-l border-white/10 z-10 flex flex-col min-h-0">
+      <div className="agent-chat-header">
+        <div><Cpu size={15} /><strong>Cortex agent</strong></div>
+        <div className="agent-chat-header-controls">
+          <ModelSelectorPill compact disabled={isThinking} align="right" />
+          <span className="agent-chat-status">{isThinking ? 'Working' : 'Ready'}</span>
+        </div>
+      </div>
+      <div ref={chatScrollRef} className="agent-conversation" onScroll={(event) => { const el = event.currentTarget; followConversation.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; }} aria-label="Conversation">
+        {id && <AgentRunHistory blueprintId={id} onResume={(runId, text) => void handleSend(undefined, text, runId)} />}
+        {messages.length === 0 && !isThinking && (
+          <div className="agent-chat-empty">
+            <span><Cpu size={22} /></span>
+            <h2>Build on your idea.</h2>
+            <p>Ask for a feature, a fix, or a second look at your code.</p>
+            <div className="agent-starter-prompts" role="group" aria-label="Suggested prompts">
+              {starterPrompts.map((suggestion) => (
+                <button
+                  key={suggestion}
+                  type="button"
+                  onClick={() => {
+                    setPrompt(suggestion);
+                    chatInputRef.current?.focus();
+                  }}
+                >
+                  {suggestion}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {messages.map((message, index) => (
+          <AgentMessage
+            key={index}
+            message={message}
+            onSelectFile={selectFileAndOpenTab}
+          />
+        ))}
+        {isThinking && <AgentRunStatus stage={activePipelineStage} elapsedMs={pipelineHeartbeat?.elapsedMs} model={pipelineHeartbeat?.activeModel} steps={liveThinkingSteps} plan={plan} />}
+        {!isThinking && plan && <details className="agent-run-details agent-latest-plan"><summary><ChevronRight size={12} /> Latest plan</summary><pre>{plan}</pre></details>}
+        <div ref={messagesEndRef} />
+      </div>
+      <form onSubmit={handleSend} className="agent-chat-compose">
+        <div className="agent-chat-input">
+          <textarea id="cortex-agent-prompt" name="prompt" ref={chatInputRef} rows={2} value={prompt} onChange={event => setPrompt(event.target.value)} aria-label="Message the project agent" placeholder={isThinking ? 'Working on your request…' : 'Ask for a change…'} disabled={isThinking}
+            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void handleSend(event); } }} />
+          {isThinking ? (
+            <button type="button" aria-label="Stop request" onClick={() => vfs.cancelAgentStream()}>Stop</button>
+          ) : (
+            <button type="submit" aria-label="Send message" disabled={!prompt.trim()}><Send size={15} /></button>
+          )}
+        </div>
+        <div className="agent-compose-hint"><span>Enter to send · Shift + Enter for a new line</span></div>
+      </form>
+    </aside>
+  );
+
+  const centerWorkbenchContent = (
+    <main className="workspace-editor flex-1 min-w-0 h-full relative overflow-hidden flex flex-col">
+      {/* Tab Bar Header */}
+      <div className="agent-editor-toolbar">
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => navigate('/agent')}
+            className="agent-project-switch"
+            title="Back to workspaces"
+            aria-label={`Switch workspace, current project ${appName || 'Workspace'}`}
+          >
+            <ArrowLeft size={13} aria-hidden />
+            <strong>{appName || 'Workspace'}</strong>
+          </button>
+
+          {desktopWorkspace && (
             <SegmentedControl
-              ariaLabel="Workspace view"
+              className="flex shrink-0"
+              ariaLabel="Workspace layout mode"
               value={activeTab}
-              onChange={(v) => {setActiveTab(v);setSurface(v==='editor'?'code':'preview');}}
+              onChange={(v) => {
+                setActiveTab(v);
+                setSurface(v === 'preview' ? 'preview' : 'code');
+              }}
               options={[
                 { value: 'editor', label: 'Code', icon: <FileCode size={12} /> },
+                { value: 'split', label: 'Split', icon: <Columns size={12} /> },
                 { value: 'preview', label: 'Preview', icon: <PlayCircle size={12} /> },
               ]}
             />
-          </div>
+          )}
 
-          {selectedFile && activeTab === 'editor' && (
-            <div className="flex items-center gap-2 font-sans text-[11px] text-gray-400 truncate min-w-0 tracking-tight">
-              <button
-                onClick={() => setIsPaletteOpen(true)}
-                className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-white/10 bg-white/[0.03] text-gray-500 hover:text-white hover:border-indigo-500/30 hover:bg-indigo-500/10 text-[10px] font-sans transition-all shrink-0"
-                title="Search files (⌘K)"
-              >
-                <Search size={10} />
-                <span className="hidden lg:inline">⌘K</span>
-              </button>
-              {/* Dev-only diff fixture */}
-              {import.meta.env.DEV && <button
-                type="button"
-                onClick={handleTestDiff}
-                className="agent-dev-control"
-                title="Test diff visuals with a sample addition"
-              >
-                <FlaskConical size={10} />
-                <span className="hidden lg:inline">Test Diff</span>
-              </button>}
-            </div>
+          {selectedFile && showEditorPane && (
+            <nav className="agent-breadcrumbs hidden xl:flex" aria-label="Active file breadcrumb">
+              {selectedFile.path.split('/').map((part, idx, arr) => (
+                <span key={`${part}-${idx}`} className="agent-breadcrumbs__seg">
+                  {idx > 0 && <ChevronRight size={11} aria-hidden />}
+                  <span className={idx === arr.length - 1 ? 'is-file inline-flex items-center gap-1.5' : ''}>
+                    {idx === arr.length - 1 && <FileTypeIcon name={part} size={12} />}
+                    {part}
+                  </span>
+                </span>
+              ))}
+            </nav>
           )}
         </div>
 
-        {/* Multi-Tab File Bar */}
-        {openTabs.length > 0 && activeTab === 'editor' && (
-          <div className="flex items-center border-b border-white/[0.04] bg-[#0a0a0e] overflow-x-auto custom-scrollbar shrink-0">
-            {openTabs.map((tabPath) => {
-              const isActive = selectedFile?.path === tabPath;
-              const isDirty = tabDirtyState[tabPath];
-              const tabFile = files.find(f => f.path === tabPath);
-              const fileName = tabPath.split('/').pop() || tabPath;
-              const ext = tabPath.split('.').pop()?.toLowerCase();
+        <div className="flex items-center gap-2 font-sans text-[11px] text-zinc-400 min-w-0 tracking-tight shrink-0">
+          {stagedDiffEntries.length > 0 && (
+            <button
+              type="button"
+              className="agent-staged-pill"
+              onClick={() => {
+                const next = stagedDiffEntries[0];
+                if (next?.filePath) selectFileAndOpenTab(next.filePath);
+              }}
+            >
+              <GitCompare size={11} aria-hidden />
+              <span>Review {stagedDiffEntries.length} diff{stagedDiffEntries.length > 1 ? 's' : ''}</span>
+            </button>
+          )}
 
-              const getTabIcon = () => {
-                if (ext === 'sql' || tabPath.includes('schema')) return <Database size={12} className="text-purple-400" />;
-                if (ext === 'tsx' || ext === 'ts') return <FileCode size={12} className="text-blue-400" />;
-                if (ext === 'json') return <FileCode size={12} className="text-amber-400" />;
-                if (ext === 'md') return <FileText size={12} className="text-emerald-400" />;
-                return <FileCode size={12} className="text-gray-400" />;
-              };
+          {blueprint && (
+            <button
+              type="button"
+              onClick={() => setBlueprintDrawerOpen(true)}
+              className="agent-context-trigger"
+              aria-label="Inspect project blueprint context"
+            >
+              <Layers size={11} aria-hidden />
+              <span className="hidden xl:inline">Blueprint</span>
+            </button>
+          )}
 
-              return (
-                <div
-                  key={tabPath}
-                  className={`group relative flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-mono cursor-pointer border-r border-white/[0.04] select-none transition-colors ${
-                    isActive
-                      ? 'bg-[#0A0A0B] text-white border-b-2 border-b-indigo-500'
-                      : 'text-gray-500 hover:text-gray-300 hover:bg-white/[0.02] border-b-2 border-b-transparent'
-                  }`}
+          <button
+            type="button"
+            aria-label="Open command palette (⌘K)"
+            onClick={() => setIsPaletteOpen(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-default bg-white/[0.03] text-zinc-300 hover:text-white hover:border-accent/40 hover:bg-accent-muted text-[11px] font-sans transition-all shrink-0"
+            title="Search files and actions (⌘K)"
+          >
+            <Search size={11} aria-hidden />
+            <span className="hidden xl:inline">⌘K</span>
+          </button>
+
+          {import.meta.env.DEV && selectedFile && showEditorPane && (
+            <button
+              type="button"
+              aria-label="Test diff fixture"
+              onClick={handleTestDiff}
+              className="agent-dev-control"
+              title="Test diff visuals with a sample addition"
+            >
+              <FlaskConical size={11} aria-hidden />
+              <span className="hidden xl:inline">Test Diff</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Multi-Tab File Bar (sibling buttons cleanly separate tab from close) */}
+      {openTabs.length > 0 && showEditorPane && (
+        <div role="tablist" aria-label="Open files" className="agent-file-tabs custom-scrollbar">
+          {openTabs.map((tabPath) => {
+            const isActive = selectedFile?.path === tabPath;
+            const isDirty = tabDirtyState[tabPath];
+            const isStaged = Boolean(stagedPathsMap[tabPath]);
+            const tabFile = files.find(f => f.path === tabPath);
+            const fileName = tabPath.split('/').pop() || tabPath;
+
+            return (
+              <div
+                key={tabPath}
+                className={`group agent-file-tab ${
+                  isActive ? 'agent-file-tab--active' : ''
+                }`}
+                title={tabPath}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className="agent-file-tab__select"
                   onClick={() => {
-                    if (tabFile) setSelectedFile(tabFile);
+                    const nextPath = tabFile?.path ?? (isStaged ? tabPath : null);
+                    if (nextPath) {
+                      setSelectedFilePath(nextPath);
+                      vfs.setActiveFile(nextPath);
+                    }
                   }}
                   onAuxClick={(e) => {
-                    // Middle-click to close
                     if (e.button === 1) {
                       e.preventDefault();
                       closeFileTab(tabPath);
                     }
                   }}
-                  title={tabPath}
                 >
-                  {getTabIcon()}
+                  <FileTypeIcon name={fileName} size={13} />
                   <span className="truncate max-w-[120px]">{fileName}</span>
+                  {isStaged && (
+                    <span className="text-[9px] font-bold text-indigo-300" title="Staged AI diff">D</span>
+                  )}
                   {isDirty && (
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved changes" />
                   )}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeFileTab(tabPath);
-                    }}
-                    className="ml-0.5 p-0.5 rounded opacity-0 group-hover:opacity-100 hover:bg-white/10 text-gray-500 hover:text-white transition-all shrink-0"
-                    title="Close tab"
-                  >
-                    <XCircle size={10} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Tab Panels */}
-        <div className="flex-1 overflow-hidden relative min-w-0">
-
-          {/* Code Editor */}
-          <div className={`absolute inset-0 flex flex-col overflow-hidden ${activeTab === 'editor' ? '' : 'hidden'}`}>
-            <AnimatePresence>
-              {patchFlash && (
-                <motion.div
-                  key="patch-flash-agent"
-                  initial={{ opacity: 0.6 }}
-                  animate={{ opacity: 0 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.55, ease: 'easeOut' }}
-                  className="absolute inset-0 z-30 pointer-events-none rounded-xl"
-                  style={{
-                    background:
-                      'radial-gradient(ellipse at center, rgba(16,185,129,0.3) 0%, transparent 70%)',
-                  }}
-                />
-              )}
-            </AnimatePresence>
-
-            {visibleFiles.length === 0 ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-gray-500 text-xs p-6 text-center max-w-sm mx-auto">
-                <Terminal size={24} className="opacity-30 mb-2" />
-                <span>Initialize the VFS workspace files first to edit or view code.</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Close ${fileName}`}
+                  onClick={() => closeFileTab(tabPath)}
+                  className="agent-file-tab__close ml-0.5 p-1 rounded opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/10 text-zinc-400 hover:text-white transition-all shrink-0"
+                  title="Close tab"
+                >
+                  <XCircle size={11} aria-hidden />
+                </button>
               </div>
-            ) : pendingDiff !== null && selectedFile ? (
-              <div className="h-full flex flex-col min-h-0 relative diff-sweep-once">
-                {/* Floating Diff Review Action Bar */}
-                <div className="workspace-diff-actions z-20 flex items-center justify-between px-4 py-2 bg-[#18181B] border-b border-white/10 text-zinc-300 text-xs shrink-0 shadow-sm">
-                  <div className="flex items-center gap-2 font-sans">
-                    <GitCompare size={14} className="text-[#8F8FF7] shrink-0" />
-                    <span>
-                      AI Diff Review Mode — <strong className="text-white font-mono">{selectedFile.path}</strong>
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button variant="success" size="sm" onClick={handleAcceptDiff} icon={<CheckCircle2 size={13} />} title="Accept Changes (⌘+Enter)">
-                      Accept Changes <kbd className="text-[10px] opacity-60 font-mono ml-1">⌘Enter</kbd>
-                    </Button>
-                    <Button variant="danger" size="sm" onClick={handleRejectDiff} icon={<XCircle size={13} />} title="Reject (Esc)">
-                      Reject <kbd className="text-[10px] opacity-60 font-mono ml-1">Esc</kbd>
-                    </Button>
-                  </div>
-                </div>
-
-                {/* CodeMirror 6 Unified Merge View Engine - Raw DOM Mount */}
-                <div
-                  key={`diff-${selectedFile.path}-${diffKey}`}
-                  ref={diffContainerRef}
-                  className="flex-1 overflow-auto relative min-h-0 bg-[#0A0A0B] [&>.cm-editor]:h-full [&>.cm-editor]:text-xs [&>.cm-editor]:font-mono"
-                />
-              </div>
-            ) : selectedFile ? (
-              <div className="h-full flex-1 min-h-0 overflow-hidden relative">
-                <CodeMirror
-                  value={selectedFile.content}
-                  height="100%"
-                  theme={buildxEditorTheme}
-                  extensions={[
-                    ...getLanguageExtension(selectedFile.path),
-                    ...buildxExtensions,
-                    EditorView.lineWrapping,
-                  ]}
-                  onCreateEditor={(view) => {
-                    editorViewRef.current = view;
-                  }}
-                  onChange={(val) => {
-                    const path = selectedFile.path;
-                    setSelectedFile((prev) => (prev ? { ...prev, content: val } : null));
-                    setFiles((prev) =>
-                      prev.map((f) => (f.path === path ? { ...f, content: val } : f))
-                    );
-                    fileSave.schedule(path,val);
-                    setTabDirtyState(prev=>({...prev,[path]:true}));
-                  }}
-                  className="h-full text-xs font-mono"
-                />
-              </div>
-            ) : (
-              <div className="flex-1 flex flex-col items-center justify-center text-gray-500 text-xs gap-2 font-sans">
-                <FileCode size={24} className="opacity-30" />
-                <span>Select a file from the left sidebar or Overview.</span>
-              </div>
-            )}
-          </div>
-
-          {/* Live Preview */}
-          <div className={`absolute inset-0 overflow-y-auto p-4 ${activeTab === 'preview' ? '' : 'hidden'}`}>
-            <LivePreview
-              files={previewFiles}
-              blueprintId={id}
-              appName={appName}
-              layoutParadigm={blueprint?.layoutParadigm}
-              productArchetype={blueprint?.productArchetype}
-              primaryLandingScreenId={blueprint?.primaryLandingScreenId}
-              blueprint={blueprint}
-              key={previewKey}
-              onPromptAgent={(p) => {
-                setPrompt(p);
-                return sendMessage(undefined, p);
-              }}
-            />
-          </div>
+            );
+          })}
         </div>
-          {/* ── IDE status bar — one calm mono readout ── */}
-          {selectedFile && <div className="workspace-save" role="status"><span>{fileSave.states[selectedFile.path]==='error'?'Save failed — your edits are still in this workspace':fileSave.states[selectedFile.path]==='saving'?'Saving changes…':fileSave.states[selectedFile.path]==='pending'?'Unsaved changes':'All changes saved'}</span>{fileSave.states[selectedFile.path]==='error' && <button onClick={()=>fileSave.retry(selectedFile.path)}>Retry save</button>}</div>}
-          {activeTab === 'editor' && (
-            <div className="h-7 shrink-0 flex items-center justify-between px-3 border-t border-white/[0.06] bg-[#0A0A0B] font-mono text-[10px] text-zinc-600 tracking-wider select-none">
-              <div className="flex items-center gap-3">
-                <span className="flex items-center gap-1.5">
-                  <span className={`w-1.5 h-1.5 rounded-full ${isThinking ? 'bg-[#8F8FF7] animate-pulse' : 'bg-zinc-700'}`} />
-                  {isThinking ? 'CORTEX · THINKING' : 'CORTEX · IDLE'}
-                </span>
-                {selectedFile && <span className="text-zinc-500">{selectedFile.path}</span>}
-              </div>
-              <div className="flex items-center gap-3">
-                {pipelineHeartbeat && (
-                  <span className="text-zinc-500">{pipelineHeartbeat.activeStage} · {(pipelineHeartbeat.elapsedMs / 1000).toFixed(0)}s</span>
-                )}
-                <span>{visibleFiles.length} files</span>
+      )}
+
+      {/* Center Content Body: Code | Split | Preview */}
+      <div className="flex-1 overflow-hidden relative min-w-0">
+        {desktopWorkspace && effectiveDesktopMode === 'split' ? (
+          <Group orientation="horizontal" className="h-full w-full">
+            <Panel defaultSize="52%" minSize="28%">
+              {editorContent}
+            </Panel>
+            <Separator className="bx-resize-separator" />
+            <Panel defaultSize="48%" minSize="28%">
+              {previewContent}
+            </Panel>
+          </Group>
+        ) : showPreviewPane && !showEditorPane ? (
+          previewContent
+        ) : (
+          editorContent
+        )}
+      </div>
+
+      {/* Unified Single IDE Status Footer */}
+      <div className="agent-status-bar agent-status-bar--unified" role="status">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex items-center gap-1.5 shrink-0">
+            <span className={`w-1.5 h-1.5 rounded-full ${isThinking ? 'bg-indigo-400 animate-pulse' : 'bg-emerald-400/75'}`} />
+            {isThinking ? 'CORTEX · WORKING' : 'CORTEX · READY'}
+          </span>
+          {selectedFile && (
+            <>
+              <span className="agent-status-bar__path truncate">{selectedFile.path}</span>
+              <span className="hidden sm:inline whitespace-nowrap shrink-0 text-zinc-400">
+                Ln {cursorPos.line}, Col {cursorPos.col}
+              </span>
+              <span className="hidden md:inline whitespace-nowrap shrink-0 text-zinc-500 uppercase">
+                {selectedFile.path.split('.').pop() || 'txt'}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {pipelineHeartbeat && typeof pipelineHeartbeat.elapsedMs === 'number' && Number.isFinite(pipelineHeartbeat.elapsedMs) && (
+            <span className="agent-status-bar__stage">
+              {pipelineHeartbeat.activeStage || 'WORKING'} · {(pipelineHeartbeat.elapsedMs / 1000).toFixed(0)}s
+            </span>
+          )}
+          {selectedFile && (
+            <span className={fileSave.states[selectedFile.path] === 'error' ? 'text-red-300 flex items-center gap-1.5' : ''}>
+              {fileSave.states[selectedFile.path] === 'error' ? (
+                <>
+                  Save failed
+                  <button
+                    type="button"
+                    className="underline text-indigo-300"
+                    onClick={() => fileSave.retry(selectedFile.path)}
+                  >
+                    Retry
+                  </button>
+                </>
+              ) : fileSave.states[selectedFile.path] === 'saving' ? (
+                'Saving…'
+              ) : fileSave.states[selectedFile.path] === 'pending' ? (
+                'Unsaved'
+              ) : (
+                'Saved'
+              )}
+            </span>
+          )}
+          {stagedDiffEntries.length > 0 && (
+            <span className="text-indigo-300">{stagedDiffEntries.length} staged</span>
+          )}
+          <span className={vfs.runtimeError ? 'text-red-300' : 'text-emerald-400/90'}>
+            {vfs.runtimeError ? 'Preview err' : 'Preview ok'}
+          </span>
+          <span className="hidden sm:inline">{visibleFiles.length} files</span>
+        </div>
+      </div>
+    </main>
+  );
+
+  // ── Active workspace: Studio 3-Column IDE (Desktop Resizable / Mobile Switcher) ─
+  return (
+    <div className="agent-workspace w-full h-full overflow-hidden flex flex-col text-white relative font-sans">
+      <nav className="agent-mobile-panels" aria-label="Workspace panels">
+        {(['files', 'code', 'preview', 'agent'] as const).map(view => (
+          <button
+            type="button"
+            key={view}
+            aria-pressed={surface === view}
+            onClick={() => {
+              setSurface(view);
+              if (view === 'code' || view === 'preview') setActiveTab(view === 'code' ? 'editor' : 'preview');
+            }}
+          >
+            {view}
+          </button>
+        ))}
+      </nav>
+
+      {desktopWorkspace ? (
+        <div className="workspace-panels flex-1 min-h-0 w-full flex overflow-hidden relative z-10">
+          <Group orientation="horizontal" className="workspace-panels-group h-full w-full">
+            <Panel defaultSize={230} minSize={170} maxSize={360} collapsible collapsedSize={0}>
+              <aside className="workspace-files h-full border-r border-white/10 flex flex-col min-h-0">
+                {fileTreeContent}
+              </aside>
+            </Panel>
+            <Separator className="bx-resize-separator" />
+            <Panel minSize={360}>
+              {centerWorkbenchContent}
+            </Panel>
+            <Separator className="bx-resize-separator" />
+            <Panel defaultSize={340} minSize={270} maxSize={480} collapsible collapsedSize={0}>
+              {agentPanelContent}
+            </Panel>
+          </Group>
+        </div>
+      ) : (
+        <div className="workspace-panels flex-1 min-h-0 w-full flex overflow-hidden relative z-10" data-surface={surface}>
+          <aside className="workspace-files shrink-0 h-full border-r border-white/10 flex flex-col min-h-0">
+            {fileTreeContent}
+          </aside>
+          {centerWorkbenchContent}
+          {agentPanelContent}
+        </div>
+      )}
+
+      {/* Collapsible Vaul Blueprint Context Drawer */}
+      <Drawer.Root
+        open={blueprintDrawerOpen}
+        onOpenChange={setBlueprintDrawerOpen}
+      >
+        <Drawer.Portal>
+          <Drawer.Overlay className="bx-vaul-overlay" />
+          <Drawer.Content
+            className="bx-vaul-drawer bx-vaul-drawer--wide"
+            aria-describedby={undefined}
+          >
+            <div className="bx-vaul-handle" aria-hidden="true" />
+            <div className="bx-vaul-header">
+              <Drawer.Title className="bx-vaul-title">
+                {appName || blueprint?.appName || 'Blueprint'} · Schema &amp; API Context
+              </Drawer.Title>
+              <Drawer.Close asChild>
+                <button
+                  type="button"
+                  className="ui-icon-button"
+                  aria-label="Close blueprint context drawer"
+                >
+                  <X size={18} />
+                </button>
+              </Drawer.Close>
+            </div>
+            <div className="bx-vaul-body space-y-5">
+              {blueprint?.description && (
+                <p className="text-xs text-zinc-300 leading-relaxed">{blueprint.description}</p>
+              )}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-mono uppercase tracking-wider text-indigo-300">
+                    Database Schema ({blueprint?.schema?.length ?? 0})
+                  </h3>
+                  {(blueprint?.schema || []).map((t) => (
+                    <div key={t.table} className="p-3 rounded-xl bg-surface-1 border border-default">
+                      <div className="text-xs font-mono font-semibold text-white mb-1.5">
+                        {t.table}
+                      </div>
+                      <div className="space-y-1">
+                        {(t.columns || []).slice(0, 6).map((c) => (
+                          <div key={c.name} className="flex justify-between text-[11px] font-mono text-zinc-400">
+                            <span className="text-zinc-200">{c.name}</span>
+                            <span>{c.type}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <h3 className="text-xs font-mono uppercase tracking-wider text-cyan-300">
+                    API Endpoints ({blueprint?.endpoints?.length ?? 0})
+                  </h3>
+                  {(blueprint?.endpoints || []).map((ep, i) => (
+                    <div key={`${ep.path}-${i}`} className="p-2.5 rounded-xl bg-surface-1 border border-default flex items-start gap-2">
+                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${methodClass(ep.method)}`}>
+                        {ep.method}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono text-zinc-100 break-all">{ep.path}</div>
+                        <div className="text-[11px] text-zinc-400">{ep.description}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
-          )}
-
-      </main>
-
-      <PanelResizeHandle label="Resize agent panel" value={agentWidth} min={280} max={440} onChange={setAgentWidth} reverse/>
-      {/* ── 3. Cortex Agent Right Panel (w-80 shrink-0 — always visible) ── */}
-      <aside className="workspace-agent shrink-0 h-full overflow-hidden border-l border-white/10 z-10 flex flex-col min-h-0">
-
-        <div className="agent-chat-header"><div><Cpu size={15} /><strong>Project agent</strong></div><span>{isThinking ? 'Working' : 'Ready'}</span></div>
-        <div ref={chatScrollRef} className="agent-conversation" onScroll={(event) => { const el = event.currentTarget; followConversation.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; }} aria-label="Conversation">
-          {id && <AgentRunHistory blueprintId={id} onResume={(runId, text) => void handleSend(undefined, text, runId)} />}
-          {messages.length === 0 && !isThinking && <div className="agent-chat-empty"><span><Cpu size={22} /></span><h2>Build on your idea.</h2><p>Ask for a feature, a fix, or a second look at your code.</p></div>}
-          {messages.map((message, index) => <AgentMessage key={index} message={message} />)}
-          {isThinking && <AgentRunStatus stage={activePipelineStage} elapsedMs={pipelineHeartbeat?.elapsedMs} model={pipelineHeartbeat?.activeModel} steps={liveThinkingSteps} plan={plan} />}
-          {!isThinking && plan && <details className="agent-run-details agent-latest-plan"><summary><ChevronRight size={12} /> Latest plan</summary><pre>{plan}</pre></details>}
-          <div ref={messagesEndRef} />
-        </div>
-        <form onSubmit={handleSend} className="agent-chat-compose">
-          <div className="agent-chat-input">
-            <textarea rows={2} value={prompt} onChange={event => setPrompt(event.target.value)} aria-label="Message the project agent" placeholder={isThinking ? 'Working on your request…' : 'Ask for a change…'} disabled={isThinking}
-              onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void handleSend(event); } }} />
-            {isThinking ? (
-              <button type="button" aria-label="Stop request" onClick={() => vfs.cancelAgentStream()}>Stop</button>
-            ) : (
-              <button type="submit" aria-label="Send message" disabled={!prompt.trim()}><Send size={15} /></button>
-            )}
-          </div>
-          <div className="agent-compose-hint"><span>Enter to send · Shift + Enter for a new line</span></div>
-        </form>
-
-      </aside>
-
-      </div>
+          </Drawer.Content>
+        </Drawer.Portal>
+      </Drawer.Root>
 
       {/* Command Palette (Cmd+K) */}
       <CommandPalette

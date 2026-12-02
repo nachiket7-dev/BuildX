@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { generateCodeStream, fetchBlueprintFilesWithContent, saveBlueprintFile, getAuthHeaders } from '../lib/api';
 import { useVFS } from '../context/VFSContext';
 import { currentJobClient, queuedJobsEnabled } from '../lib/jobClient';
-import type { PendingJob } from '../lib/durableJobs';
+import { jobProgressLabel, type PendingJob } from '../lib/durableJobs';
 import type { PipelineErrorEvent, PipelineStage, PipelineStageEvent, PatchApplyEvent } from '../lib/types';
 
 export interface CodegenProgress {
@@ -83,6 +83,7 @@ export function useCodeGeneration() {
 
     let sawDone = false;
     let pipelineFailure: PipelineErrorEvent | null = null;
+    const stagedInStream = new Set<string>();
 
     try {
       if(queuedJobsEnabled){
@@ -90,7 +91,7 @@ export function useCodeGeneration() {
         if(Object.keys(latestVfs.current.stagedDiffs).length)throw new Error('Review or discard the existing candidate first');
         const record=client.begin(scope,`/api/agent/${blueprintId}/jobs`,{kind:'codegen',prompt:'Implement the complete application described by the saved blueprint. Preserve existing working behavior, validate the application and return reviewed file changes.',...(model?{model}:{})});
         queued.current={scope,record};
-        const result=await client.watch<{stagedDiffs:Record<string,{original:string;modified:string}>}>(scope,record,controller.signal,job=>setProgress(prev=>({...prev,currentFilePath:`Worker ${job.status} · attempt ${job.attempt}`})));
+        const result=await client.watch<{stagedDiffs:Record<string,{original:string;modified:string}>}>(scope,record,controller.signal,job=>setProgress(prev=>({...prev,currentFilePath:jobProgressLabel(job)})));
         client.forget(scope,record);
         const current=Object.fromEntries((await fetchBlueprintFilesWithContent(blueprintId)).map(file=>[file.path,file.content]));
         controller.signal.throwIfAborted();
@@ -154,14 +155,42 @@ export function useCodeGeneration() {
             }));
             break;
           }
+          case 'staged_diff': {
+            const data = event.data as { path?: string; original?: string; modified?: string };
+            if (data.path && data.modified !== undefined) {
+              stagedInStream.add(data.path);
+              latestVfs.current.stageFileDiff(data.path, data.modified, data.original ?? '');
+            }
+            break;
+          }
           case 'codegen_done': {
             sawDone = true;
-            setProgress(prev => ({
-              ...prev,
-              currentFilePath: 'Code generation completed!',
-              status: 'completed',
-              activeStage: null,
-            }));
+            const data = event.data as {
+              requiresReview?: boolean;
+              stagedDiffs?: Record<string, { original: string; modified: string }>;
+            } | undefined;
+            if (data?.requiresReview && data.stagedDiffs) {
+              for (const [path, diff] of Object.entries(data.stagedDiffs)) {
+                if (!stagedInStream.has(path)) {
+                  latestVfs.current.stageFileDiff(path, diff.modified, diff.original);
+                }
+              }
+              setFiles(Object.fromEntries(Object.entries(data.stagedDiffs).map(([path, diff]) => [path, diff.modified])));
+              setProgress(prev => ({
+                ...prev,
+                currentFilePath: 'Candidate ready — review changes before accepting',
+                status: 'review',
+                activeStage: null,
+                totalFiles: Object.keys(data.stagedDiffs!).length,
+              }));
+            } else {
+              setProgress(prev => ({
+                ...prev,
+                currentFilePath: 'Code generation completed!',
+                status: 'completed',
+                activeStage: null,
+              }));
+            }
             setIsGenerating(false);
             break;
           }
@@ -184,9 +213,62 @@ export function useCodeGeneration() {
             }));
             break;
           }
+          case 'agent_routing': {
+            const data = event.data as { author?: string; label?: string; model?: string; role?: string };
+            setProgress(prev => ({
+              ...prev,
+              currentFilePath: `Routing to ${data.author || data.label || data.role || data.model || 'codegen agent'}...`,
+            }));
+            break;
+          }
+          case 'agent_model_attempt': {
+            const data = event.data as { modelUsed?: string; model?: string; outcome?: string; status?: string; reason?: string };
+            const attemptModel = data.modelUsed || data.model;
+            const attemptStatus = data.outcome || data.status;
+            if (attemptModel) {
+              const failed = Boolean(attemptStatus && attemptStatus !== 'succeeded');
+              setProgress(prev => ({
+                ...prev,
+                currentFilePath: failed
+                  ? `Model ${attemptModel} (${attemptStatus})${data.reason ? `: ${data.reason}` : ''}, switching...`
+                  : `Running ${attemptModel}...`,
+              }));
+            }
+            break;
+          }
+          case 'thinking': {
+            const data = event.data as { step?: string; content?: string; text?: string };
+            const snippet = (data.step || data.content || data.text || '').trim();
+            if (snippet) {
+              setProgress(prev => ({
+                ...prev,
+                currentFilePath: snippet.slice(0, 120),
+              }));
+            }
+            break;
+          }
+          case 'agent_plan': {
+            const data = event.data as { plan?: unknown[]; steps?: Array<{ title?: string }> };
+            const steps = Array.isArray(data.plan) ? data.plan : data.steps;
+            setProgress(prev => ({
+              ...prev,
+              currentFilePath: steps?.length ? `Plan: ${steps.length} steps` : 'Planning workspace implementation...',
+            }));
+            break;
+          }
+          case 'validation': {
+            const data = event.data as { label?: string; check?: string; kind?: string; status?: string; passed?: boolean; message?: string; output?: string };
+            const checkName = data.label || data.check || data.kind || 'Checks';
+            const checkStatus = data.status || (data.passed === false ? 'failed' : 'passed');
+            setProgress(prev => ({
+              ...prev,
+              currentFilePath: data.message || `${checkName}: ${checkStatus}${checkStatus === 'failed' && data.output ? ` — ${String(data.output).slice(0, 80)}` : ''}`,
+            }));
+            break;
+          }
           case 'error': {
-            const data = event.data as { message: string };
-            throw new Error(data.message);
+            const data = event.data as { error?: string; message?: string };
+            throw new Error(data.error || data.message || 'Code generation failed.');
           }
         }
       }
@@ -216,7 +298,12 @@ export function useCodeGeneration() {
 
   const loadExistingFiles = useCallback(async (blueprintId: string) => {
     if (queuedJobsEnabled && getAuthHeaders().Authorization) {
-      const pending = currentJobClient().pending(`workspace:${blueprintId}`);
+      let pending: PendingJob | null = null;
+      try {
+        pending = currentJobClient().pending(`workspace:${blueprintId}`);
+      } catch (err) {
+        console.warn('[useCodeGeneration] Ignoring corrupt pending job record:', err);
+      }
       if (pending?.body.kind === 'codegen') {
         await generateCode(blueprintId, typeof pending.body.model === 'string' ? pending.body.model : undefined);
         return;

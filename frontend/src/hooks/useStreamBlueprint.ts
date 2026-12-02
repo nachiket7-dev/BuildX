@@ -115,7 +115,7 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         queuedRef.current = record;
         let lastStatus = '';
         const result = await jobs.watch<{id: string; data: Blueprint}>('blueprint', record, controller.signal, job => {
-          const status = `${job.status}:${job.nextAttemptAt || ''}`;
+          const status = `${job.status}:${job.nextAttemptAt || ''}:${job.progress?.updatedAt || ''}:${job.progress?.summary || ''}`;
           if (status === lastStatus) return;
           lastStatus = status;
           setAgentEvents(prev => [...prev, { agent: 'pm', status: 'thinking', log: job.status === 'completed' ? 'Blueprint saved' : jobProgressLabel(job), timestamp: new Date().toLocaleTimeString() }]);
@@ -208,8 +208,8 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
           }
 
           case 'error': {
-            const data = sseEvent.data as { message: string };
-            throw new Error(data.message);
+            const data = sseEvent.data as { error?: string; message?: string };
+            throw new Error(data.error || data.message || 'Blueprint generation failed.');
           }
 
           case 'pipeline_error': {
@@ -217,7 +217,21 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
             break;
           }
 
-          case 'status':
+          case 'status': {
+            const data = sseEvent.data as { message?: string };
+            if (data?.message) {
+              setAgentEvents((prev) => [
+                ...prev,
+                {
+                  agent: 'pm',
+                  status: 'thinking',
+                  log: data.message,
+                  timestamp: new Date().toLocaleTimeString(),
+                },
+              ]);
+            }
+            break;
+          }
           case 'done':
             break;
         }

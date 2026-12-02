@@ -1,41 +1,101 @@
 import { useEffect, useRef, useState } from "react";
 import type { Blueprint } from "../lib/types";
 import {
+  cleanMermaidChart,
   generateERDiagram,
   generateArchDiagram,
   generateAPIFlow,
 } from "../lib/diagrams";
 import { SpotlightCard } from "./SpotlightCard";
 
-const loadMermaid = (() => {
-  let pending: Promise<typeof import('mermaid')['default']> | undefined;
-  return () => pending ||= import('mermaid').then(({ default: mermaid }) => {
-mermaid.initialize({
-  startOnLoad: false,
-  theme: "dark",
-  themeVariables: {
-    primaryColor: "#9292db",
-    primaryTextColor: "#e4e4ef",
-    primaryBorderColor: "#9292db",
-    lineColor: "#475569",
-    secondaryColor: "#111113",
-    tertiaryColor: "#111113",
-    background: "#080b0f",
-    mainBkg: "#111113",
-    nodeBorder: "#9292db",
-    clusterBkg: "#111113",
-    titleColor: "#e4e4ef",
-    edgeLabelBackground: "#111113",
-  },
-  fontFamily: '"Inter", sans-serif',
-  fontSize: 13,
-});
+let renderSequence = 0;
 
-    return mermaid;
-  });
+const loadMermaid = (() => {
+  let pending: Promise<typeof import("mermaid")["default"]> | undefined;
+  return () =>
+    (pending ||= import("mermaid").then(({ default: mermaid }) => {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "dark",
+        darkMode: true,
+        themeVariables: {
+          darkMode: true,
+          background: "#0A0A0B",
+          mainBkg: "#14141A",
+          primaryColor: "#1B1B26",
+          primaryTextColor: "#F4F4F5",
+          primaryBorderColor: "#7C7CF4",
+          secondaryColor: "#141418",
+          secondaryTextColor: "#E4E4EF",
+          secondaryBorderColor: "#3F3F52",
+          tertiaryColor: "#111115",
+          tertiaryTextColor: "#D4D4E0",
+          lineColor: "#8F8FF7",
+          textColor: "#E4E4EF",
+          nodeBorder: "#7C7CF4",
+          clusterBkg: "#141418",
+          clusterBorder: "#3F3F52",
+          titleColor: "#F4F4F5",
+          edgeLabelBackground: "#14141A",
+          actorBkg: "#181822",
+          actorBorder: "#7C7CF4",
+          actorTextColor: "#F4F4F5",
+          actorLineColor: "#4A4A62",
+          signalColor: "#9999F7",
+          signalTextColor: "#E4E4EF",
+          labelBoxBkgColor: "#181822",
+          labelBoxBorderColor: "#7C7CF4",
+          labelTextColor: "#F4F4F5",
+          loopTextColor: "#D4D4F7",
+          noteBkgColor: "#1E1E2E",
+          noteBorderColor: "#7C7CF4",
+          noteTextColor: "#E4E4F5",
+          activationBkgColor: "#26263A",
+          activationBorderColor: "#8F8FF7",
+          sequenceNumberColor: "#0A0A0B",
+        },
+        sequence: {
+          mirrorActors: false,
+          useMaxWidth: true,
+          wrap: true,
+          diagramMarginX: 20,
+          diagramMarginY: 16,
+          actorMargin: 44,
+          width: 145,
+          height: 44,
+          boxMargin: 10,
+          messageMargin: 34,
+          noteMargin: 10,
+        },
+        flowchart: {
+          useMaxWidth: true,
+          htmlLabels: true,
+          curve: "basis",
+        },
+        er: {
+          useMaxWidth: true,
+        },
+        fontFamily: '"Plus Jakarta Sans", "Inter", sans-serif',
+        fontSize: 13,
+      });
+
+      return mermaid;
+    }));
 })();
 
-import { Database, Network, GitMerge } from "./ui/icons";
+import {
+  Database,
+  Network,
+  GitMerge,
+  Copy,
+  Check,
+  Download,
+  Maximize2,
+  RotateCcw,
+  ZoomIn,
+  ZoomOut,
+} from "./ui/icons";
+import { Modal } from "./ui/Modal";
 
 type DiagramTab = "er" | "arch" | "api";
 
@@ -45,10 +105,29 @@ const DIAGRAM_TABS = [
   { id: "api", label: "API Flow", icon: GitMerge },
 ] as const;
 
-function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
+function MermaidRenderer({
+  chart,
+  fallbackChart,
+  id,
+  title,
+}: {
+  chart: string;
+  fallbackChart?: string;
+  id: DiagramTab;
+  title: string;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [svg, setSvg] = useState<string>("");
+  const [activeChart, setActiveChart] = useState<string>(chart);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [fullscreen, setFullscreen] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => {
+    return () => clearTimeout(copyTimerRef.current);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -56,14 +135,34 @@ function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
     async function render() {
       setSvg("");
       setError(null);
+      setActiveChart(chart);
       try {
         const mermaid = await loadMermaid();
         if (cancelled) return;
-        const uniqueId = `mermaid-${id}-${Date.now()}`;
-        const { svg: renderedSvg } = await mermaid.render(uniqueId, chart);
-        if (!cancelled) {
-          setSvg(renderedSvg);
-          setError(null);
+        try {
+          const uniqueId = `mermaid-${id}-${++renderSequence}`;
+          const { svg: renderedSvg } = await mermaid.render(uniqueId, chart);
+          if (!cancelled) {
+            setSvg(renderedSvg);
+            setActiveChart(chart);
+            setError(null);
+          }
+          return;
+        } catch (primaryErr) {
+          if (fallbackChart && fallbackChart !== chart) {
+            const fallbackId = `mermaid-${id}-fb-${++renderSequence}`;
+            const { svg: fallbackSvg } = await mermaid.render(
+              fallbackId,
+              fallbackChart,
+            );
+            if (!cancelled) {
+              setSvg(fallbackSvg);
+              setActiveChart(fallbackChart);
+              setError(null);
+            }
+            return;
+          }
+          throw primaryErr;
         }
       } catch (err) {
         if (!cancelled) {
@@ -77,7 +176,25 @@ function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
     return () => {
       cancelled = true;
     };
-  }, [chart, id]);
+  }, [chart, fallbackChart, id]);
+
+  const handleCopySource = () => {
+    navigator.clipboard?.writeText(activeChart).catch(() => {});
+    setCopied(true);
+    clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleDownloadSvg = () => {
+    if (!svg) return;
+    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `buildx-${id}-diagram.svg`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (error) {
     return (
@@ -85,7 +202,7 @@ function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
         className="rounded-xl p-6 text-center"
         style={{
           background: "var(--surface2)",
-          border: "1px solid var(--border)",
+          border: "1px solid var(--color-border)",
         }}
       >
         <p className="text-sm" style={{ color: "var(--coral)" }}>
@@ -102,7 +219,7 @@ function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
             className="mt-2 p-3 rounded-lg text-xs font-mono overflow-x-auto"
             style={{ background: "var(--surface3)", color: "var(--text2)" }}
           >
-            {chart}
+            {activeChart}
           </pre>
         </details>
       </div>
@@ -117,41 +234,161 @@ function MermaidRenderer({ chart, id }: { chart: string; id: string }) {
     );
 
   return (
-    <SpotlightCard
-      className="mermaid-container diagram-surface overflow-x-auto"
-      spotlightColor="rgba(124, 124, 244, 0.08)"
-    >
-      <div
-        ref={containerRef}
-        className="w-full h-full"
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
-    </SpotlightCard>
+    <>
+      <SpotlightCard
+        className="mermaid-container diagram-surface"
+        spotlightColor="rgba(124, 124, 244, 0.08)"
+      >
+        <div className="diagram-toolbar">
+          <div className="diagram-toolbar__group" role="group" aria-label="Diagram zoom controls">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+              aria-label="Zoom out diagram"
+              className="diagram-tool-btn"
+            >
+              <ZoomOut size={13} aria-hidden />
+            </button>
+            <span className="diagram-zoom-readout">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+              aria-label="Zoom in diagram"
+              className="diagram-tool-btn"
+            >
+              <ZoomIn size={13} aria-hidden />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1)}
+              aria-label="Reset diagram zoom"
+              className="diagram-tool-btn"
+            >
+              <RotateCcw size={12} aria-hidden />
+              <span>Fit</span>
+            </button>
+          </div>
+          <div className="diagram-toolbar__group">
+            <button
+              type="button"
+              onClick={handleDownloadSvg}
+              aria-label="Download diagram SVG"
+              className="diagram-tool-btn"
+            >
+              <Download size={12} aria-hidden />
+              <span>SVG</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopySource}
+              className="diagram-tool-btn"
+              aria-label="Copy Mermaid diagram source"
+            >
+              {copied ? (
+                <>
+                  <Check size={12} className="text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={12} aria-hidden="true" />
+                  <span>Mermaid</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFullscreen(true)}
+              aria-label="Expand diagram to fullscreen"
+              className="diagram-tool-btn"
+            >
+              <Maximize2 size={12} aria-hidden />
+              <span>Fullscreen</span>
+            </button>
+          </div>
+        </div>
+        <div className="mermaid-scroll overflow-x-auto custom-scrollbar">
+          <div
+            ref={containerRef}
+            className={`mermaid-canvas ${id === "api" ? "mermaid-canvas--sequence" : ""}`}
+            style={{
+              transform: zoom === 1 ? undefined : `scale(${zoom})`,
+              transformOrigin: "top left",
+              transition: "transform 160ms ease",
+            }}
+            dangerouslySetInnerHTML={{ __html: svg }}
+          />
+        </div>
+      </SpotlightCard>
+      <Modal
+        isOpen={fullscreen}
+        onClose={() => setFullscreen(false)}
+        title={title}
+        description="Full-scale visual blueprint diagram."
+        size="full"
+      >
+        <div className="flex items-center justify-end gap-1.5 mb-2.5" role="group" aria-label="Fullscreen diagram zoom">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+            aria-label="Zoom out fullscreen diagram"
+            className="diagram-tool-btn"
+          >
+            <ZoomOut size={13} aria-hidden />
+          </button>
+          <span className="diagram-zoom-readout">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+            aria-label="Zoom in fullscreen diagram"
+            className="diagram-tool-btn"
+          >
+            <ZoomIn size={13} aria-hidden />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            aria-label="Reset fullscreen diagram zoom"
+            className="diagram-tool-btn"
+          >
+            <RotateCcw size={12} aria-hidden />
+            <span>Fit</span>
+          </button>
+        </div>
+        <div className="mermaid-fullscreen-wrap custom-scrollbar">
+          <div
+            className="mermaid-canvas"
+            style={{
+              transform: zoom === 1 ? undefined : `scale(${zoom})`,
+              transformOrigin: "top left",
+              transition: "transform 160ms ease",
+            }}
+            dangerouslySetInnerHTML={{ __html: svg.replaceAll("mermaid-", "mermaid-fs-") }}
+          />
+        </div>
+      </Modal>
+    </>
   );
-}
-
-function cleanMermaidChart(chart: string): string {
-  if (!chart) return "";
-  return chart
-    .replace(/^```mermaid\s*/i, "")
-    .replace(/^```\s*/, "")
-    .replace(/```\s*$/, "")
-    .trim();
 }
 
 export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
   const [activeTab, setActiveTab] = useState<DiagramTab>("er");
 
-  const erDiagram = cleanMermaidChart(
-    blueprint.diagrams?.er || generateERDiagram(blueprint.schema || []),
+  const fallbackEr = cleanMermaidChart(
+    generateERDiagram(blueprint.schema || []),
   );
-  const archDiagram = cleanMermaidChart(
-    blueprint.diagrams?.arch ||
-      generateArchDiagram(blueprint.architecture || ({} as any)),
+  const fallbackArch = cleanMermaidChart(
+    generateArchDiagram(blueprint.architecture || ({} as Blueprint["architecture"])),
   );
-  const apiDiagram = cleanMermaidChart(
-    blueprint.diagrams?.apiFlow || generateAPIFlow(blueprint.endpoints || []),
+  const fallbackApi = cleanMermaidChart(
+    generateAPIFlow(blueprint.endpoints || []),
   );
+
+  const erDiagram = cleanMermaidChart(blueprint.diagrams?.er || "") || fallbackEr;
+  const archDiagram =
+    cleanMermaidChart(blueprint.diagrams?.arch || "") || fallbackArch;
+  const apiDiagram =
+    cleanMermaidChart(blueprint.diagrams?.apiFlow || "") || fallbackApi;
 
   const hasData =
     activeTab === "er"
@@ -169,15 +406,16 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
           <span aria-hidden="true">06</span>
           <h2>visual diagrams</h2>
         </div>
-        <div className="diagram-controls" aria-label="Diagram views">
+        <div className="diagram-controls" role="group" aria-label="Diagram views">
           {DIAGRAM_TABS.map(({ id, label, icon: Icon }) => (
             <button
+              type="button"
               key={id}
               onClick={() => setActiveTab(id)}
               aria-pressed={activeTab === id}
               className="diagram-view-button"
             >
-              <Icon size={13} />
+              <Icon size={13} aria-hidden />
               <span>{label}</span>
             </button>
           ))}
@@ -194,7 +432,12 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
             Entity-Relationship diagram showing{" "}
             {(blueprint.schema || []).length} tables and their relationships
           </p>
-          <MermaidRenderer chart={erDiagram} id="er" />
+          <MermaidRenderer
+            chart={erDiagram}
+            fallbackChart={fallbackEr}
+            id="er"
+            title="Entity-Relationship Diagram"
+          />
         </div>
       )}
 
@@ -203,7 +446,12 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
           <p className="text-xs mb-4" style={{ color: "var(--text3)" }}>
             System architecture and technology stack
           </p>
-          <MermaidRenderer chart={archDiagram} id="arch" />
+          <MermaidRenderer
+            chart={archDiagram}
+            fallbackChart={fallbackArch}
+            id="arch"
+            title="System Architecture Diagram"
+          />
         </div>
       )}
 
@@ -212,7 +460,12 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
           <p className="text-xs mb-4" style={{ color: "var(--text3)" }}>
             API request flow sequence diagram
           </p>
-          <MermaidRenderer chart={apiDiagram} id="api" />
+          <MermaidRenderer
+            chart={apiDiagram}
+            fallbackChart={fallbackApi}
+            id="api"
+            title="API Sequence Flow Diagram"
+          />
         </div>
       )}
     </div>
