@@ -60,6 +60,29 @@ export interface BlueprintDiagrams {
   apiFlow?: string;
 }
 
+export interface UserStory {
+  id: string;
+  title?: string;
+  asA: string;
+  iWant: string;
+  soThat?: string;
+  acceptanceCriteria: string[];
+  featureRef?: string;
+}
+
+export interface BuildTask {
+  id: string;
+  title: string;
+  description?: string;
+  phase?: string;
+  estimatedHours?: number;
+  dependencies: string[];
+  featureRef?: string;
+  endpointRefs?: string[];
+  tableRefs?: string[];
+  screenRefs?: string[];
+}
+
 export interface StackSpec {
   framework: 'next' | 'express' | 'fastify';
   db: 'postgres' | 'supabase' | 'mongo';
@@ -97,6 +120,11 @@ export interface Blueprint {
   code: StarterCode;
   effort: Effort;
   diagrams?: BlueprintDiagrams;
+  userStories?: UserStory[];
+  tasks?: BuildTask[];
+  assumptions?: string[];
+  openQuestions?: string[];
+  stack?: StackSpec;
   githubUrl?: string;
   modelUsed?: string;
   title?: string;
@@ -190,6 +218,7 @@ export interface ApiError {
 
 export type TabId =
   | 'features'
+  | 'plan'
   | 'schema'
   | 'api'
   | 'ui'

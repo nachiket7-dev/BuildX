@@ -51,6 +51,10 @@ import {
   Eye,
   Link2,
   X,
+  CheckSquare,
+  Clock,
+  AlertCircle,
+  Lightbulb,
 } from "./ui/icons";
 
 const LazySchemaCanvas = lazy(() => import("./canvas/SchemaCanvas"));
@@ -66,12 +70,15 @@ const LazySchemaUISynthesizer = lazy(() =>
 // Map of section titles to Norvin numbered monospace prefixes
 const SECTION_NUMBER_MAP: Record<string, string> = {
   "feature breakdown": "01",
-  "database schema": "02",
-  "api endpoints": "03",
-  "ui screens": "04",
-  architecture: "05",
-  "effort estimation": "07",
-  diagrams: "06",
+  "requirements & build plan": "02",
+  "database schema": "03",
+  "api endpoints": "04",
+  "security review": "05",
+  "traceability & consistency": "06",
+  "ui screens": "07",
+  architecture: "08",
+  diagrams: "09",
+  "effort estimation": "10",
 };
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -241,6 +248,229 @@ export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// ─── Schema ─────────────────────────────────────────────────
+
+// ─── Requirements & Build Plan ───────────────────────────────
+
+export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
+  const stories = blueprint.userStories || [];
+  const tasks = blueprint.tasks || [];
+  const assumptions = blueprint.assumptions || [];
+  const openQuestions = blueprint.openQuestions || [];
+  const totalHours = tasks.reduce((sum, t) => sum + (t.estimatedHours ?? 0), 0);
+  const hasAny =
+    stories.length > 0 ||
+    tasks.length > 0 ||
+    assumptions.length > 0 ||
+    openQuestions.length > 0;
+
+  return (
+    <div className="space-y-6">
+      <SectionLabel>// requirements & build plan</SectionLabel>
+
+      {!hasAny ? (
+        <Card>
+          <p className="panel-empty">
+            This saved blueprint was created before structured user stories, build tasks,
+            assumptions, and open questions were added. Refine or regenerate the blueprint
+            to populate an agent-ready execution plan.
+          </p>
+        </Card>
+      ) : (
+        <>
+          <div className="effort-scope-strip">
+            <span className="inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-200 font-medium">
+              <CheckSquare size={13} aria-hidden />
+              <strong>{stories.length}</strong> stories · <strong>{tasks.length}</strong> tasks
+            </span>
+            <div className="effort-scope-counts">
+              {totalHours > 0 && <span>~{Math.round(totalHours)}h estimated</span>}
+              <span>{assumptions.length} assumptions</span>
+              <span>{openQuestions.length} open questions</span>
+            </div>
+          </div>
+
+          {stories.length > 0 && (
+            <div className="space-y-3">
+              <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+                User Stories &amp; Acceptance Criteria ({stories.length})
+              </h3>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {stories.map((story) => (
+                  <Card key={story.id} className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-[11px]">
+                          {story.id}
+                        </span>
+                        <span className="text-xs font-medium text-emerald-300">
+                          As {story.asA}
+                        </span>
+                      </div>
+                      {story.featureRef && (
+                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-surface-1 border border-default text-zinc-300">
+                          {story.featureRef}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-sm font-medium text-white leading-snug">
+                      {story.title ? `${story.title}: ` : ""}I want to {story.iWant}
+                      {story.soThat ? `, so that ${story.soThat}` : ""}.
+                    </p>
+                    {story.acceptanceCriteria.length > 0 && (
+                      <ul className="space-y-1.5 pt-2 border-t border-white/10">
+                        {story.acceptanceCriteria.map((criterion, idx) => (
+                          <li
+                            key={`${story.id}-ac-${idx}`}
+                            className="text-xs text-zinc-300 font-mono leading-relaxed flex items-start gap-2"
+                          >
+                            <span className="text-emerald-400 shrink-0 mt-0.5" aria-hidden>
+                              ✓
+                            </span>
+                            <span>{criterion}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tasks.length > 0 && (
+            <Card className="space-y-3">
+              <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
+                Ordered Build Plan ({tasks.length})
+              </h3>
+              <ol className="space-y-3">
+                {tasks.map((task, idx) => (
+                  <li
+                    key={task.id}
+                    className="p-3.5 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-2 py-0.5 rounded bg-surface-2 border border-default font-mono text-[11px] text-zinc-300">
+                          {task.id || `#${idx + 1}`}
+                        </span>
+                        {task.phase && (
+                          <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 font-mono text-[11px]">
+                            {task.phase}
+                          </span>
+                        )}
+                        <h4 className="text-sm font-semibold text-white truncate">
+                          {task.title}
+                        </h4>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
+                        {typeof task.estimatedHours === "number" && (
+                          <span className="inline-flex items-center gap-1 text-emerald-300">
+                            <Clock size={12} aria-hidden />
+                            {task.estimatedHours}h
+                          </span>
+                        )}
+                        {task.dependencies.length > 0 && (
+                          <span className="text-amber-300">
+                            deps: {task.dependencies.join(", ")}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {task.description && (
+                      <p className="text-xs text-zinc-300 leading-relaxed">
+                        {task.description}
+                      </p>
+                    )}
+                    {(task.featureRef ||
+                      task.endpointRefs?.length ||
+                      task.tableRefs?.length ||
+                      task.screenRefs?.length) && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {task.featureRef && (
+                          <span className="px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/25 text-purple-300 text-[11px] font-mono">
+                            feature: {task.featureRef}
+                          </span>
+                        )}
+                        {task.tableRefs?.map((t) => (
+                          <span
+                            key={`tbl-${task.id}-${t}`}
+                            className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-mono"
+                          >
+                            table: {t}
+                          </span>
+                        ))}
+                        {task.endpointRefs?.map((ep) => (
+                          <span
+                            key={`ep-${task.id}-${ep}`}
+                            className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[11px] font-mono"
+                          >
+                            api: {ep}
+                          </span>
+                        ))}
+                        {task.screenRefs?.map((sc) => (
+                          <span
+                            key={`sc-${task.id}-${sc}`}
+                            className="px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 text-[11px] font-mono"
+                          >
+                            screen: {sc}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          )}
+
+          {(assumptions.length > 0 || openQuestions.length > 0) && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <Card className="space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                  <Lightbulb size={14} aria-hidden />
+                  <span>Assumptions ({assumptions.length})</span>
+                </div>
+                {assumptions.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No explicit assumptions recorded.</p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs text-zinc-300">
+                    {assumptions.map((item, idx) => (
+                      <li key={`assumption-${idx}`} className="flex items-start gap-2">
+                        <span className="text-amber-400 select-none">•</span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+
+              <Card className="space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
+                  <AlertCircle size={14} aria-hidden />
+                  <span>Open Questions ({openQuestions.length})</span>
+                </div>
+                {openQuestions.length === 0 ? (
+                  <p className="text-xs text-zinc-400">No open questions flagged.</p>
+                ) : (
+                  <ul className="space-y-1.5 text-xs text-zinc-300">
+                    {openQuestions.map((item, idx) => (
+                      <li key={`question-${idx}`} className="flex items-start gap-2">
+                        <span className="text-sky-400 select-none">?</span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -1483,6 +1713,8 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
   const tablesCount = blueprint.schema?.length || 0;
   const routesCount = blueprint.endpoints?.length || 0;
   const screensCount = blueprint.screens?.length || 0;
+  const tasks = blueprint.tasks || [];
+  const totalTaskHours = tasks.reduce((sum, t) => sum + (t.estimatedHours ?? 0), 0);
   const coreWeight = Math.max(1, tablesCount * 2 + routesCount * 1.5 + screensCount * 2 + 3);
   const dataPct = Math.round(((tablesCount * 2 + 1) / coreWeight) * 86);
   const apiPct = Math.round(((routesCount * 1.5 + 1) / coreWeight) * 86);
@@ -1538,24 +1770,39 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
     },
   ];
 
-  const milestones = [
-    {
-      phase: "Define the foundations",
-      desc: `Model ${tablesCount || "core"} tables in ${blueprint.architecture?.database || "the database"} and configure environment secrets.`,
-    },
-    {
-      phase: "Build the core behaviour",
-      desc: `Implement ${blueprint.architecture?.auth || "auth"} and wire ${routesCount || "essential"} endpoints in ${blueprint.architecture?.backend || "the backend"}.`,
-    },
-    {
-      phase: "Connect the interface",
-      desc: `Build ${screensCount || "key"} views in ${blueprint.architecture?.frontend || "the frontend"} tied to live API contracts.`,
-    },
-    {
-      phase: "Validate and release",
-      desc: `Verify critical paths, error boundaries, and deploy to ${blueprint.architecture?.hosting || "target infrastructure"}.`,
-    },
-  ];
+  const milestones = tasks.length > 0
+    ? tasks.slice(0, 6).map((task) => ({
+        phase: `${task.id}: ${task.title}${typeof task.estimatedHours === "number" ? ` (${task.estimatedHours}h)` : ""}`,
+        desc:
+          task.description ||
+          [
+            task.phase ? `${task.phase} phase` : null,
+            task.dependencies.length ? `Depends on ${task.dependencies.join(", ")}` : null,
+            task.tableRefs?.length ? `Tables: ${task.tableRefs.join(", ")}` : null,
+            task.endpointRefs?.length ? `APIs: ${task.endpointRefs.join(", ")}` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ") ||
+          `Implements ${task.featureRef || blueprint.appName}.`,
+      }))
+    : [
+        {
+          phase: "Define the foundations",
+          desc: `Model ${tablesCount || "core"} tables in ${blueprint.architecture?.database || "the database"} and configure environment secrets.`,
+        },
+        {
+          phase: "Build the core behaviour",
+          desc: `Implement ${blueprint.architecture?.auth || "auth"} and wire ${routesCount || "essential"} endpoints in ${blueprint.architecture?.backend || "the backend"}.`,
+        },
+        {
+          phase: "Connect the interface",
+          desc: `Build ${screensCount || "key"} views in ${blueprint.architecture?.frontend || "the frontend"} tied to live API contracts.`,
+        },
+        {
+          phase: "Validate and release",
+          desc: `Verify critical paths, error boundaries, and deploy to ${blueprint.architecture?.hosting || "target infrastructure"}.`,
+        },
+      ];
 
   return (
     <div className="space-y-6">
@@ -1579,6 +1826,11 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
           <span>
             <NumberFlow value={screensCount} /> screens
           </span>
+          {tasks.length > 0 && (
+            <span>
+              <NumberFlow value={tasks.length} /> tasks{totalTaskHours > 0 ? ` (~${Math.round(totalTaskHours)}h)` : ""}
+            </span>
+          )}
         </div>
       </div>
 

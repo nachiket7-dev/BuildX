@@ -20,6 +20,7 @@ import { TabBar } from "./TabBar";
 import { Dropdown, type DropdownItem } from "./ui/Dropdown";
 import {
   FeaturesPanel,
+  PlanPanel,
   SchemaPanel,
   ApiPanel,
   UiPanel,
@@ -640,6 +641,7 @@ export function BlueprintOutput({
             onChange={setActiveTab}
             counts={{
               features: blueprint.features?.core?.length || 0,
+              plan: (blueprint.tasks?.length || 0) + (blueprint.userStories?.length || 0),
               schema: blueprint.schema?.length || 0,
               api: blueprint.endpoints?.length || 0,
               ui: blueprint.screens?.length || 0,
@@ -662,6 +664,7 @@ export function BlueprintOutput({
               transition={{ duration: reducedMotion ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
             >
               {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
+              {activeTab === "plan" && <PlanPanel blueprint={blueprint} />}
               {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
               {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
               {activeTab === "ui" && <UiPanel blueprint={blueprint} />}

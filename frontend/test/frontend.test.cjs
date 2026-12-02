@@ -1246,3 +1246,93 @@ test('Live Preview Tier 1 & 2: tailwind config, mock API router, offline runtime
   const vfsSrc = fs.readFileSync(path.resolve(__dirname, '../src/context/VFSContext.tsx'), 'utf8');
   assert.match(vfsSrc, /if\s*\(incoming\s*===\s*''\)\s*\{\s*delete overlaid\[p\];/);
 });
+
+test('Task 1: PlanPanel and EffortPanel render stories, tasks, assumptions, and legacy blueprints safely', () => {
+  const { PlanPanel, EffortPanel } = require('../src/components/BlueprintPanels.tsx');
+  const legacyMarkup = renderToStaticMarkup(
+    React.createElement(PlanPanel, {
+      blueprint: {
+        appName: 'LegacyApp',
+        description: 'Older blueprint',
+        targetUsers: 'Users',
+        complexity: 'Low',
+        features: { authentication: [], core: [], admin: [], optional: [] },
+        schema: [],
+        endpoints: [],
+        screens: [],
+        architecture: { frontend: 'React', backend: 'Express', database: 'Postgres', auth: 'JWT', hosting: 'Vercel', flow: 'FE -> BE' },
+        code: { frontend: '', backend: '', sql: '' },
+        effort: { time: '2 weeks', complexity: 'Low', cost: '$3k', team: '1 dev' },
+      },
+    }),
+  );
+  assert.match(legacyMarkup, /before structured user stories/);
+
+  const plannedMarkup = renderToStaticMarkup(
+    React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(PlanPanel, {
+        blueprint: {
+          appName: 'PlanApp',
+          description: 'Planned blueprint',
+          targetUsers: 'Teams',
+          complexity: 'Medium',
+          features: { authentication: [], core: ['Invoices'], admin: [], optional: [] },
+          schema: [{ table: 'invoices', columns: [{ name: 'id', type: 'UUID' }] }],
+          endpoints: [{ method: 'POST', path: '/api/invoices', description: 'Create invoice', auth: true }],
+          screens: [{ name: 'Invoices', icon: 'layout', components: 'Table' }],
+          architecture: { frontend: 'React', backend: 'Express', database: 'Postgres', auth: 'JWT', hosting: 'Vercel', flow: 'FE -> BE' },
+          code: { frontend: '', backend: '', sql: '' },
+          effort: { time: '1 week (~8h across 1 tasks)', complexity: 'Medium', cost: '$5k', team: '2 devs' },
+          userStories: [
+            {
+              id: 'US-1',
+              asA: 'Billing admin',
+              iWant: 'issue an invoice',
+              soThat: 'customers can pay',
+              acceptanceCriteria: ['WHEN invoice is submitted THEN system SHALL persist status draft'],
+              featureRef: 'Invoices',
+            },
+          ],
+          tasks: [
+            {
+              id: 'T-1',
+              title: 'Build invoice API & table',
+              phase: 'Backend',
+              estimatedHours: 8,
+              dependencies: [],
+              featureRef: 'Invoices',
+              endpointRefs: ['/api/invoices'],
+              tableRefs: ['invoices'],
+              screenRefs: ['Invoices'],
+            },
+          ],
+          assumptions: ['USD currency only for v1'],
+          openQuestions: ['Require Stripe webhooks on launch?'],
+        },
+      }),
+      React.createElement(EffortPanel, {
+        blueprint: {
+          appName: 'PlanApp',
+          description: 'Planned blueprint',
+          targetUsers: 'Teams',
+          complexity: 'Medium',
+          features: { authentication: [], core: [], admin: [], optional: [] },
+          schema: [{ table: 'invoices', columns: [] }],
+          endpoints: [{ method: 'POST', path: '/api/invoices', description: 'Create', auth: true }],
+          screens: [{ name: 'Invoices', icon: 'layout', components: 'Table' }],
+          architecture: { frontend: 'React', backend: 'Express', database: 'Postgres', auth: 'JWT', hosting: 'Vercel', flow: 'FE -> BE' },
+          code: { frontend: '', backend: '', sql: '' },
+          effort: { time: '1 week', complexity: 'Medium', cost: '$5k', team: '2 devs' },
+          tasks: [{ id: 'T-1', title: 'Build invoice API & table', estimatedHours: 8, dependencies: [] }],
+        },
+      }),
+    ),
+  );
+  assert.match(plannedMarkup, /WHEN invoice is submitted THEN system SHALL persist status draft/);
+  assert.match(plannedMarkup, /Build invoice API &amp; table/);
+  assert.match(plannedMarkup, /USD currency only for v1/);
+  assert.match(plannedMarkup, /Require Stripe webhooks on launch\?/);
+  assert.match(plannedMarkup, /T-1: Build invoice API &amp; table \(8h\)/);
+});

@@ -1,4 +1,4 @@
-import { Blueprint, BlueprintSchema } from './types';
+import { Blueprint, BlueprintSchema, type BuildTask, type UserStory } from './types';
 import { generateMonorepoFiles } from './scaffold';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 
@@ -234,6 +234,100 @@ function stripMetaFields(input: Record<string, unknown>): Record<string, unknown
   return out;
 }
 
+export function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .filter((item) => typeof item === 'string' || typeof item === 'number')
+    .map((item) => String(item).trim())
+    .filter(Boolean);
+}
+
+export function normalizeUserStories(raw: unknown): UserStory[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const stories: UserStory[] = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const row = entry as Record<string, unknown>;
+    const asA = String(row.asA ?? row.role ?? row.persona ?? 'User').trim() || 'User';
+    const iWant = String(row.iWant ?? row.goal ?? row.action ?? row.title ?? '').trim();
+    if (!iWant) return;
+    const soThat = typeof (row.soThat ?? row.benefit) === 'string'
+      ? String(row.soThat ?? row.benefit).trim()
+      : undefined;
+    const rawCriteria = row.acceptanceCriteria ?? row.criteria ?? row.ac;
+    const acceptanceCriteria = Array.isArray(rawCriteria)
+      ? rawCriteria.map((c) => String(c).trim()).filter(Boolean)
+      : typeof rawCriteria === 'string' && rawCriteria.trim()
+        ? [rawCriteria.trim()]
+        : [];
+    stories.push({
+      id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `US-${idx + 1}`,
+      ...(typeof row.title === 'string' && row.title.trim() ? { title: row.title.trim() } : {}),
+      asA,
+      iWant,
+      ...(soThat ? { soThat } : {}),
+      acceptanceCriteria,
+      ...(typeof (row.featureRef ?? row.feature) === 'string' && String(row.featureRef ?? row.feature).trim()
+        ? { featureRef: String(row.featureRef ?? row.feature).trim() }
+        : {}),
+    });
+  });
+  return stories;
+}
+
+export function normalizeBuildTasks(raw: unknown): BuildTask[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const tasks: BuildTask[] = [];
+  raw.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object') return;
+    const row = entry as Record<string, unknown>;
+    const title = String(row.title ?? row.name ?? '').trim();
+    if (!title) return;
+    const rawHours = Number(row.estimatedHours ?? row.hours ?? row.estimate);
+    const estimatedHours = Number.isFinite(rawHours) && rawHours >= 0
+      ? Math.round(rawHours * 10) / 10
+      : undefined;
+    const depsRaw = row.dependencies ?? row.dependsOn;
+    const dependencies = Array.isArray(depsRaw)
+      ? depsRaw.map((d) => String(d).trim()).filter(Boolean)
+      : [];
+    const toRefs = (plural: unknown, singular: unknown) => {
+      if (Array.isArray(plural)) {
+        const list = plural.map((x) => String(x).trim()).filter(Boolean);
+        return list.length ? list : undefined;
+      }
+      if (typeof singular === 'string' && singular.trim()) return [singular.trim()];
+      return undefined;
+    };
+    const endpointRefs = toRefs(row.endpointRefs ?? row.endpoints, row.endpointRef ?? row.endpoint);
+    const tableRefs = toRefs(row.tableRefs ?? row.tables, row.tableRef ?? row.table);
+    const screenRefs = toRefs(row.screenRefs ?? row.screens, row.screenRef ?? row.screen);
+    const featureRefRaw = row.featureRef ?? row.feature;
+    tasks.push({
+      id: typeof row.id === 'string' && row.id.trim() ? row.id.trim() : `T-${idx + 1}`,
+      title,
+      ...(typeof row.description === 'string' && row.description.trim() ? { description: row.description.trim() } : {}),
+      ...(typeof row.phase === 'string' && row.phase.trim() ? { phase: row.phase.trim() } : {}),
+      ...(estimatedHours !== undefined ? { estimatedHours } : {}),
+      dependencies,
+      ...(typeof featureRefRaw === 'string' && featureRefRaw.trim() ? { featureRef: featureRefRaw.trim() } : {}),
+      ...(endpointRefs ? { endpointRefs } : {}),
+      ...(tableRefs ? { tableRefs } : {}),
+      ...(screenRefs ? { screenRefs } : {}),
+    });
+  });
+  return tasks;
+}
+
+/** Derive an effort time string from task hour totals when effort.time is absent/generic. */
+export function deriveEffortTimeFromTasks(tasks?: BuildTask[]): string | undefined {
+  if (!tasks?.length) return undefined;
+  const totalHours = tasks.reduce((sum, t) => sum + (t.estimatedHours ?? 0), 0);
+  if (totalHours <= 0) return undefined;
+  const weeks = Math.max(1, Math.ceil(totalHours / 35));
+  return `${weeks} ${weeks === 1 ? 'week' : 'weeks'} (~${Math.round(totalHours)}h across ${tasks.length} tasks)`;
+}
+
 export function applyBlueprintFallbacks(
   partial: Record<string, unknown>,
   options?: { skipScaffoldRegen?: boolean }
@@ -297,6 +391,17 @@ export function applyBlueprintFallbacks(
   const productArchetype = deriveProductArchetype(partial, layoutParadigm);
   const primaryLandingScreenId = deriveLandingScreenId(partial, normalizedScreens);
 
+  const userStories = normalizeUserStories(partial.userStories);
+  const tasks = normalizeBuildTasks(partial.tasks);
+  const assumptions = normalizeStringArray(partial.assumptions);
+  const openQuestions = normalizeStringArray(partial.openQuestions);
+  const derivedEffortTime = deriveEffortTimeFromTasks(tasks);
+  const rawEffortTime = typeof effort.time === 'string' ? effort.time.trim() : '';
+  const effortTime =
+    (!rawEffortTime || /^(estimate|estimate unavailable)$/i.test(rawEffortTime)) && derivedEffortTime
+      ? derivedEffortTime
+      : rawEffortTime || derivedEffortTime || 'Estimate unavailable';
+
   const blueprint: Blueprint = {
     appName: unescapeString(String(partial.appName ?? partial.name ?? partial.title ?? 'Untitled App').trim() || 'Untitled App'),
     description: unescapeString(String(partial.description ?? 'No description provided.').trim() || 'No description provided.'),
@@ -337,7 +442,7 @@ export function applyBlueprintFallbacks(
         : undefined,
     },
     effort: {
-      time: String(effort.time ?? 'Estimate unavailable'),
+      time: effortTime,
       complexity: String(effort.complexity ?? 'Medium'),
       cost: String(effort.cost ?? 'Contact for estimate'),
       team: String(effort.team ?? '2-3 developers'),
@@ -346,6 +451,10 @@ export function applyBlueprintFallbacks(
     ...(partial.diagrams && typeof partial.diagrams === 'object'
       ? { diagrams: partial.diagrams as Blueprint['diagrams'] }
       : {}),
+    ...(userStories !== undefined ? { userStories } : {}),
+    ...(tasks !== undefined ? { tasks } : {}),
+    ...(assumptions !== undefined ? { assumptions } : {}),
+    ...(openQuestions !== undefined ? { openQuestions } : {}),
     ...(typeof partial.githubUrl === 'string' && partial.githubUrl.trim() && partial.githubUrl.includes('github.com')
       ? { githubUrl: partial.githubUrl.trim() }
       : {}),
@@ -496,6 +605,10 @@ export function trimBlueprintForAgent(blueprint: Blueprint): Record<string, unkn
     schema: blueprint.schema,
     endpoints: blueprint.endpoints,
     screens: blueprint.screens,
+    ...(blueprint.userStories?.length ? { userStories: blueprint.userStories } : {}),
+    ...(blueprint.tasks?.length ? { tasks: blueprint.tasks } : {}),
+    ...(blueprint.assumptions?.length ? { assumptions: blueprint.assumptions } : {}),
+    ...(blueprint.openQuestions?.length ? { openQuestions: blueprint.openQuestions } : {}),
   };
 }
 

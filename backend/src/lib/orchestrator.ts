@@ -226,6 +226,10 @@ export async function runAgenticBlueprintPipeline(
   let code = { frontend: '', backend: '', sql: '' };
   let effort = { time: '', complexity: '', cost: '', team: '' };
   let diagrams: NonNullable<Blueprint['diagrams']> = {};
+  let userStories: Blueprint['userStories'];
+  let tasks: Blueprint['tasks'];
+  let assumptions: Blueprint['assumptions'];
+  let openQuestions: Blueprint['openQuestions'];
 
   // ─── STAGE 1: PRODUCT MANAGER AGENT (PLANNING Stage) ───────────────────────
   notifyAgent('pm', 'thinking', 'Analyzing application idea and identifying user personas...', 'PLANNING');
@@ -248,6 +252,10 @@ export async function runAgenticBlueprintPipeline(
     features?: typeof features;
     architecture?: Partial<typeof architecture>;
     archDiagram?: string;
+    userStories?: Blueprint['userStories'];
+    tasks?: Blueprint['tasks'];
+    assumptions?: string[];
+    openQuestions?: string[];
   }>(pmRaw);
 
   appName = pmData.appName || appName;
@@ -274,6 +282,22 @@ export async function runAgenticBlueprintPipeline(
   }
   if (pmData.archDiagram) {
     diagrams.arch = pmData.archDiagram;
+  }
+  if (Array.isArray(pmData.userStories)) {
+    userStories = pmData.userStories;
+    events.section?.('userStories', userStories);
+  }
+  if (Array.isArray(pmData.tasks)) {
+    tasks = pmData.tasks;
+    events.section?.('tasks', tasks);
+  }
+  if (Array.isArray(pmData.assumptions)) {
+    assumptions = pmData.assumptions;
+    events.section?.('assumptions', assumptions);
+  }
+  if (Array.isArray(pmData.openQuestions)) {
+    openQuestions = pmData.openQuestions;
+    events.section?.('openQuestions', openQuestions);
   }
 
   notifyAgent(
@@ -487,6 +511,10 @@ export async function runAgenticBlueprintPipeline(
     code,
     effort,
     diagrams,
+    ...(userStories ? { userStories } : {}),
+    ...(tasks ? { tasks } : {}),
+    ...(assumptions ? { assumptions } : {}),
+    ...(openQuestions ? { openQuestions } : {}),
   });
 
   events.complete?.(finalBlueprint);
@@ -526,8 +554,9 @@ ${stackDirectives}
 Determine:
 1. A suitable name, description, target users, and complexity.
 2. A list of features (authentication, core, admin, optional).
-3. The best tech stack matching the user's requirements or target specifications above.
-4. A valid Mermaid system architecture diagram matching the chosen tech stack.
+3. User stories with testable WHEN/THEN/SHALL acceptance criteria, an ordered task plan with dependencies and hour estimates, key assumptions, and open questions.
+4. The best tech stack matching the user's requirements or target specifications above.
+5. A valid Mermaid system architecture diagram matching the chosen tech stack.
 
 Generate a JSON output matching exactly:
 {
@@ -549,6 +578,31 @@ Generate a JSON output matching exactly:
     "hosting": "string",
     "flow": "string"
   },
+  "userStories": [
+    {
+      "id": "US-1",
+      "asA": "Primary user",
+      "iWant": "Complete core workflow",
+      "soThat": "Business goal is met",
+      "acceptanceCriteria": ["WHEN user submits valid input THEN system SHALL persist and display result"],
+      "featureRef": "core feat 1"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T-1",
+      "title": "Create schema & API route",
+      "phase": "Backend",
+      "estimatedHours": 4,
+      "dependencies": [],
+      "featureRef": "core feat 1",
+      "endpointRefs": ["/api/items"],
+      "tableRefs": ["items"],
+      "screenRefs": ["Dashboard"]
+    }
+  ],
+  "assumptions": ["Single-tenant organization model by default"],
+  "openQuestions": ["Should guests browse public items without signing in?"],
   "archDiagram": "flowchart TD\\n  subgraph Client\\n    FE[Frontend]\\n  end\\n  subgraph Server\\n    BE[Backend Server]\\n  end\\n  subgraph Database\\n    DB[(Database)]\\n  end\\n  FE -->|API Requests| BE\\n  BE -->|Queries| DB"
 }
 

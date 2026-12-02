@@ -221,6 +221,7 @@ export const EXAMPLE_IDEAS = [
 
 export const TABS = [
   { id: 'features', label: 'Features' },
+  { id: 'plan', label: 'Plan' },
   { id: 'schema', label: 'Database' },
   { id: 'api', label: 'API Endpoints' },
   { id: 'ui', label: 'UI Screens' },

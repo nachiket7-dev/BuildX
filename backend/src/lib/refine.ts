@@ -4,7 +4,14 @@ import { extractJSON } from './jsonExtract';
 import { tryParsePartial } from './stream';
 import type { Blueprint } from './types';
 import { BlueprintSchema } from './types';
-import { formatSQL, syncBlueprintCodeFiles } from './normalizeBlueprint';
+import {
+  deriveEffortTimeFromTasks,
+  formatSQL,
+  normalizeBuildTasks,
+  normalizeStringArray,
+  normalizeUserStories,
+  syncBlueprintCodeFiles,
+} from './normalizeBlueprint';
 import { generateMonorepoFiles } from './scaffold';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
@@ -45,6 +52,10 @@ function buildTrimmedContext(blueprint: Blueprint): Record<string, unknown> {
     screens: blueprint.screens,
     architecture: blueprint.architecture,
     effort: blueprint.effort,
+    ...(blueprint.userStories?.length ? { userStories: blueprint.userStories } : {}),
+    ...(blueprint.tasks?.length ? { tasks: blueprint.tasks } : {}),
+    ...(blueprint.assumptions?.length ? { assumptions: blueprint.assumptions } : {}),
+    ...(blueprint.openQuestions?.length ? { openQuestions: blueprint.openQuestions } : {}),
     code: {
       frontend: trim(code.frontend),
       backend: trim(code.backend),
@@ -175,6 +186,25 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
   }
 
   const sqlRaw = unescapeString(String(code.sql ?? original.code.sql));
+  const userStories = partial.userStories !== undefined
+    ? normalizeUserStories(partial.userStories) ?? original.userStories
+    : original.userStories;
+  const tasks = partial.tasks !== undefined
+    ? normalizeBuildTasks(partial.tasks) ?? original.tasks
+    : original.tasks;
+  const assumptions = partial.assumptions !== undefined
+    ? normalizeStringArray(partial.assumptions) ?? original.assumptions
+    : original.assumptions;
+  const openQuestions = partial.openQuestions !== undefined
+    ? normalizeStringArray(partial.openQuestions) ?? original.openQuestions
+    : original.openQuestions;
+  const derivedEffortTime = deriveEffortTimeFromTasks(tasks);
+  const effortTime =
+    effort.time !== undefined
+      ? String(effort.time)
+      : (!original.effort.time || /^(estimate|estimate unavailable)$/i.test(original.effort.time)) && derivedEffortTime
+        ? derivedEffortTime
+        : original.effort.time;
 
   const blueprint: Blueprint = {
     appName: unescapeString(String(partial.appName ?? original.appName)),
@@ -209,7 +239,7 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
         : undefined,
     },
     effort: {
-      time: String(effort.time ?? original.effort.time),
+      time: effortTime,
       complexity: String(effort.complexity ?? original.effort.complexity),
       cost: String(effort.cost ?? original.effort.cost),
       team: String(effort.team ?? original.effort.team),
@@ -217,6 +247,10 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
     diagrams: (partial.diagrams && typeof partial.diagrams === 'object')
       ? partial.diagrams as Blueprint['diagrams']
       : original.diagrams,
+    ...(userStories !== undefined ? { userStories } : {}),
+    ...(tasks !== undefined ? { tasks } : {}),
+    ...(assumptions !== undefined ? { assumptions } : {}),
+    ...(openQuestions !== undefined ? { openQuestions } : {}),
     githubUrl: original.githubUrl,
   };
 
@@ -295,7 +329,7 @@ ${JSON.stringify(trimmed)}
 
 RULES:
 1. Return ONLY a JSON object containing the keys you ACTUALLY CHANGED — this is a PATCH, not the full blueprint. Do NOT echo unchanged sections.
-2. Top-level keys you may include: appName, description, targetUsers, complexity, features, schema, endpoints, screens, architecture, code, effort. Omit any key you did not change.
+2. Top-level keys you may include: appName, description, targetUsers, complexity, features, schema, endpoints, screens, architecture, code, effort, userStories, tasks, assumptions, openQuestions. Omit any key you did not change.
 3. When modifying features, also include the updated schema, endpoints, screens, and the relevant code.* fields that change.
 4. When changing the database stack: include architecture.database, rewrite code.sql to match the new DB technology (e.g. Mongoose schemas for MongoDB instead of SQL), and update code.backend with matching DB driver/queries.
 5. Keep code fields CONCISE — return representative boilerplate, not exhaustive files. Use \\n for newlines inside JSON string values. Escape quotes as \\". Output must pass JSON.parse.

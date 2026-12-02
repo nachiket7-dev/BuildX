@@ -338,3 +338,75 @@ test('Tier 3 preview runner reports capabilities cleanly and stays safe-by-defau
     else process.env.AGENT_SANDBOX_IMAGE = prevImg;
   }
 });
+
+test('coerceBlueprintInput handles legacy blueprints and malformed Plan fields cleanly', () => {
+  // Legacy blueprint missing userStories, tasks, assumptions, openQuestions
+  const legacy = coerceBlueprintInput({
+    appName: 'LegacyApp',
+    description: 'Older saved blueprint',
+    targetUsers: 'Admins',
+    complexity: 'Low',
+    features: { authentication: [], core: ['Manage items'], admin: [], optional: [] },
+    schema: [{ table: 'items', columns: [{ name: 'id', type: 'UUID' }] }],
+    endpoints: [{ method: 'GET', path: '/api/items', description: 'List items', auth: true }],
+    screens: [{ name: 'Items', icon: 'layout', components: 'Table' }],
+  }, { skipScaffoldRegen: true });
+  assert.equal(legacy.appName, 'LegacyApp');
+  assert.equal(legacy.userStories, undefined);
+  assert.equal(legacy.tasks, undefined);
+
+  // Malformed new fields: mixed valid/invalid items, legacy aliases (role/goal/benefit/dependsOn/endpointRef)
+  const normalized = coerceBlueprintInput({
+    appName: 'PlannedApp',
+    description: 'New planned blueprint',
+    targetUsers: 'Teams',
+    features: { authentication: [], core: ['Projects'], admin: [], optional: [] },
+    schema: [{ table: 'projects', columns: [{ name: 'id', type: 'UUID' }] }],
+    endpoints: [{ method: 'GET', path: '/api/projects', description: 'List', auth: true }],
+    screens: [{ name: 'Dashboard', icon: 'layout', components: 'Grid' }],
+    effort: { time: 'Estimate', complexity: 'Medium', cost: '$5k', team: '2 devs' },
+    userStories: [
+      'bad-entry',
+      {
+        role: 'Team Member',
+        goal: 'Create a project',
+        benefit: 'Track work',
+        criteria: 'WHEN form submitted THEN system SHALL save project',
+        feature: 'Projects',
+      },
+    ],
+    tasks: [
+      null,
+      {
+        title: 'Create projects table & route',
+        phase: 'Backend',
+        hours: 14,
+        dependsOn: ['T-0'],
+        feature: 'Projects',
+        endpointRef: '/api/projects',
+        tableRef: 'projects',
+        screenRef: 'Dashboard',
+      },
+      { title: '', estimatedHours: -5 },
+    ],
+    assumptions: ['Single org per user', '', 42, { ignored: true }],
+    openQuestions: ['Require SSO on day one?'],
+  }, { skipScaffoldRegen: true });
+
+  assert.equal(normalized.userStories?.length, 1);
+  assert.equal(normalized.userStories?.[0].id, 'US-2');
+  assert.equal(normalized.userStories?.[0].asA, 'Team Member');
+  assert.deepEqual(normalized.userStories?.[0].acceptanceCriteria, [
+    'WHEN form submitted THEN system SHALL save project',
+  ]);
+
+  assert.equal(normalized.tasks?.length, 1);
+  assert.equal(normalized.tasks?.[0].estimatedHours, 14);
+  assert.deepEqual(normalized.tasks?.[0].dependencies, ['T-0']);
+  assert.deepEqual(normalized.tasks?.[0].endpointRefs, ['/api/projects']);
+  assert.deepEqual(normalized.tasks?.[0].tableRefs, ['projects']);
+  assert.deepEqual(normalized.tasks?.[0].screenRefs, ['Dashboard']);
+  assert.match(normalized.effort.time, /1 week.*14h across 1 tasks/);
+  assert.deepEqual(normalized.assumptions, ['Single org per user', '42']);
+  assert.deepEqual(normalized.openQuestions, ['Require SSO on day one?']);
+});

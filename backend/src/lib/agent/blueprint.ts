@@ -1,5 +1,6 @@
 import { Blueprint, BlueprintSchema, StackSpec } from "../types";
 import type { AgenticEventSink } from "../orchestrator";
+import { coerceBlueprintInput } from "../normalizeBlueprint";
 import { AgentOptions, runEngineeringAgent } from "./engine";
 import { revision, validateFile } from "./validation";
 
@@ -45,6 +46,31 @@ export async function buildBlueprint(
       cost: "Estimate",
       team: "Estimate",
     },
+    userStories: [
+      {
+        id: "US-1",
+        asA: "User role",
+        iWant: "Goal",
+        soThat: "Outcome",
+        acceptanceCriteria: ["WHEN user triggers action THEN system SHALL respond with expected state"],
+        featureRef: "Core feature",
+      },
+    ],
+    tasks: [
+      {
+        id: "T-1",
+        title: "Implement core task",
+        phase: "Backend",
+        estimatedHours: 4,
+        dependencies: [],
+        featureRef: "Core feature",
+        endpointRefs: ["/api/example"],
+        tableRefs: ["items"],
+        screenRefs: ["Dashboard"],
+      },
+    ],
+    assumptions: [],
+    openQuestions: [],
   };
   const workingExisting = existing
     ? {
@@ -62,7 +88,7 @@ export async function buildBlueprint(
   sink.status?.("Designing and checking the application blueprint");
   sink.progress?.(5);
   const result = await runEngineeringAgent(
-    `Design a complete blueprint for: ${idea}. Edit only blueprint.json. Its current structure is the required output contract. ${existing ? "Refine the existing specification, preserve unrelated features and code, and only change stack choices when the user asks." : "Preserve selected stack " + JSON.stringify(selected) + "."} Add concrete features, relational schema with columns, endpoints with auth requirements, screens, architecture, small syntactically valid starter snippets, effort estimates and optional Mermaid diagrams. No placeholders. This is specification work, not a claim of a built application. Use run_check with kind typecheck and project . to validate the blueprint contract. Resolve diagnostics and request independent review.`,
+    `Design a complete blueprint for: ${idea}. Edit only blueprint.json. Its current structure is the required output contract. ${existing ? "Refine the existing specification, preserve unrelated features and code, and only change stack choices when the user asks." : "Preserve selected stack " + JSON.stringify(selected) + "."} Add concrete features, userStories (each with testable WHEN ... THEN ... SHALL ... acceptanceCriteria linked to features), an ordered tasks build plan (with dependencies, estimatedHours, and featureRef/endpointRefs/tableRefs/screenRefs matching the entities), assumptions, openQuestions, relational schema with columns, endpoints with auth requirements, screens, architecture, small syntactically valid starter snippets, effort estimates tied to the task plan, and optional Mermaid diagrams. No placeholders. This is specification work, not a claim of a built application. Use run_check with kind typecheck and project . to validate the blueprint contract. Resolve diagnostics and request independent review.`,
     [
       {
         path: "blueprint.json",
@@ -129,7 +155,8 @@ export async function buildBlueprint(
   );
   const output = result.stagedDiffs["blueprint.json"]?.modified;
   if (!output) throw new Error("Agent did not produce a blueprint");
-  const parsed = BlueprintSchema.parse(JSON.parse(output)) as Blueprint;
+  const parsed = coerceBlueprintInput(JSON.parse(output), { skipScaffoldRegen: true });
+  BlueprintSchema.parse(parsed);
   const authorUsed = (result.modelAttempts || [])
     .filter((attempt) => attempt.stage === "IMPLEMENTATION" && attempt.outcome === "succeeded")
     .at(-1)?.modelUsed;

@@ -82,6 +82,29 @@ export interface BlueprintDiagrams {
   apiFlow?: string;
 }
 
+export interface UserStory {
+  id: string;
+  title?: string;
+  asA: string;
+  iWant: string;
+  soThat?: string;
+  acceptanceCriteria: string[];
+  featureRef?: string;
+}
+
+export interface BuildTask {
+  id: string;
+  title: string;
+  description?: string;
+  phase?: string;
+  estimatedHours?: number;
+  dependencies: string[];
+  featureRef?: string;
+  endpointRefs?: string[];
+  tableRefs?: string[];
+  screenRefs?: string[];
+}
+
 export type ProductArchetype =
   | 'B2C_STOREFRONT'
   | 'B2C_MOBILE_FEED'
@@ -114,6 +137,10 @@ export interface Blueprint {
   code: StarterCode;
   effort: Effort;
   diagrams?: BlueprintDiagrams;
+  userStories?: UserStory[];
+  tasks?: BuildTask[];
+  assumptions?: string[];
+  openQuestions?: string[];
   githubUrl?: string;
   modelUsed?: string;
 }
@@ -200,6 +227,33 @@ export const BlueprintSchema = z.object({
     arch: z.string().optional(),
     apiFlow: z.string().optional(),
   }).optional(),
+  userStories: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string().optional(),
+      asA: z.string(),
+      iWant: z.string(),
+      soThat: z.string().optional(),
+      acceptanceCriteria: z.array(z.string()),
+      featureRef: z.string().optional(),
+    })
+  ).optional(),
+  tasks: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      description: z.string().optional(),
+      phase: z.string().optional(),
+      estimatedHours: z.number().nonnegative().optional(),
+      dependencies: z.array(z.string()),
+      featureRef: z.string().optional(),
+      endpointRefs: z.array(z.string()).optional(),
+      tableRefs: z.array(z.string()).optional(),
+      screenRefs: z.array(z.string()).optional(),
+    })
+  ).optional(),
+  assumptions: z.array(z.string()).optional(),
+  openQuestions: z.array(z.string()).optional(),
   githubUrl: z.string().optional(),
   modelUsed: z.string().optional(),
 });
