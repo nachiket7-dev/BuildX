@@ -465,3 +465,58 @@ test('Task 3: sandbox security check honestly reports unavailable when AGENT_SAN
     else process.env.AGENT_SANDBOX_IMAGE = prevImg;
   }
 });
+
+test('Task 6: specExports deterministically generate OpenAPI and SQL migration files in scaffold', async () => {
+  const { generateOpenApiSpec, generateSqlMigration, generateSpecDocFiles } = await import('../lib/specExports');
+  const bp = coerceBlueprintInput({
+    appName: 'InvoiceHub',
+    description: 'B2B invoicing and payments',
+    targetUsers: 'Finance teams',
+    features: { authentication: ['JWT'], core: ['Invoices'], admin: [], optional: [] },
+    schema: [
+      {
+        table: 'customers',
+        columns: [
+          { name: 'id', type: 'UUID PRIMARY KEY' },
+          { name: 'email', type: 'TEXT NOT NULL UNIQUE' },
+        ],
+      },
+      {
+        table: 'invoices',
+        columns: [
+          { name: 'id', type: 'UUID PRIMARY KEY' },
+          { name: 'customer_id', type: 'UUID NOT NULL' },
+          { name: 'amount_cents', type: 'INTEGER NOT NULL' },
+        ],
+      },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/invoices/:id', description: 'Get invoice', auth: true },
+      { method: 'POST', path: '/api/invoices', description: 'Create invoice', auth: true },
+    ],
+    screens: [{ name: 'Invoices', icon: 'layout', components: 'Table' }],
+  }, { skipScaffoldRegen: true });
+
+  const openapiRaw = generateOpenApiSpec(bp);
+  const openapi = JSON.parse(openapiRaw) as {
+    openapi: string;
+    info: { title: string };
+    paths: Record<string, Record<string, { parameters?: Array<{ name: string }>; security?: unknown[] }>>;
+    components: { schemas: Record<string, unknown> };
+  };
+  assert.equal(openapi.openapi, '3.0.3');
+  assert.equal(openapi.info.title, 'InvoiceHub');
+  assert.ok(openapi.components.schemas.invoices);
+  assert.ok(openapi.paths['/api/invoices/{id}']?.get);
+  assert.equal(openapi.paths['/api/invoices/{id}'].get.parameters?.[0]?.name, 'id');
+  assert.ok(openapi.paths['/api/invoices']?.post);
+
+  const sqlMigration = generateSqlMigration(bp);
+  assert.match(sqlMigration, /CREATE TABLE IF NOT EXISTS/);
+  assert.match(sqlMigration, /invoices/i);
+
+  const docs = generateSpecDocFiles(bp);
+  const monorepo = generateMonorepoFiles(bp);
+  assert.equal(monorepo['docs/openapi.json'], docs['docs/openapi.json']);
+  assert.equal(monorepo['backend/migrations/0001_init.sql'], docs['backend/migrations/0001_init.sql']);
+});

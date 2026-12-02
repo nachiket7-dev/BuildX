@@ -2,13 +2,14 @@ import { queuedJobsEnabled } from '../lib/jobClient';
 import { stopSpecJob } from '../lib/specJobs';
 import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Check,
   ChevronDown,
   Clock,
   Code2,
   Download,
+  GitBranch,
   Globe,
   Github,
   Link2,
@@ -38,7 +39,7 @@ const DiagramsPanel = lazy(() =>
 const BlueprintHistoryModal = lazy(() =>
   import("./BlueprintHistoryModal").then((m) => ({ default: m.BlueprintHistoryModal })),
 );
-import { getAuthHeaders, regenerateBlueprintStream, downloadAgentExportZip } from "../lib/api";
+import { getAuthHeaders, regenerateBlueprintStream, downloadAgentExportZip, forkBlueprint } from "../lib/api";
 import { useAuth } from "../hooks/useAuth";
 import { useVisibilityMutation } from "../hooks/useBlueprints";
 import { useToast } from "../hooks/useToast";
@@ -108,7 +109,9 @@ export function BlueprintOutput({
   const { selectedModel } = useModel();
   const effectiveModel = modelUsed ?? selectedModel;
   const { user } = useAuth();
+  const navigate = useNavigate();
   const { toast } = useToast();
+  const [forking, setForking] = useState(false);
   const reducedMotion = useReducedMotion();
   const codegen = useCodeGeneration();
   const visibility = useVisibilityMutation(blueprintId);
@@ -398,6 +401,25 @@ export function BlueprintOutput({
       });
   }
 
+  async function handleFork() {
+    if (!blueprintId || forking) return;
+    if (!user) {
+      toast("Sign in to fork blueprints into your workspace.", "info");
+      navigate("/auth");
+      return;
+    }
+    setForking(true);
+    try {
+      const res = await forkBlueprint(blueprintId);
+      toast("Forked into your workspace", "success");
+      navigate(`/blueprint/${res.id}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Failed to fork blueprint", "error");
+    } finally {
+      setForking(false);
+    }
+  }
+
   function handleToggleVisibility() {
     if (!blueprintId || !user) return;
     const next = !publicState;
@@ -532,6 +554,17 @@ export function BlueprintOutput({
                 {codegen.isGenerating
                   ? (codegen.progress.currentFilePath || "Generating code…")
                   : "Generate app code"}
+              </button>
+            )}
+            {blueprintId && !isOwner && (
+              <button
+                type="button"
+                className="bp-action bp-action--accent"
+                disabled={forking}
+                onClick={handleFork}
+                aria-label="Fork this blueprint"
+              >
+                <GitBranch size={15} /> {forking ? "Forking…" : "Fork this blueprint"}
               </button>
             )}
             {blueprintId && (

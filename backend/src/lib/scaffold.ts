@@ -5,6 +5,7 @@ import { Response } from 'express';
 import type { Blueprint } from './types';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 import { generateAgentExportFiles } from './agentExports';
+import { generateSpecDocFiles } from './specExports';
 
 // ─── Helpers ───────────────────────────────────────────────
 
@@ -1982,7 +1983,7 @@ export function streamScaffoldZip(
     mode === 'agent'
       ? generateAgentExportFiles(bp)
       : savedFiles
-        ? { ...generateAgentExportFiles(bp), ...savedFiles }
+        ? { ...generateAgentExportFiles(bp), ...generateSpecDocFiles(bp), ...savedFiles }
         : generateMonorepoFiles(bp);
 
   res.setHeader('Content-Type', 'application/zip');
@@ -2006,7 +2007,7 @@ export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
   files['docker-compose.yml'] = generateDockerCompose(bp);
   files['README.md'] = generateReadme(bp);
   files['.gitignore'] = generateGitignore();
-  Object.assign(files, generateAgentExportFiles(bp));
+  Object.assign(files, generateAgentExportFiles(bp), generateSpecDocFiles(bp));
 
   // ─── Backend ───────────────────────────────────────────
   files['backend/package.json'] = generateBackendPackageJson(bp);

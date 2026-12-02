@@ -1,10 +1,7 @@
 import React, { lazy, Suspense, useState, useRef, useEffect, useMemo } from "react";
-import CodeMirror from "@uiw/react-codemirror";
-import { javascript } from "@codemirror/lang-javascript";
-import { sql } from "@codemirror/lang-sql";
 import NumberFlow from "@number-flow/react";
 import { Drawer } from "vaul";
-import type { Blueprint, HttpMethod, SchemaTable, UiScreen } from "../lib/types";
+import type { Blueprint, HttpMethod, SchemaTable, TabId, UiScreen } from "../lib/types";
 import {
   methodClass,
   complexityColor,
@@ -14,7 +11,7 @@ import {
 import { classifyColumnRole, deriveForeignKeys } from "../lib/schemaRelations";
 import { analyzeBlueprintSecurity } from "../lib/securityReview";
 import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
-import { buildxEditorTheme, buildxExtensions } from "./theme/buildxTheme";
+const LazySchemaCodeEditor = lazy(() => import("./SchemaCodeEditor"));
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { SpotlightCard } from "./SpotlightCard";
 import {
@@ -255,8 +252,6 @@ export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
     </div>
   );
 }
-
-// ─── Schema ─────────────────────────────────────────────────
 
 // ─── Requirements & Build Plan ───────────────────────────────
 
@@ -825,20 +820,18 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
           </div>
 
           <div className="schema-codemirror-wrap">
-            <CodeMirror
-              value={activeContent}
-              editable={false}
-              readOnly
-              maxHeight="520px"
-              theme={buildxEditorTheme}
-              extensions={[
-                activeTab === "sql"
-                  ? sql()
-                  : javascript({ typescript: activeTab === "prisma" }),
-                ...buildxExtensions,
-              ]}
-              className="text-xs font-mono"
-            />
+            <Suspense
+              fallback={
+                <pre className="p-4 text-xs font-mono text-zinc-400 overflow-auto max-h-[520px]">
+                  {activeContent}
+                </pre>
+              }
+            >
+              <LazySchemaCodeEditor
+                value={activeContent}
+                mode={activeTab as "sql" | "prisma" | "mongoose"}
+              />
+            </Suspense>
           </div>
         </div>
       )}
@@ -1415,56 +1408,6 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
   );
 }
 
-// ─── UI Screens ──────────────────────────────────────────────
-
-function classifyWireframeKind(screen: UiScreen): "dashboard" | "form" | "list" | "auth" {
-  const txt = `${screen.name} ${screen.components || ""}`.toLowerCase();
-  if (/login|auth|sign|register/.test(txt)) return "auth";
-  if (/dashboard|metric|overview|analytic/.test(txt)) return "dashboard";
-  if (/form|create|edit|setting|new/.test(txt)) return "form";
-  return "list";
-}
-
-function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
-  const kind = classifyWireframeKind(screen);
-  return (
-    <div className={`ui-mini-wireframe ui-mini-wireframe--${kind}`} aria-hidden="true">
-      <div className="ui-mini-wireframe__bar">
-        <span />
-        <i />
-        <i />
-      </div>
-      {kind === "dashboard" ? (
-        <div className="ui-mini-wireframe__dash">
-          <div className="ui-mini-wireframe__kpis">
-            <span />
-            <span />
-            <span />
-          </div>
-          <div className="ui-mini-wireframe__bars">
-            <b style={{ height: "45%" }} />
-            <b style={{ height: "80%" }} />
-            <b style={{ height: "60%" }} />
-            <b style={{ height: "92%" }} />
-          </div>
-        </div>
-      ) : kind === "form" || kind === "auth" ? (
-        <div className="ui-mini-wireframe__form">
-          <span />
-          <span />
-          <b />
-        </div>
-      ) : (
-        <div className="ui-mini-wireframe__rows">
-          <span />
-          <span />
-          <span />
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ─── Security Review ─────────────────────────────────────────
 
 export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
@@ -1759,6 +1702,56 @@ export function HealthPanel({
           </div>
         )}
       </Card>
+    </div>
+  );
+}
+
+// ─── UI Screens ──────────────────────────────────────────────
+
+function classifyWireframeKind(screen: UiScreen): "dashboard" | "form" | "list" | "auth" {
+  const txt = `${screen.name} ${screen.components || ""}`.toLowerCase();
+  if (/login|auth|sign|register/.test(txt)) return "auth";
+  if (/dashboard|metric|overview|analytic/.test(txt)) return "dashboard";
+  if (/form|create|edit|setting|new/.test(txt)) return "form";
+  return "list";
+}
+
+function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
+  const kind = classifyWireframeKind(screen);
+  return (
+    <div className={`ui-mini-wireframe ui-mini-wireframe--${kind}`} aria-hidden="true">
+      <div className="ui-mini-wireframe__bar">
+        <span />
+        <i />
+        <i />
+      </div>
+      {kind === "dashboard" ? (
+        <div className="ui-mini-wireframe__dash">
+          <div className="ui-mini-wireframe__kpis">
+            <span />
+            <span />
+            <span />
+          </div>
+          <div className="ui-mini-wireframe__bars">
+            <b style={{ height: "45%" }} />
+            <b style={{ height: "80%" }} />
+            <b style={{ height: "60%" }} />
+            <b style={{ height: "92%" }} />
+          </div>
+        </div>
+      ) : kind === "form" || kind === "auth" ? (
+        <div className="ui-mini-wireframe__form">
+          <span />
+          <span />
+          <b />
+        </div>
+      ) : (
+        <div className="ui-mini-wireframe__rows">
+          <span />
+          <span />
+          <span />
+        </div>
+      )}
     </div>
   );
 }

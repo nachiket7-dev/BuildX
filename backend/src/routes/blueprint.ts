@@ -18,6 +18,7 @@ import {
   getBlueprintAny,
   getBlueprintFiles,
   getBlueprintFile,
+  saveBlueprintFilesAtomically,
   listBlueprintVersions,
   getBlueprintVersion,
   restoreBlueprintVersion,
@@ -25,6 +26,7 @@ import {
 import { sendSSE, endSSE } from '../lib/stream';
 import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
 import { generateAgentExportFiles } from '../lib/agentExports';
+import { generateSpecDocFiles } from '../lib/specExports';
 import { refineBlueprint } from '../lib/refine';
 import { coerceBlueprintInput } from '../lib/normalizeBlueprint';
 import {
@@ -656,9 +658,9 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const commitData = await commitRes.json() as { tree: { sha: string } };
     const baseTreeSha = commitData.tree.sha;
 
-    // 4. Generate monorepo files dictionary (always include agent-ready docs unless overridden)
+    // 4. Generate monorepo files dictionary (always include agent-ready & spec docs unless overridden)
     const files = exportFiles
-      ? { ...generateAgentExportFiles(blueprint), ...exportFiles }
+      ? { ...generateAgentExportFiles(blueprint), ...generateSpecDocFiles(blueprint), ...exportFiles }
       : generateMonorepoFiles(blueprint);
 
     // 5. Create a new Git Tree with all files
@@ -1461,6 +1463,56 @@ router.post('/:id/versions/:versionId/restore', requireAuth, async (req: Request
       return;
     }
     res.json({ success: true, data: restored });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ─── Fork Public Blueprint ─────────────────────────────────────────────────
+
+router.post('/:id/fork', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
+
+    const userId = req.user!.userId;
+    const source = await getBlueprintForUser(id, userId, { incrementViews: false });
+    if (!source) {
+      res.status(404).json({ error: 'Blueprint not found' });
+      return;
+    }
+
+    const isOwner = source.userId === userId;
+    const parsedSource = source.parsedBlueprint as Blueprint;
+    const { githubUrl: _strippedGithubUrl, ...withoutGithub } = parsedSource;
+    const forkedBp = coerceBlueprintInput(
+      {
+        ...withoutGithub,
+        appName: isOwner ? `${parsedSource.appName || 'Blueprint'} (Copy)` : parsedSource.appName,
+      },
+      { skipScaffoldRegen: true },
+    );
+
+    const newId = await saveBlueprint(
+      source.idea || forkedBp.description || forkedBp.appName,
+      forkedBp,
+      userId,
+      false,
+    );
+
+    const rawFiles = await getBlueprintFiles(id);
+    const filesToCopy = isOwner ? rawFiles : rawFiles.filter((f) => isPublicSafeFile(f.path));
+    if (filesToCopy.length > 0) {
+      await saveBlueprintFilesAtomically(
+        newId,
+        filesToCopy.map((f) => ({ path: f.path, content: f.content, language: f.language })),
+      );
+    }
+
+    res.status(201).json({ success: true, data: { id: newId, blueprint: forkedBp } });
   } catch (err) {
     next(err);
   }

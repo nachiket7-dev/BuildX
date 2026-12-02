@@ -1,5 +1,9 @@
-import React from 'react';
-import { resolveMaterialIcon } from '../../lib/resolveMaterialIcon';
+import React, { useEffect, useState } from 'react';
+import {
+  loadMaterialIconMap,
+  resolveMaterialIcon,
+  subscribeMaterialIconMapLoaded,
+} from '../../lib/resolveMaterialIcon';
 
 export interface FileTypeIconProps {
   name: string;
@@ -19,6 +23,16 @@ export const FileTypeIcon: React.FC<FileTypeIconProps> = ({
   size = 15,
   className = '',
 }) => {
+  const [, setMapRevision] = useState(0);
+
+  useEffect(() => {
+    const unsubscribe = subscribeMaterialIconMapLoaded(() => {
+      setMapRevision((v) => v + 1);
+    });
+    void loadMaterialIconMap();
+    return unsubscribe;
+  }, []);
+
   const { svgName, src } = resolveMaterialIcon(name, { isFolder, isOpen });
   const fallbackSrc = isFolder
     ? isOpen

@@ -572,3 +572,14 @@ export async function restoreBlueprintVersion(
   );
   return response.data.data;
 }
+
+export async function forkBlueprint(
+  blueprintId: string,
+): Promise<{ id: string; blueprint: Blueprint }> {
+  const response = await apiClient.post<ApiResponse<{ id: string; blueprint: Blueprint }>>(
+    `/api/blueprint/${blueprintId}/fork`,
+    {},
+    { headers: getAuthHeaders() },
+  );
+  return response.data.data;
+}

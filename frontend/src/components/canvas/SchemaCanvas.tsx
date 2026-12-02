@@ -14,6 +14,7 @@ import {
   type Edge,
   type NodeProps,
 } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
 import type { SchemaColumn, SchemaTable } from "../../lib/types";
 import { classifyColumnRole, deriveForeignKeys } from "../../lib/schemaRelations";
 import { Database, Key, Link2 } from "../ui/icons";

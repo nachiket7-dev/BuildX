@@ -1,12 +1,14 @@
 import { Constellation } from "./constellation/Constellation";
 import { useId, useState, useMemo } from "react";
 import { motion, useReducedMotion } from "framer-motion";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useBlueprintList } from "../hooks/useBlueprints";
 import { BlueprintCardSkeleton } from "./BlueprintCardSkeleton";
 import { PageHead } from "./PageHead";
 import { useAuth } from "../hooks/useAuth";
-import { ArrowRight, ArrowUpRight, Check, ChevronDown, Code2, Database, Eye, Layers, Lock } from "./ui/icons";
+import { useToast } from "../hooks/useToast";
+import { forkBlueprint } from "../lib/api";
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, Code2, Database, Eye, GitBranch, Layers, Lock } from "./ui/icons";
 import { Dropdown } from "./ui/Dropdown";
 import { SegmentedControl, Button, Modal, Input } from "./ui";
 import type { BlueprintListItem } from "../lib/types";
@@ -92,7 +94,9 @@ interface GalleryPageProps {
 
 export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
+  const { toast } = useToast();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [complexityFilter, setComplexityFilter] = useState<
@@ -102,6 +106,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   const [previewItem, setPreviewItem] = useState<BlueprintListItem | null>(
     null,
   );
+  const [forking, setForking] = useState(false);
   const categoryPillId = useId();
   const reducedMotion = useReducedMotion();
 
@@ -427,6 +432,35 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
               >
                 Open blueprint <ArrowRight size={15} />
               </Link>
+              <Button
+                variant="secondary"
+                loading={forking}
+                onClick={async () => {
+                  if (!user) {
+                    setPreviewItem(null);
+                    toast("Sign in to fork blueprints into your workspace.", "info");
+                    navigate("/auth");
+                    return;
+                  }
+                  setForking(true);
+                  try {
+                    const forked = await forkBlueprint(previewItem.id);
+                    setPreviewItem(null);
+                    toast("Forked into your workspace", "success");
+                    navigate(`/blueprint/${forked.id}`);
+                  } catch (err) {
+                    toast(
+                      err instanceof Error ? err.message : "Failed to fork blueprint",
+                      "error",
+                    );
+                  } finally {
+                    setForking(false);
+                  }
+                }}
+              >
+                <GitBranch size={15} />
+                Fork this blueprint
+              </Button>
               <Link
                 to={`/create?idea=${encodeURIComponent(
                   previewItem.idea || previewItem.description || previewItem.appName,

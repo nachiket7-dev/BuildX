@@ -540,17 +540,22 @@ test('Sidebar separates menu trigger from row button and GalleryPage uses Dropdo
         ),
       ),
     );
+    const { ToastProvider } = require('../src/hooks/useToast.tsx');
     galleryMarkup = renderToStaticMarkup(
       React.createElement(
-        MemoryRouter,
-        { initialEntries: ['/gallery'] },
+        ToastProvider,
+        null,
         React.createElement(
-          AuthContext.Provider,
-          { value: fakeAuth },
+          MemoryRouter,
+          { initialEntries: ['/gallery'] },
           React.createElement(
-            QueryClientProvider,
-            { client: queryClient },
-            React.createElement(GalleryPage),
+            AuthContext.Provider,
+            { value: fakeAuth },
+            React.createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              React.createElement(GalleryPage),
+            ),
           ),
         ),
       ),
@@ -1463,4 +1468,41 @@ test('Task 5: BlueprintHistoryModal uses CodeMirror unifiedMergeView and Bluepri
   assert.match(outputSource, /BlueprintHistoryModal/);
   assert.match(outputSource, /Version history/);
   assert.match(outputSource, /historyOpen/);
+});
+
+test('Task 6: landing copy avoids six-agent claim, Gallery/Output wire Fork, CodeMirror/iconMap lazy-load', () => {
+  const nodePath = require('node:path');
+  const heroSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'landing', 'LandingHero.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(heroSource, /Six specialist/i);
+
+  const gallerySource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'GalleryPage.tsx'),
+    'utf8',
+  );
+  assert.match(gallerySource, /Fork this blueprint/);
+  assert.match(gallerySource, /forkBlueprint/);
+
+  const outputSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintOutput.tsx'),
+    'utf8',
+  );
+  assert.match(outputSource, /Fork this blueprint/);
+  assert.match(outputSource, /forkBlueprint/);
+
+  const panelsSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintPanels.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(panelsSource, /from "@uiw\/react-codemirror"/);
+  assert.match(panelsSource, /lazy\(\(\) => import\("\.\/SchemaCodeEditor"\)\)/);
+
+  const resolverSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'lib', 'resolveMaterialIcon.ts'),
+    'utf8',
+  );
+  assert.doesNotMatch(resolverSource, /^import\s+\{[^}]*\}\s+from\s+'\.\/materialIconMap'/m);
+  assert.match(resolverSource, /import\('\.\/materialIconMap'\)/);
 });

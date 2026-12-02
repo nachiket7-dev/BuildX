@@ -13,6 +13,7 @@ import {
   type Edge,
   type NodeProps,
 } from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
 import type { Blueprint } from "../../lib/types";
 import { Database, Globe, Layers, Shield, Terminal } from "../ui/icons";
 

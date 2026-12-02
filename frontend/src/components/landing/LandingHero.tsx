@@ -57,9 +57,9 @@ export function LandingHero({ ready = true }: { ready?: boolean }) {
           </motion.div>
           <motion.div className="landing-hero-aside" {...enter(0.1)}>
             <p>
-              Watch your idea become a connected blueprint. Six specialist
-              agents work through the data, APIs, screens, and code—ready for
-              you to review and refine.
+              Watch your idea become a connected blueprint. Our architect and
+              coding agent maps the data model, APIs, screens, and starter
+              code—ready for you to review and refine.
             </p>
             <div className="landing-hero-actions">
               <Link

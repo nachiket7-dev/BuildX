@@ -444,6 +444,27 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
     const restorePrevDetailRes = await req(`/api/blueprint/${bpId}/versions/${listAfterRestore.data[0].id}`, 'GET', undefined, token);
     const restorePrevDetail = await restorePrevDetailRes.json() as { data: { blueprint: { appName: string } } };
     assert.equal(restorePrevDetail.data.blueprint.appName, 'V3 Direct');
+
+    // Task 6: Fork public blueprint isolation & safe file filtering
+    assert.equal((await req(`/api/blueprint/${bpId}/fork`, 'POST')).status, 401);
+    assert.equal((await req(`/api/blueprint/${bpId}/fork`, 'POST', {}, otherToken)).status, 404);
+    await db.saveBlueprintFile(bpId, 'backend/.env', 'SECRET=do-not-leak', 'env');
+    await db.updateBlueprintVisibility(bpId, user.id, true);
+
+    const forkRes = await req(`/api/blueprint/${bpId}/fork`, 'POST', {}, otherToken);
+    assert.equal(forkRes.status, 201);
+    const forkBody = await forkRes.json() as { data: { id: string; blueprint: { appName: string; githubUrl?: string } } };
+    assert.ok(forkBody.data.id && forkBody.data.id !== bpId);
+    assert.equal(forkBody.data.blueprint.appName, fixture.appName);
+    assert.equal(forkBody.data.blueprint.githubUrl, undefined);
+
+    // Original owner cannot read forked private blueprint
+    assert.equal((await req(`/api/blueprint/${forkBody.data.id}`, 'GET', undefined, token)).status, 404);
+    const forkedFilesRes = await req(`/api/blueprint/${forkBody.data.id}/files/contents`, 'GET', undefined, otherToken);
+    assert.equal(forkedFilesRes.status, 200);
+    const forkedFilesBody = await forkedFilesRes.json() as { data: { files: Array<{ path: string }> } };
+    assert.ok(forkedFilesBody.data.files.some((f) => f.path === 'frontend/src/App.tsx'));
+    assert.ok(!forkedFilesBody.data.files.some((f) => f.path === 'backend/.env'));
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
