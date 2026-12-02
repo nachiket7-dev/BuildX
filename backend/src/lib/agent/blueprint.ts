@@ -46,6 +46,16 @@ export async function buildBlueprint(
       team: "Estimate",
     },
   };
+  const workingExisting = existing
+    ? {
+        ...existing,
+        code: {
+          frontend: existing.code?.frontend || "",
+          backend: existing.code?.backend || "",
+          sql: existing.code?.sql || "",
+        },
+      }
+    : undefined;
   const combined = signal
     ? AbortSignal.any([signal, AbortSignal.timeout(8 * 60_000)])
     : AbortSignal.timeout(8 * 60_000);
@@ -56,7 +66,7 @@ export async function buildBlueprint(
     [
       {
         path: "blueprint.json",
-        content: JSON.stringify(existing || template, null, 2),
+        content: JSON.stringify(workingExisting || template, null, 2),
       },
     ],
     {
@@ -119,7 +129,17 @@ export async function buildBlueprint(
   );
   const output = result.stagedDiffs["blueprint.json"]?.modified;
   if (!output) throw new Error("Agent did not produce a blueprint");
-  const blueprint = BlueprintSchema.parse(JSON.parse(output)) as Blueprint;
+  const parsed = BlueprintSchema.parse(JSON.parse(output)) as Blueprint;
+  const authorUsed = (result.modelAttempts || [])
+    .filter((attempt) => attempt.stage === "IMPLEMENTATION" && attempt.outcome === "succeeded")
+    .at(-1)?.modelUsed;
+  const blueprint: Blueprint = {
+    ...parsed,
+    ...(existing?.code?.files && !parsed.code.files
+      ? { code: { ...parsed.code, files: existing.code.files } }
+      : {}),
+    ...(authorUsed && !parsed.modelUsed ? { modelUsed: authorUsed } : {}),
+  };
   for (const [key, value] of Object.entries(blueprint))
     sink.section?.(key, value);
   sink.progress?.(100);

@@ -27,11 +27,59 @@ export function evidenceReport(criteria: AcceptanceCriterion[],checks: CheckResu
       note:'Status describes execution of the declared check, not proof that it fully tests this requirement.'};
   });
 }
-/** Retrieval is lexical and transparent, never an instruction channel. */
+function resolveRelativeImport(fromPath: string, spec: string, files: Record<string, string>): string | null {
+  if (!spec.startsWith('.')) return null;
+  const parts = fromPath.split('/').slice(0, -1);
+  for (const seg of spec.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (!parts.length) return null;
+      parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  const base = parts.join('/');
+  const candidates = [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${base}.js`,
+    `${base}.jsx`,
+    `${base}/index.ts`,
+    `${base}/index.tsx`,
+    `${base}/index.js`,
+    `${base}/index.jsx`,
+  ];
+  return candidates.find(candidate => Object.prototype.hasOwnProperty.call(files, candidate)) ?? null;
+}
+
+/** Retrieval is lexical + 1-hop import-graph aware, never an instruction channel. */
 export function findRelevantFiles(files: Record<string,string>,query: string) {
   const terms=[...new Set(query.toLowerCase().match(/[a-z0-9_]{3,}/g)||[])].slice(0,16);
   if(!terms.length)return [];
-  return Object.entries(files).filter(([path])=>!/(^|\/)(\.env(?:\.|$)|node_modules\/|\.git\/)/.test(path))
-    .map(([path,content])=>({path,score:terms.reduce((score,term)=>score+(path.toLowerCase().includes(term)?5:0)+(content.slice(0,100000).toLowerCase().includes(term)?1:0),0)}))
-    .filter(item=>item.score>0).sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path)).slice(0,20);
+  const allowed=Object.entries(files).filter(([path])=>!/(^|\/)(\.env(?:\.|$)|node_modules\/|\.git\/)/.test(path));
+  const scores=new Map<string,number>();
+  for(const [path,content] of allowed){
+    const score=terms.reduce((acc,term)=>acc+(path.toLowerCase().includes(term)?5:0)+(content.slice(0,100000).toLowerCase().includes(term)?1:0),0);
+    if(score>0)scores.set(path,score);
+  }
+  const directMatches=[...scores.keys()];
+  const importRe=/(?:from\s+|require\s*\(\s*|import\s*\(\s*)['"](\.[^'"]+)['"]/g;
+  for(const matchedPath of directMatches){
+    const content=files[matchedPath];
+    if(!content)continue;
+    let match: RegExpExecArray | null;
+    importRe.lastIndex=0;
+    while((match=importRe.exec(content.slice(0,100000)))!==null){
+      const resolved=resolveRelativeImport(matchedPath,match[1],files);
+      if(resolved && !/(^|\/)(\.env(?:\.|$)|node_modules\/|\.git\/)/.test(resolved)){
+        scores.set(resolved,Math.max(scores.get(resolved)??0,0)+3);
+      }
+    }
+  }
+  return [...scores.entries()]
+    .map(([path,score])=>({path,score}))
+    .sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path))
+    .slice(0,20);
 }

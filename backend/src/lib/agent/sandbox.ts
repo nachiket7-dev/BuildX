@@ -35,7 +35,10 @@ export async function runSandboxCheck(
   if (project !== "." && !isWorkspacePath(project))
     throw new Error("Invalid project directory");
   signal.throwIfAborted();
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "buildx-run-"));
+  const outerDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "buildx-run-"));
+  await fs.chmod(outerDirectory, 0o700);
+  const directory = path.join(outerDirectory, "workspace");
+  await fs.mkdir(directory, { mode: 0o777 });
   const container = `buildx-${randomUUID()}`;
   try {
     for (const [name, content] of Object.entries(files)) {
@@ -143,6 +146,6 @@ export async function runSandboxCheck(
       });
     });
   } finally {
-    await fs.rm(directory, { recursive: true, force: true });
+    await fs.rm(outerDirectory, { recursive: true, force: true });
   }
 }

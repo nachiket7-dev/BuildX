@@ -46,6 +46,15 @@ const definitions: RuntimeSkill[] = [
     'Look for missing requirements, regressions, cross-user access, nonexistent dependencies and missing negative tests. Findings must cite concrete source evidence.',
     'Check that verification covers changed projects at the final revision. Do not equate compilation with complete application behavior or approve an unavailable check as passed.',
   ], evidence:['Concrete findings with source locations','Explicit verification limitations'] },
+  { id:'frontend-ui-craft', version:'1.0.0', purpose:'Maintain cohesive, domain-matched, accessible frontend UI.', instructions:[
+    'Use domain-matched surfaces, clear typographic hierarchy and crisp Lucide/SVG icons instead of generic purple gradients, nested box clutter or emoji icons.',
+    'Keep interactive controls keyboard-accessible with visible focus rings, min-w-0 on wrapping flex/grid text containers and overflow-x-clip instead of 100vw.',
+    'Preserve existing design tokens and Tailwind theme utilities without introducing unrequested visual regressions.',
+  ], evidence:['Consistent domain theme and layout structure','Accessible interactive controls and responsive containment'] },
+  { id:'api-contract-integrity', version:'1.0.0', purpose:'Keep frontend callers, backend routes and schemas synchronized.', instructions:[
+    'Verify HTTP methods, URL paths, request validation schemas and JSON/SSE response shapes match across backend handlers and frontend consumers.',
+    'Handle loading, cancellation and non-2xx error payloads explicitly rather than assuming happy-path responses.',
+  ], evidence:['Matching request/response types across client and server','Validated error and edge-case handling'] },
 ];
 export const RUNTIME_SKILLS = Object.freeze(definitions.map(value => Object.freeze(skillSchema.parse(value))));
 export const SKILL_REGISTRY_REVISION = createHash('sha256').update(JSON.stringify(RUNTIME_SKILLS)).digest('hex');
@@ -56,6 +65,8 @@ export function selectSkills(prompt: string, paths: string[]): RuntimeSkill[] {
   if(paths.includes('blueprint.json')) ids.add('blueprint-consistency');
   if(/\b(fix|bug|error|repair|debug|fail\w*)\b/i.test(prompt)) ids.add('debugging-repair');
   if(/\b(auth\w*|login|session|owner\w*|permission\w*|database|persist\w*|tenant\w*)\b/i.test(prompt)) ids.add('auth-data-access');
+  if(paths.some(path => /\.(tsx|jsx|css|scss)$/.test(path)) || /\b(ui|ux|design|layout|theme|tailwind|component|screen|responsive|sidebar|modal|button)\b/i.test(prompt)) ids.add('frontend-ui-craft');
+  if((paths.some(path => /routes\/|endpoints?|api\//i.test(path)) && paths.some(path => /frontend\/|components\/|hooks\//i.test(path))) || /\b(endpoint|route|api|contract|payload|fetch|codegen)\b/i.test(prompt)) ids.add('api-contract-integrity');
   return RUNTIME_SKILLS.filter(skill => ids.has(skill.id));
 }
 export function renderSkills(skills: readonly RuntimeSkill[]): string {

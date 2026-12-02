@@ -76,23 +76,49 @@ export async function saveRun(run: AgentRun): Promise<void> {
   await fs.writeFile(temporary, JSON.stringify(run), { mode: 0o600 });
   await fs.rename(temporary, file);
 }
+export async function touchRun(id: string): Promise<boolean> {
+  if (!/^[a-f0-9-]{36}$/.test(id)) return false;
+  const pool = await database();
+  if (pool) {
+    const res = await pool.query(
+      "UPDATE agent_runs SET updated_at=now() WHERE id=$1 RETURNING cancel_requested",
+      [id],
+    );
+    return Boolean(res.rows[0]?.cancel_requested);
+  }
+  const file = path.join(directory(), id + ".json");
+  const now = new Date();
+  await fs.utimes(file, now, now).catch(() => {});
+  return fs
+    .access(path.join(directory(), id + ".cancel"))
+    .then(() => true, () => false);
+}
+
 export async function readRun(id: string): Promise<AgentRun | null> {
   if (!/^[a-f0-9-]{36}$/.test(id)) return null;
   const pool = await database();
   if (pool) {
     const result = await pool.query(
-      "SELECT payload,cancel_requested FROM agent_runs WHERE id=$1",
+      "SELECT payload,cancel_requested,updated_at FROM agent_runs WHERE id=$1",
       [id],
     );
     const row = result.rows[0];
     return row
-      ? { ...row.payload, cancelRequested: row.cancel_requested }
+      ? {
+          ...row.payload,
+          updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : row.payload.updatedAt,
+          cancelRequested: row.cancel_requested,
+        }
       : null;
   }
   try {
-    const run = JSON.parse(
-      await fs.readFile(path.join(directory(), id + ".json"), "utf8"),
-    );
+    const file = path.join(directory(), id + ".json");
+    const [raw, stat] = await Promise.all([fs.readFile(file, "utf8"), fs.stat(file)]);
+    const run = JSON.parse(raw);
+    const payloadMs = Date.parse(run.updatedAt || '');
+    if (!Number.isFinite(payloadMs) || stat.mtimeMs > payloadMs) {
+      run.updatedAt = new Date(stat.mtimeMs).toISOString();
+    }
     run.cancelRequested = await fs
       .access(path.join(directory(), id + ".cancel"))
       .then(
@@ -126,10 +152,14 @@ export async function listRuns(
   if (pool)
     return (
       await pool.query(
-        "SELECT payload FROM agent_runs WHERE user_id=$1 AND blueprint_id=$2 ORDER BY updated_at DESC LIMIT 20",
+        "SELECT payload,cancel_requested,updated_at FROM agent_runs WHERE user_id=$1 AND blueprint_id=$2 ORDER BY updated_at DESC LIMIT 20",
         [userId, blueprintId],
       )
-    ).rows.map((row) => row.payload);
+    ).rows.map((row) => ({
+      ...row.payload,
+      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : row.payload.updatedAt,
+      cancelRequested: row.cancel_requested,
+    }));
   const names = await fs.readdir(directory()).catch(() => [] as string[]);
   const runs = await Promise.all(
     names
