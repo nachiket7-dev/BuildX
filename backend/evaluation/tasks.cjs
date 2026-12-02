@@ -25,8 +25,17 @@ const cases = [
   ['recovery-idempotent-merge','recovery','Merge a repeated event only once by id.','merge','events => events','[{id:1},{id:1}]','[{id:1}]'],
   ['recovery-revision-match','recovery','Accept only an exact expected revision match.','matches','pair => true','["old","new"]','false'],
 ];
+const heldOutIds = new Set([
+  'feature-empty-average',
+  'bug-money-rounding',
+  'build-esm-extension',
+  'auth-deny-missing',
+  'data-preserve-id',
+  'context-frozen-input',
+  'recovery-revision-match',
+]);
 module.exports = cases.map(([id,category,prompt,name,implementation,input,expected]) => ({
-  id, category, prompt,
+  id, category, split: heldOutIds.has(id) ? 'held-out' : 'development', prompt,
   files: { 'package.json':'{"type":"module","scripts":{"test":"node --test acceptance.test.mjs"}}', 'src.mjs':`export const ${name} = ${implementation};\n`, 'consumer.mjs':`export { ${name} } from './src.mjs';\n` },
   acceptance: `import assert from 'node:assert/strict';\nimport { ${name} } from './consumer.mjs';\nassert.deepEqual(${name}(${input}),${expected});\n`,
 }));

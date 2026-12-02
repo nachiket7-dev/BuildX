@@ -12,7 +12,7 @@ const engine=require('../dist/lib/agent/engine');const realEngine=engine.runEngi
 const tool=(name,args)=>{const calls=[{id:randomUUID(),type:'function',function:{name,arguments:JSON.stringify(args)}}];return {message:{role:'assistant',content:null,tool_calls:calls},text:'',toolCalls:calls,finishReason:'tool_calls'};};
 engine.runEngineeringAgent=(prompt,files,options,emit)=>realEngine(prompt,files,{...options,call:async(model,messages,_tools,signal)=>{
  await new Promise((resolve,reject)=>{const stop=()=>{clearTimeout(timer);reject(signal.reason);};const timer=setTimeout(()=>{signal.removeEventListener('abort',stop);resolve();},2000);signal.addEventListener('abort',stop,{once:true});if(signal.aborted)stop();});
- if(model==='gemini-3.5-flash'){const text='{"findings":[],"limitations":["Scripted model responses; local transport verification only"]}';return {message:{role:'assistant',content:text},text,toolCalls:[],finishReason:'stop'};}
+ if(messages[0]?.content?.includes('Independently review')){const text='{"findings":[],"limitations":["Scripted model responses; local transport verification only"]}';return {message:{role:'assistant',content:text},text,toolCalls:[],finishReason:'stop'};}
  const count=messages.filter(message=>message.role==='tool').length;
  const actions=[tool('define_acceptance',{criteria:[{id:'types',description:'Source typechecks',project:'.',kind:'typecheck'}]}),tool('read_file',{path:'main.ts'}),tool('apply_patch',{path:'main.ts',before:'count = 1',after:'count = 2'}),tool('run_check',{kind:'typecheck',project:'.'}),tool('finish',{summary:'Changed count'})];
  if(!actions[count])throw new Error('Unexpected scripted action count');return actions[count];

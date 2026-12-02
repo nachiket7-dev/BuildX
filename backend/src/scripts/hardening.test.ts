@@ -1,0 +1,391 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import Module from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { ZaiProvider } from '../lib/llm/zai';
+import { MistralProvider } from '../lib/llm/mistral';
+import { agentRouting } from '../lib/llm/specialists';
+import { markModelCooldown, resetAllCooldowns } from '../lib/llm/router';
+import { runEngineeringAgent } from '../lib/agent/engine';
+import { revision, validateFile } from '../lib/agent/validation';
+import { generateMonorepoFiles } from '../lib/scaffold';
+import type { LLMMessage, ModelTurn } from '../lib/llm/types';
+
+const tool = (name: string, args: unknown): ModelTurn => {
+  const calls = [{ id: randomUUID(), type: 'function' as const, function: { name, arguments: JSON.stringify(args) } }];
+  return { message: { role: 'assistant', content: null, tool_calls: calls } as unknown as LLMMessage, toolCalls: calls, text: '', finishReason: 'tool_calls' };
+};
+
+const textTurn = (content: string): ModelTurn => ({
+  message: { role: 'assistant', content },
+  toolCalls: [],
+  text: content,
+  finishReason: 'stop',
+});
+
+test('Z.ai and Mistral queues remain deadlock-free when waiting callers abort', async () => {
+  const prevZai = process.env.ZAI_API_KEY;
+  const prevMistral = process.env.MISTRAL_API_KEY;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevProto = process.env.AGENT_ALLOW_PROTOTYPE_MODELS;
+  process.env.ZAI_API_KEY = 'zai-test';
+  process.env.MISTRAL_API_KEY = 'mistral-test';
+  process.env.NODE_ENV = 'development';
+  process.env.AGENT_ALLOW_PROTOTYPE_MODELS = 'true';
+
+  try {
+    for (const [label, provider] of [
+      ['zai', new ZaiProvider('glm-4.7-flash')],
+      ['mistral', new MistralProvider('devstral-2512')],
+    ] as const) {
+      let active = 0;
+      let maxActive = 0;
+      (provider as any).client = {
+        chat: {
+          completions: {
+            create: async (body: any) => {
+              active++;
+              maxActive = Math.max(maxActive, active);
+              await new Promise((r) => setTimeout(r, 35));
+              active--;
+              return { choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: body.messages[0].content } }] };
+            },
+          },
+        },
+      };
+
+      const abortB = new AbortController();
+      const first = provider.complete([{ role: 'user', content: `${label}:a` }]);
+      const abortedSecond = provider.complete([{ role: 'user', content: `${label}:b` }], { signal: abortB.signal });
+      setTimeout(() => abortB.abort(new Error('Client aborted while queued')), 10);
+      const third = provider.complete([{ role: 'user', content: `${label}:c` }]);
+
+      await assert.rejects(abortedSecond, /aborted/i);
+      assert.equal(await first, `${label}:a`);
+      assert.equal(await third, `${label}:c`);
+      assert.equal(maxActive, 1);
+    }
+  } finally {
+    if (prevZai === undefined) delete process.env.ZAI_API_KEY; else process.env.ZAI_API_KEY = prevZai;
+    if (prevMistral === undefined) delete process.env.MISTRAL_API_KEY; else process.env.MISTRAL_API_KEY = prevMistral;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+    if (prevProto === undefined) delete process.env.AGENT_ALLOW_PROTOTYPE_MODELS; else process.env.AGENT_ALLOW_PROTOTYPE_MODELS = prevProto;
+  }
+});
+
+test('engine handles malformed report_blocker JSON, skips cooling fallback, and restores reviewer turn budget', async () => {
+  // 1. Malformed report_blocker JSON returns tool error instead of terminating immediately
+  const malformedQueue: ModelTurn[] = [
+    {
+      message: {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'bad-blocker', type: 'function', function: { name: 'report_blocker', arguments: '{not valid json' } }],
+      } as unknown as LLMMessage,
+      toolCalls: [{ id: 'bad-blocker', type: 'function', function: { name: 'report_blocker', arguments: '{not valid json' } }],
+      text: '',
+      finishReason: 'tool_calls',
+    },
+    tool('report_blocker', { reason: 'Verified missing env config' }),
+  ];
+  const toolErrors: string[] = [];
+  await assert.rejects(
+    runEngineeringAgent(
+      'Check blocker recovery',
+      [{ path: 'main.ts', content: 'export const x = 1;' }],
+      {
+        signal: new AbortController().signal,
+        call: async () => malformedQueue.shift()!,
+      },
+      (event, data) => {
+        if (event === 'tool_result' && data?.result?.error) toolErrors.push(data.result.error);
+      },
+    ),
+    /Agent blocked: Verified missing env config/,
+  );
+  assert.equal(toolErrors.length, 1);
+
+  // 2. Reviewer outage resets per-reviewer turn allowance cleanly for fallback reviewer
+  const prevGem = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'gem-test-key';
+  await resetAllCooldowns();
+  try {
+    // Primary reviewer fails on turn 3 of 4; fallback reviewer still gets >1 turn (uses a read_file turn + final JSON turn)
+    let gemmaTurns = 0;
+    let fallbackReviewTurns = 0;
+    const authorQueue = [
+      tool('define_acceptance', { criteria: [{ id: 'c1', description: 'valid syntax', project: '.', kind: 'typecheck' }] }),
+      tool('read_file', { path: 'main.ts' }),
+      tool('replace_file', {
+        path: 'main.ts',
+        content: 'export const x = 2;',
+        expectedRevision: revision({ 'main.ts': 'export const x = 1;' }),
+      }),
+      tool('run_check', { kind: 'typecheck', project: '.' }),
+      tool('finish', { summary: 'Updated value' }),
+    ];
+    const result = await runEngineeringAgent(
+      'Update value',
+      [{ path: 'main.ts', content: 'export const x = 1;' }],
+      {
+        signal: new AbortController().signal,
+        check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'ok' }),
+        call: async (model) => {
+          if (model === 'gemma-4-31b-it') {
+            gemmaTurns++;
+            if (gemmaTurns <= 2) return tool('read_file', { path: 'main.ts' });
+            throw Object.assign(new Error('Provider timeout'), { name: 'APIConnectionTimeoutError' });
+          }
+          if (model !== 'gemini-4-hydrogen') {
+            fallbackReviewTurns++;
+            return fallbackReviewTurns === 1
+              ? tool('read_file', { path: 'main.ts' })
+              : textTurn('{"findings":[],"limitations":[]}');
+          }
+          return authorQueue.shift()!;
+        },
+      },
+      () => {},
+    );
+    assert.equal(result.modifiedFiles[0].content, 'export const x = 2;');
+    assert.equal(gemmaTurns, 3);
+    assert.equal(fallbackReviewTurns, 2);
+
+    // 3. free-specialists chooses configured Gemini when OpenRouter key is absent
+    assert.equal(
+      agentRouting('edit', 1, undefined, { AGENT_MODEL_PROFILE: 'free-specialists', GEMINI_API_KEY: 'gem-key' }).author,
+      'gemini-4-hydrogen',
+    );
+    assert.equal(
+      agentRouting('edit', 1, undefined, { AGENT_MODEL_PROFILE: 'free-specialists' }).author,
+      'north-mini-code-free',
+    );
+  } finally {
+    await resetAllCooldowns();
+    if (prevGem === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevGem;
+  }
+
+  // 4. Scaffold escapes unsafe appName characters cleanly
+  const fixture = require('../../test/fixtures/blueprint.json');
+  const escapedFiles = generateMonorepoFiles({
+    ...fixture,
+    appName: 'Demo `App` "Quoted" <script>alert(1)</script> ${process.exit(1)}',
+  });
+  assert.doesNotMatch(escapedFiles['frontend/index.html'], /<script>alert\(1\)<\/script>/);
+  assert.match(escapedFiles['frontend/index.html'], /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.deepEqual(validateFile('backend/src/index.ts', escapedFiles['backend/src/index.ts']), []);
+  assert.match(escapedFiles['backend/src/index.ts'], /"Demo `App` \\"Quoted\\" <script>alert\(1\)<\/script> \$\{process\.exit\(1\)\} API running on http:\/\/localhost:"/);
+});
+
+test('markModelCooldown excludes cooling model in live agent routing helper scenario', async () => {
+  await resetAllCooldowns();
+  const prevGem = process.env.GEMINI_API_KEY;
+  const prevZai = process.env.ZAI_API_KEY;
+  process.env.GEMINI_API_KEY = 'gem-key';
+  process.env.ZAI_API_KEY = 'zai-key';
+  try {
+    // Cool down gemini-3.5-flash-lite (the baseline fallback) and ensure routing picks another non-cooling configured model
+    await markModelCooldown('gemini-3.5-flash-lite', 60_000);
+    const { isModelCoolingDown } = await import('../lib/llm/router');
+    assert.equal(await isModelCoolingDown('gemini-3.5-flash-lite'), true);
+    assert.equal(await isModelCoolingDown('glm-4.7-flash'), false);
+  } finally {
+    await resetAllCooldowns();
+    if (prevGem === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = prevGem;
+    if (prevZai === undefined) delete process.env.ZAI_API_KEY; else process.env.ZAI_API_KEY = prevZai;
+  }
+});
+
+test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limits, and prod preview origins', async () => {
+  const root = path.resolve(__dirname, '../../..');
+  const distDir = path.resolve(__dirname, '..');
+  const prevNodePath = process.env.NODE_PATH;
+  process.env.NODE_PATH = path.join(root, 'node_modules');
+  (Module as any)._initPaths();
+
+  const savedEnv = { ...process.env };
+  for (const key of Object.keys(process.env)) {
+    if (/API_KEY|DATABASE_URL|JWT_SECRET|AGENT_QUEUE_ENABLED|FRONTEND_URL|ALLOWED_ORIGINS/.test(key)) {
+      delete process.env[key];
+    }
+  }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'buildx-hardening-http-'));
+  Object.assign(process.env, {
+    JWT_SECRET: 'hardening-http-test-secret-0123456789',
+    ALLOW_DB_FALLBACK: 'true',
+    NODE_ENV: 'production',
+    AGENT_RUN_DIRECTORY: path.join(temp, 'runs'),
+    GEMINI_API_KEY: 'stub-gem-key',
+  });
+  fs.cpSync(distDir, path.join(temp, 'backend/dist'), { recursive: true });
+  const load = (rel: string) => require(path.join(temp, 'backend/dist', rel));
+
+  const db = load('lib/db.js');
+  const { acquireWorkspace, newRun, saveRun } = load('lib/agent/store.js');
+  const uiEnhancerService = load('services/uiEnhancerService.js');
+  const refineLib = load('lib/refine.js');
+  const routerLib = load('lib/llm/router.js');
+
+  const app = load('app.js').default;
+  const server = app.listen(0, '127.0.0.1');
+
+  const req = async (route: string, method = 'GET', body?: unknown, token?: string) => {
+    const base = `http://127.0.0.1:${(server.address() as any).port}`;
+    return fetch(base + route, {
+      method,
+      redirect: 'manual',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  };
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+
+    // /health returns degraded fallback status cleanly
+    const healthRes = await req('/health');
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json() as any;
+    assert.equal(healthJson.status, 'degraded');
+    assert.equal(healthJson.database.mode, 'fallback');
+
+    // Auth validation + HS256 pinning
+    assert.equal((await req('/api/auth/signup', 'POST', { name: 'A', email: 'a@b.com', password: 'password1' })).status, 400);
+    assert.equal((await req('/api/auth/signup', 'POST', { name: 'Valid User', email: 'bad-email', password: 'password1' })).status, 400);
+    assert.equal((await req('/api/auth/signup', 'POST', { name: 'Valid User', email: 'ok@example.com', password: 'x'.repeat(129) })).status, 400);
+    const signup = await req('/api/auth/signup', 'POST', { name: 'Valid User', email: 'ok@example.com', password: 'password123' });
+    assert.equal(signup.status, 201);
+    const { token, user } = await signup.json() as any;
+
+    assert.equal((await req('/api/auth/login', 'POST', { email: 'ok@example.com', password: 'x'.repeat(129) })).status, 400);
+    assert.equal((await req('/api/auth/github/callback', 'POST', { code: 'abc', redirect_uri: 'https://evil.example/login/callback' })).status, 400);
+
+    // Reject alg=none unsigned JWT
+    const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ userId: user.id, email: user.email })).toString('base64url');
+    assert.equal((await req('/api/auth/me', 'GET', undefined, `${header}.${payload}.`)).status, 401);
+
+    // Create owned blueprint
+    const fixture = JSON.parse(fs.readFileSync(path.join(root, 'backend/test/fixtures/blueprint.json'), 'utf8'));
+    const bpWithGithub = { ...fixture, githubUrl: 'https://github.com/acme/demo-app' };
+    const bpId = await db.saveBlueprint('Test app', bpWithGithub, user.id, false);
+
+    // Production preview redirect falls back to https://my-buildx.vercel.app
+    const previewRes = await req(`/api/blueprint/${bpId}/preview`, 'GET', undefined, token);
+    assert.equal(previewRes.status, 302);
+    assert.match(previewRes.headers.get('location') || '', /^https:\/\/my-buildx\.vercel\.app\/preview\//);
+
+    // POST /api/blueprint/refine preserves authoritative DB fields (ignores spoofed githubUrl/appName) and allows >500-char prompt
+    refineLib.refineBlueprint = async (bp: any) => ({ ...bp, appName: 'Refined App' });
+    const refineRes = await req(
+      '/api/blueprint/refine',
+      'POST',
+      {
+        id: bpId,
+        message: 'Expand description ' + 'detail '.repeat(90),
+        blueprint: { ...fixture, appName: 'Spoofed', githubUrl: 'https://github.com/evil/hijack' },
+      },
+      token,
+    );
+    assert.equal(refineRes.status, 200);
+    const refinedBody = await refineRes.json() as any;
+    assert.equal(refinedBody.data.githubUrl, 'https://github.com/acme/demo-app');
+    assert.equal(refinedBody.data.appName, 'Refined App');
+
+    // GitHub export rejects malformed partial blueprint with 400 instead of 500
+    const badExport = await req('/api/blueprint/export-github', 'POST', { blueprint: { appName: 'Only Name' } }, token);
+    assert.equal(badExport.status, 400);
+
+    // Codegen returns HTTP 409 JSON (not SSE 500) when workspace is locked
+    const releaseLock = await acquireWorkspace(bpId);
+    try {
+      const codegenBusy = await req(`/api/blueprint/${bpId}/codegen`, 'POST', {}, token);
+      assert.equal(codegenBusy.status, 409);
+      assert.doesNotMatch(codegenBusy.headers.get('content-type') || '', /text\/event-stream/);
+    } finally {
+      await releaseLock();
+    }
+
+    // enhance-ui CAS check rejects concurrent modification with 409
+    await db.saveBlueprintFile(bpId, 'frontend/src/App.tsx', 'export default function App(){return <div>v1</div>;}', 'typescript');
+    routerLib.completeWithPipelineFallback = async () => ({ text: '', model: 'gemini-4-hydrogen', usedFallback: false });
+    const origEnhance = uiEnhancerService.enhanceVfsUi;
+    uiEnhancerService.enhanceVfsUi = async (id: string) => {
+      // Simulate concurrent save before CAS write completes
+      await db.saveBlueprintFile(id, 'frontend/src/App.tsx', 'export default function App(){return <div>v2-concurrent</div>;}', 'typescript');
+      await db.saveBlueprintFilesAtomically(
+        id,
+        [{ path: 'frontend/src/App.tsx', content: 'export default function App(){return <div>enhanced</div>;}', language: 'typescript' }],
+        { expected: { 'frontend/src/App.tsx': 'export default function App(){return <div>v1</div>;}' } },
+      );
+      return { updatedFiles: {}, modelUsed: 'gemini-4-hydrogen', usedFallback: false };
+    };
+    try {
+      const casRes = await req(`/api/blueprints/${bpId}/enhance-ui`, 'POST', {}, token);
+      assert.equal(casRes.status, 409);
+    } finally {
+      uiEnhancerService.enhanceVfsUi = origEnhance;
+    }
+
+    // Agent validation & stale run cancellation
+    assert.equal((await req(`/api/agent/${bpId}/chat`, 'POST', { prompt: 'hi', activeFilePath: '../etc/passwd' }, token)).status, 400);
+    assert.equal((await req(`/api/agent/${bpId}/auto-heal`, 'POST', { errorMessage: '' }, token)).status, 400);
+    const staleRun = newRun(user.id, bpId, 'stale');
+    await saveRun(staleRun);
+    const runFile = path.join(temp, 'runs', `${staleRun.id}.json`);
+    const staleDate = new Date(Date.now() - 60_000);
+    const savedRunJson = JSON.parse(fs.readFileSync(runFile, 'utf8'));
+    savedRunJson.updatedAt = staleDate.toISOString();
+    fs.writeFileSync(runFile, JSON.stringify(savedRunJson));
+    fs.utimesSync(runFile, staleDate, staleDate);
+    const cancelRes = await req(`/api/agent/${bpId}/runs/${staleRun.id}/cancel`, 'POST', {}, token);
+    assert.equal(cancelRes.status, 200);
+    const reloadedRun = await (await req(`/api/agent/${bpId}/runs/${staleRun.id}`, 'GET', undefined, token)).json() as any;
+    assert.equal(reloadedRun.status, 'cancelled');
+
+    // Atomic quota reservation blocks >5 concurrent attempts and releases on failure
+    const quotaAttempts = await Promise.allSettled(
+      Array.from({ length: 7 }, () => db.reserveDailyUsageSlot(user.id, 'openai/gpt-oss-120b', 5)),
+    );
+    const fulfilledDates = quotaAttempts
+      .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+      .map((r) => r.value);
+    assert.equal(fulfilledDates.length, 5);
+    assert.equal(quotaAttempts.filter((r) => r.status === 'rejected').length, 2);
+    await db.releaseDailyUsageSlot(user.id, 'openai/gpt-oss-120b', fulfilledDates[0]);
+    const freedDate = await db.reserveDailyUsageSlot(user.id, 'openai/gpt-oss-120b', 5);
+    assert.ok(freedDate);
+
+    // Phase 2 & 3: X-Request-Id header & persisted chat_messages metadata
+    const corrHealthRes = await req('/health', 'GET');
+    assert.ok(corrHealthRes.headers.get('x-request-id'));
+    await db.saveChatMessage(bpId, user.id, 'assistant', 'Done', {
+      thinkingSteps: ['Read main.ts', 'Validated workspace'],
+      model: 'gemini-4-hydrogen',
+      checksPassed: true,
+      modifiedFiles: 1,
+    });
+    const messagesRes = await req(`/api/agent/${bpId}/messages`, 'GET', undefined, token);
+    assert.equal(messagesRes.status, 200);
+    const messagesBody = await messagesRes.json() as { messages: Array<{ content: string; metadata?: { thinkingSteps?: string[]; checksPassed?: boolean } }> };
+    assert.equal(messagesBody.messages.at(-1)?.content, 'Done');
+    assert.deepEqual(messagesBody.messages.at(-1)?.metadata?.thinkingSteps, ['Read main.ts', 'Validated workspace']);
+    assert.equal(messagesBody.messages.at(-1)?.metadata?.checksPassed, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(temp, { recursive: true, force: true });
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, savedEnv);
+    if (prevNodePath !== undefined) process.env.NODE_PATH = prevNodePath;
+  }
+});

@@ -59,4 +59,8 @@ const restoreDatabase='restore_'+randomUUID().replace(/-/g,'');
  const duplicate=await restoredQueue.enqueue({owner:sample.owner_id,workspace:sample.workspace_id,key:(await restored.query('SELECT request_key FROM agent_jobs WHERE id=$1',[sample.id])).rows[0].request_key,kind:'chat',payload:sample.payload});
  assert.equal(duplicate.id,sample.id);assert.equal(duplicate.status,'completed');
  console.log('PASS: real PostgreSQL dump/restore, exact result/checkpoint preservation, repeated schema startup and restored idempotency');
-})().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(restored)await restored.end();await pool.end();});
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
+ if(restored)await restored.end();
+ try{execFileSync('docker',['exec','buildx-queue-test-db','dropdb','-U','postgres','--if-exists',restoreDatabase]);}catch{}
+ await pool.end();
+});

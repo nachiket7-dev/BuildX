@@ -6,7 +6,14 @@ const tasks = [...require('./tasks.cjs'),...require('./integration-tasks.cjs'),.
 const {parseOptions,reserveCost}=require('./options.cjs');
 const options=parseOptions(process.argv.slice(2));
 const eligible=tasks.filter(task=>(options.suite==='all'||(options.suite==='screening'?!['integration','application'].includes(task.category):task.category===options.suite))&&(options.split==='all'||(task.split||'development')===options.split));
-const selected=eligible.slice(0,options.limit);
+const selected=(()=>{
+ if(options.split!=='all'||eligible.length<=options.limit)return eligible.slice(0,options.limit);
+ const heldOut=eligible.filter(t=>(t.split||'development')==='held-out');
+ const dev=eligible.filter(t=>(t.split||'development')!=='held-out');
+ const heldTarget=Math.min(heldOut.length,Math.ceil(options.limit/2));
+ const devTarget=Math.min(dev.length,options.limit-heldTarget);
+ return [...dev.slice(0,devTarget),...heldOut.slice(0,heldTarget)];
+})();
 const taskManifest=selected.map(({id,category,split})=>({id,category,split:split||'development'}));
 const taskCatalogRevision=createHash('sha256').update(JSON.stringify(selected.map(({id,prompt,files,acceptance})=>({id,prompt,files,acceptance})))).digest('hex');
 if (!options.live) {
@@ -76,7 +83,7 @@ function summarizeModelAttempts(results){
   }catch(error){results.push({id:task.id,attempt,trace,passed:false,error:error.message,calls,tokens,usageReports,ms:Date.now()-began});}
  }
  const report={timestamp:new Date().toISOString(),skills:options.skills,skillRegistry:SKILL_REGISTRY_REVISION,model:options.model,reviewModel:options.reviewModel||'default',suite:options.suite,split:options.split,repeat:options.repeat,taskCatalogRevision,taskManifest,reservedUsdUpperBound:reserved,modelAttempts:summarizeModelAttempts(results),results,note:'Synthetic screening, not frontier parity or production certification.'};
- if(options.output){fs.writeFileSync(options.output,JSON.stringify(report,null,2));console.log(JSON.stringify({saved:options.output,runs:results.length,passed:results.filter(result=>result.passed).length}));}
+ if(options.output){fs.mkdirSync(path.dirname(path.resolve(options.output)),{recursive:true});fs.writeFileSync(options.output,JSON.stringify(report,null,2));console.log(JSON.stringify({saved:options.output,runs:results.length,passed:results.filter(result=>result.passed).length}));}
  else console.log(JSON.stringify(report,null,2));
  if(results.some(result=>!result.passed))process.exitCode=1;
 })().catch(error=>{console.error(error);process.exitCode=1;});

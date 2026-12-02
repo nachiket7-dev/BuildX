@@ -23,6 +23,8 @@ const tool=(name,args)=>{const calls=[{id:name,type:'function',function:{name,ar
  assert.ok(advice && !advice.error,JSON.stringify(advice));
  assert.match(JSON.stringify(advice),/owner|user|tenant/i);
  const result={model:'nemotron-3-550b',passed:true,liveCalls,ms:Date.now()-started,advice,note:'Real free NVIDIA consultation; scripted author. Not a complete model quality benchmark.'};
- require('node:fs').writeFileSync(require('node:path').resolve(__dirname,'../../audit/backend-2026-09-21/nemotron-live.json'),JSON.stringify(result,null,2)+'\n');
+ const outPath = require('node:path').resolve(__dirname, '../../audit/backend-2026-09-21/nemotron-live.json');
+ require('node:fs').mkdirSync(require('node:path').dirname(outPath), { recursive: true });
+ require('node:fs').writeFileSync(outPath, JSON.stringify(result,null,2)+'\n');
  console.log(JSON.stringify(result,null,2));
 })().catch(error=>{console.error(JSON.stringify({passed:false,error:error.message}));process.exitCode=1;});

@@ -1,7 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {isTransientProviderFailure,withProviderRetry,retryAfterMs,queueRetryDelayMs,ProviderCapacityError}=require('../dist/lib/llm/providerFailure');
-const {completeWithPipelineFallback,markModelCooldown,resetAllCooldowns}=require('../dist/lib/llm/router');
+const {completeWithPipelineFallback,candidateModels,markModelCooldown,resetAllCooldowns}=require('../dist/lib/llm/router');
 
 test('retries a brief provider outage without changing the request',async()=>{
  let calls=0;
@@ -42,18 +42,18 @@ test('aborts a pending retry before another provider call',async()=>{
 
 test('all-rate-limited stage preserves a capacity error for the durable worker',async()=>{
  let calls=0;
+ const expected=candidateModels('CODE_GENERATION').length;
  try{
   await assert.rejects(completeWithPipelineFallback('CODE_GENERATION',[{role:'user',content:'synthetic'}],undefined,undefined,()=>({complete:async()=>{
    calls++;throw Object.assign(new Error('Rate limited'),{status:429,headers:new Headers({'retry-after':'45'})});
   }})),error=>error instanceof ProviderCapacityError && error.retryAfterMs>=44_000 && error.retryAfterMs<=45_000);
-  assert.equal(calls,2);
+  assert.equal(calls,expected);
  }finally{await resetAllCooldowns();}
 });
 
 test('all-cooling stage remains schedulable rather than failing generically',async()=>{
  let calls=0;
- await markModelCooldown('gemini-3.8-flash',20_000);
- await markModelCooldown('gemini-3.5-flash',20_000);
+ for(const modelKey of candidateModels('CODE_GENERATION'))await markModelCooldown(modelKey,20_000);
  try{
   await assert.rejects(completeWithPipelineFallback('CODE_GENERATION',[{role:'user',content:'synthetic'}],undefined,undefined,()=>({complete:async()=>{calls++;return 'unexpected';}})),
    error=>error instanceof ProviderCapacityError && error.retryAfterMs>0);

@@ -25,11 +25,13 @@ test('source validator rejects invalid TSX/JSON and path traversal', () => {
 
 test('excluded models cannot be selected or reached through routing', () => {
   for (const model of ['qwen-3-32b', 'groq:qwen/qwen3.6-27b', 'gemini-3.1-pro', 'gemini:gemini-3.1-pro-preview']) assert.throws(() => resolveModelKey(model));
-  assert.ok(!Object.keys(MODEL_MAP).some(key => /qwen|gemini.*pro/.test(key)));
-  assert.ok(!JSON.stringify(PIPELINE_ROUTES).match(/qwen|gemini.*pro|kimi|gpt-oss/));
-  assert.equal(DEFAULT_MODEL_KEY, 'gemini-3.8-flash');
-  assert.ok(Object.values(PIPELINE_ROUTES).every(route => [route.primary, route.fallback, route.emergency]
-    .filter(Boolean).every(model => model === 'gemini-3.8-flash' || model === 'gemini-3.5-flash')));
+  assert.equal(resolveModelKey('custom:qwen3.5-27b'), 'custom:qwen3.5-27b');
+  assert.equal(resolveModelKey('qwen-3.5-397b'), 'qwen-3.5-397b');
+  assert.ok(!Object.keys(MODEL_MAP).some(key => /gemini.*pro|qwen-3-32b/.test(key)));
+  assert.ok(!JSON.stringify(PIPELINE_ROUTES).match(/gemini.*pro|nemotron|kimi|glm-5\.|deepseek|devstral|codestral/));
+  assert.equal(DEFAULT_MODEL_KEY, 'gemini-4-hydrogen');
+  assert.ok(Object.values(PIPELINE_ROUTES).every(route => [route.primary, route.fallback, ...(route.alternates || []), route.emergency]
+    .filter(Boolean).every(model => !/nemotron|kimi|deepseek|glm-5\.|devstral|codestral|gemini.*pro/.test(String(model)))));
 });
 
 test('agent reviews in a fresh context and only stages source after checks', async () => {
@@ -40,7 +42,7 @@ test('agent reviews in a fresh context and only stages source after checks', asy
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'build passed' }),
     call: async (model, messages) => {
       authors.push(model);
-      if (model === 'gemini-3.5-flash') {
+      if (model === 'gemma-4-31b-it') {
         assert.ok(!messages.some(m => m.tool_calls?.some(t => t.function.name === 'finish')));
         return text('{"findings":[],"limitations":[]}');
       }
@@ -50,7 +52,7 @@ test('agent reviews in a fresh context and only stages source after checks', asy
   assert.equal(initial[0].content, source);
   assert.equal(result.stagedDiffs['main.ts'].modified, 'export const count = 2;');
   assert.equal(result.checksPassed, true);
-  assert.deepEqual(authors, ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash']);
+  assert.deepEqual(authors, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemma-4-31b-it']);
   assert.equal(events.includes('staged_diff'), false); // Only route stages after revision checks.
   assert.equal(result.modelAttempts.length, 6);
   assert.ok(result.modelAttempts.every(attempt => attempt.outcome === 'succeeded' && !attempt.fallback));
@@ -84,25 +86,25 @@ test('agent records primary timeout, fallback continuation and independent revie
     checkpoint: async state => { if (state.modelAttempts?.at(-1)?.outcome === 'timeout') timeoutCheckpoint = structuredClone(state.modelAttempts); },
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'build passed' }),
     call: async (model, messages) => {
-      if (model === 'gemini-3.8-flash' && messages[0]?.content?.includes('Independently review'))
+      if (model === 'gemma-4-31b-it' && messages[0]?.content?.includes('Independently review'))
         return text('{"findings":[],"limitations":[]}');
-      if (model === 'gemini-3.8-flash' && !primaryFailed) {
+      if (model === 'gemini-4-hydrogen' && !primaryFailed) {
         primaryFailed = true;
         throw new Error('Request timed out');
       }
-      assert.equal(model, 'gemini-3.5-flash');
+      assert.equal(model, 'gemini-3.5-flash-lite');
       return queue.shift()!;
     },
   }, (event, data) => { if (event === 'agent_model_attempt') attempts.push(data); });
   assert.equal(result.checksPassed, true);
   assert.ok(timeoutCheckpoint);
   assert.deepEqual(attempts.slice(0, 2).map(({modelUsed, outcome, fallback}) => ({modelUsed, outcome, fallback})), [
-    {modelUsed: 'gemini-3.8-flash', outcome: 'timeout', fallback: false},
-    {modelUsed: 'gemini-3.5-flash', outcome: 'succeeded', fallback: true},
+    {modelUsed: 'gemini-4-hydrogen', outcome: 'timeout', fallback: false},
+    {modelUsed: 'gemini-3.5-flash-lite', outcome: 'succeeded', fallback: true},
   ]);
   assert.equal(attempts.at(-1)?.stage, 'INDEPENDENT_REVIEW');
-  assert.equal(attempts.at(-1)?.modelUsed, 'gemini-3.8-flash');
-  assert.ok(attempts.filter(attempt => attempt.stage === 'IMPLEMENTATION' && attempt.modelUsed === 'gemini-3.5-flash').every(attempt => attempt.fallback));
+  assert.equal(attempts.at(-1)?.modelUsed, 'gemma-4-31b-it');
+  assert.ok(attempts.filter(attempt => attempt.stage === 'IMPLEMENTATION' && attempt.modelUsed === 'gemini-3.5-flash-lite').every(attempt => attempt.fallback));
   assert.deepEqual(result.modelAttempts, attempts);
 });
 
@@ -124,7 +126,7 @@ test('provider failover starts a fresh transcript while preserving staged worksp
         return text('{"findings":[],"limitations":[]}');
       if (!sawFreshHandoff) {
         sawFreshHandoff = true;
-        assert.equal(model, 'gemini-3.8-flash');
+        assert.equal(model, 'gemini-4-hydrogen');
         assert.equal(messages.length, 2);
         assert.equal(messages[1].role, 'user');
         assert.match(messages[1].content || '', /Continue the BuildX task/);
@@ -148,7 +150,7 @@ test('agent does not bounce repeatedly between rate-limited free models', async 
       throw Object.assign(new Error('Provider temporarily unavailable'), { status: 503 });
     },
   }, () => {}), /temporarily unavailable/);
-  assert.deepEqual(models, ['gemini-3.8-flash', 'gemini-3.5-flash']);
+  assert.deepEqual(models, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
 });
 
 test('reviewer outage switches to an independent fresh review context', async () => {
@@ -158,8 +160,8 @@ test('reviewer outage switches to an independent fresh review context', async ()
     check:async(files,kind)=>({kind,revision:revision(files),status:'passed',output:'build passed'}),
     call:async(model,messages)=>{
       if(model==='north-mini-code-free')return queue.shift()!;
-      if(model==='gemini-3.8-flash'){failed=true;throw Object.assign(new Error('Unavailable'),{status:503});}
-      assert.equal(model,'gemini-3.5-flash');assert.equal(messages.length,2);
+      if(model==='gemini-4-hydrogen'){failed=true;throw Object.assign(new Error('Unavailable'),{status:503});}
+      assert.equal(model,'gemma-4-31b-it');assert.equal(messages.length,2);
       assert.ok(!messages.some(message=>message.role==='tool'));
       return text('{"findings":[],"limitations":[]}');
     },
@@ -213,7 +215,7 @@ test('authentication and invalid-request failures do not trigger another provide
         throw Object.assign(new Error(`Provider rejected request (${status})`), {status});
       },
     }, (event,data) => {if(event==='agent_model_attempt')attempts.push(data);}), new RegExp(String(status)));
-    assert.deepEqual(used, ['gemini-3.8-flash']);
+    assert.deepEqual(used, ['gemini-4-hydrogen']);
     assert.equal(attempts[0]?.httpStatus,status);
   }
 });
@@ -232,7 +234,7 @@ test('missing sandbox is explicitly unverified, never a passed check', async () 
   const result = await runEngineeringAgent('Change count', [{ path: 'main.ts', content: source }], {
     signal: new AbortController().signal,
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'unavailable', output: 'No sandbox' }),
-    call: async model => model === 'gemini-3.5-flash' ? text('{"findings":[],"limitations":["Runtime untested"]}') : queue.shift()!,
+    call: async model => model === 'gemma-4-31b-it' ? text('{"findings":[],"limitations":["Runtime untested"]}') : queue.shift()!,
   }, () => {});
   assert.equal(result.checksPassed, false);
   assert.match(result.message, /unavailable/);
@@ -243,7 +245,7 @@ test('failed validation cannot be overridden by finish or reviewer', async () =>
   await assert.rejects(runEngineeringAgent('Change count', [{ path: 'main.ts', content: source }], {
     signal: new AbortController().signal,
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'failed', output: 'Regression' }),
-    call: async model => { if (model === 'gemini-3.5-flash') reviews++; return queue.shift() || tool('finish', { summary: 'Done' }); },
+    call: async model => { if (model === 'gemma-4-31b-it') reviews++; return queue.shift() || tool('finish', { summary: 'Done' }); },
   }, () => {}), /three identical failures/);
   assert.equal(reviews, 0);
 });
@@ -285,7 +287,7 @@ test('small-file replacement requires a fresh file revision and still validates 
   const result = await runEngineeringAgent('Change count to 2',[{path:'main.ts',content:source}],{
     signal:new AbortController().signal,
     check:async(files,kind)=>({kind,revision:revision(files),status:'passed',output:'build passed'}),
-    call:async model=>model==='gemini-3.5-flash'
+    call:async model=>model==='gemma-4-31b-it'
       ? text('{"findings":[],"limitations":[]}') : queue.shift()!,
   },(event,data)=>{if(event==='tool_result'&&data.tool==='read_file')readRevision=data.result.fileRevision;});
   assert.equal(readRevision,revision({'main.ts':source}));
@@ -399,7 +401,7 @@ test('review blockers stop after bounded repair cycles instead of consuming the 
     signal: new AbortController().signal,
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'passed' }),
     call: async model => {
-      if (model === 'gemini-3.5-flash') {
+      if (model === 'gemma-4-31b-it') {
         reviews++;
         return text(JSON.stringify({ findings: [{ severity: 'high', path: 'main.ts', line: 1, problem: 'Unresolved invariant', evidence: 'Count must remain one' }], limitations: [] }));
       }
@@ -473,10 +475,98 @@ test('blueprint refinement uses checked specification edits and independent revi
   const queue = [tool('define_acceptance',{criteria:[{id:'spec',description:'Blueprint contract remains valid',project:'.',kind:'typecheck'}]}),tool('read_file',{path:'blueprint.json'}),tool('apply_patch',{path:'blueprint.json',before:JSON.stringify(fixture.appName),after:'"Verified project"'}),tool('run_check',{kind:'typecheck',project:'.'}),tool('finish',{summary:'Refined name'})];
   let reviewed = false;
   const result = await buildBlueprint('Rename to Verified project',undefined,fixture.stack,{},undefined,fixture,async model=>{
-    if(model==='gemini-3.5-flash'){reviewed=true;return text('{"findings":[],"limitations":[]}');}
+    if(model==='gemma-4-31b-it'){reviewed=true;return text('{"findings":[],"limitations":[]}');}
     return queue.shift() || tool('report_blocker',{reason:'Unexpected repeated check failure'});
   });
   assert.equal(result.appName,'Verified project');
   assert.deepEqual(result.stack,fixture.stack);
   assert.equal(reviewed,true);
+});
+
+test('allowNoChanges supports no-op finish, reviewer retries invalid JSON once, and blueprint.json permits >12KB replace_file', async () => {
+  const queue = [tool('read_file', { path: 'main.ts' }), tool('finish', { summary: 'Already satisfies acceptance' })];
+  let reviewCalls = 0;
+  const noOpResult = await runEngineeringAgent('Verify existing code', [{ path: 'main.ts', content: source }], {
+    allowNoChanges: true,
+    signal: new AbortController().signal,
+    call: async (model) => {
+      if (model === 'gemma-4-31b-it') {
+        reviewCalls++;
+        return reviewCalls === 1 ? text('not-valid-json') : text('{"findings":[],"limitations":[]}');
+      }
+      return queue.shift()!;
+    },
+  }, () => {});
+  assert.equal(noOpResult.modifiedFiles.length, 0);
+  assert.equal(reviewCalls, 2);
+
+  const fixture = require('../../test/fixtures/blueprint.json');
+  const initialBp = JSON.stringify(fixture);
+  const largeContent = JSON.stringify({ ...fixture, appName: 'Large', description: 'x'.repeat(13000) });
+  const bpQueue = [
+    tool('define_acceptance', { criteria: [{ id: 'spec', description: 'Validates large blueprint.json', project: '.', kind: 'typecheck' }] }),
+    tool('read_file', { path: 'blueprint.json' }),
+    tool('replace_file', { path: 'blueprint.json', content: largeContent, expectedRevision: revision({ 'blueprint.json': initialBp }) }),
+    tool('run_check', { kind: 'typecheck', project: '.' }),
+    tool('finish', { summary: 'Updated large blueprint' }),
+  ];
+  const bpResult = await runEngineeringAgent('Update blueprint', [{ path: 'blueprint.json', content: initialBp }], {
+    signal: new AbortController().signal,
+    check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'ok' }),
+    call: async (model) => model === 'gemma-4-31b-it' ? text('{"findings":[],"limitations":[]}') : bpQueue.shift()!,
+  }, () => {});
+  assert.equal(bpResult.modifiedFiles[0].path, 'blueprint.json');
+  assert.ok(bpResult.modifiedFiles[0].content.length > 13000);
+});
+
+test('Phase 1 tools: ranged read_file, get_file_outline, regex search_code, parallel read batch, delete_file, and semantic import check', async () => {
+  const { validateWorkspaceSemantics } = await import('../lib/agent/validation');
+  const workspace = [
+    { path: 'src/lib.ts', content: 'export const keep = 1;\nexport function greet(name: string) {\n  return `hi ${name}`;\n}\n' },
+    { path: 'src/app.ts', content: "import { greet } from './lib';\nimport { missing } from './nope';\nexport const msg = greet('world');\n" },
+    { path: 'src/obsolete.ts', content: 'export const oldFlag = true;\n' },
+  ];
+  const semErrors = validateWorkspaceSemantics(Object.fromEntries(workspace.map(f => [f.path, f.content])), ['src/app.ts']);
+  assert.ok(semErrors.some(e => e.includes("./nope")));
+
+  const controller = new AbortController();
+  const multiReadTurn = {
+    message: {
+      role: 'assistant' as const,
+      content: null,
+      tool_calls: [
+        { id: 'c1', type: 'function' as const, function: { name: 'get_file_outline', arguments: JSON.stringify({ path: 'src/lib.ts' }) } },
+        { id: 'c2', type: 'function' as const, function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/lib.ts', startLine: 2, endLine: 4 }) } },
+        { id: 'c3', type: 'function' as const, function: { name: 'search_code', arguments: JSON.stringify({ query: 'greet\\(', regex: true, glob: '*.ts' }) } },
+        { id: 'c4', type: 'function' as const, function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/obsolete.ts' }) } },
+      ],
+    },
+    text: '',
+    toolCalls: [
+      { id: 'c1', type: 'function' as const, function: { name: 'get_file_outline', arguments: JSON.stringify({ path: 'src/lib.ts' }) } },
+      { id: 'c2', type: 'function' as const, function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/lib.ts', startLine: 2, endLine: 4 }) } },
+      { id: 'c3', type: 'function' as const, function: { name: 'search_code', arguments: JSON.stringify({ query: 'greet\\(', regex: true, glob: '*.ts' }) } },
+      { id: 'c4', type: 'function' as const, function: { name: 'read_file', arguments: JSON.stringify({ path: 'src/obsolete.ts' }) } },
+    ],
+    finishReason: 'tool_calls',
+  };
+  const queue = [
+    multiReadTurn,
+    tool('delete_file', { path: 'src/obsolete.ts', expectedRevision: revision({ 'src/obsolete.ts': workspace[2].content }) }),
+  ];
+  const results: Array<{ tool: string; result: any }> = [];
+  await assert.rejects(runEngineeringAgent('Inspect and delete obsolete', workspace, {
+    signal: controller.signal,
+    call: async () => queue.shift()!,
+    checkpoint: async () => { if (!queue.length) controller.abort(); },
+  }, (event, data) => { if (event === 'tool_result') results.push(data); }));
+
+  assert.equal(results[0].tool, 'get_file_outline');
+  assert.ok(results[0].result.symbols.some((s: any) => s.name === 'greet' && s.kind === 'function'));
+  assert.equal(results[1].tool, 'read_file');
+  assert.match(results[1].result.content, /^2: export function greet/);
+  assert.equal(results[2].tool, 'search_code');
+  assert.equal(results[2].result.length, 2);
+  assert.equal(results[4].tool, 'delete_file');
+  assert.equal(results[4].result.deleted, true);
 });

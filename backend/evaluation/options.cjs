@@ -17,7 +17,7 @@ function parseOptions(args) {
  const ceiling=Number(values['--max-usd']??0);
  if(!Number.isFinite(ceiling)||ceiling<0)throw new Error('Invalid spend ceiling');
  if(values['--live'] && (!values['--prices'] || (!values['--free-only'] && ceiling<=0)))throw new Error('Live evaluation requires verified --prices and --free-only or a positive --max-usd');
- return {suite,split,live:!!values['--live'],freeOnly:!!values['--free-only'],ceiling,prices:values['--prices'],output:values['--output'],limit:integer('--limit',3,50),repeat:integer('--repeat',1,5),skills,model:values['--model']||'pipeline',reviewModel:values['--review-model']};
+ return {suite,split,live:!!values['--live'],freeOnly:!!values['--free-only'],ceiling,prices:values['--prices'],output:values['--output'],limit:integer('--limit',10,50),repeat:integer('--repeat',1,5),skills,model:values['--model']||'pipeline',reviewModel:values['--review-model']};
 }
 function reserveCost(prices,model,messages,tools,reserved,options) {
  const rate=prices[model];

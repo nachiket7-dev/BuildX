@@ -1,7 +1,7 @@
 // Explicit, free-tier-only provider conformance probe. No project data is sent.
 const fs = require('node:fs');
 const path = require('node:path');
-const DEFAULT_MODELS = ['gemini-3.5-flash', 'glm-5.2', 'nemotron-3-550b'];
+const DEFAULT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemma-4-31b-it', 'glm-5.3', 'nemotron-3-550b'];
 const args = process.argv.slice(2);
 const allowed = new Set(['--live', '--free-only', '--prices', '--model', '--repeat']);
 const values = {};

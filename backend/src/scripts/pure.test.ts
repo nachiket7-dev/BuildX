@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applySearchReplaceStrict, parseDiffBlocks } from '../lib/codegen/diffParser';
-import { isPlausibleSourceCode } from '../lib/codegen/skeletonizer';
+import {
+  isPlausibleSourceCode,
+  isPlausibleFrontendApp,
+  isPlausibleBackendApp,
+} from '../lib/codegen/skeletonizer';
+import { extractJSON } from '../lib/jsonExtract';
+import { coerceBlueprintInput, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
 import { generateMonorepoFiles } from '../lib/scaffold';
 import {
   completeWithPipelineFallback,
@@ -12,15 +18,26 @@ import {
   streamWithPipelineFallback,
   SUBAGENT_TIERS,
   resolveModelId,
+  resolveModelKey,
   getFriendlyModelName,
 } from '../lib/llm/router';
+import { ProviderCapacityError } from '../lib/llm/providerFailure';
 import type { LLMProvider } from '../lib/llm/types';
 import type { Blueprint } from '../lib/types';
 
-test('NVIDIA trial model keys resolve to the published endpoints', () => {
+test('NVIDIA, Gemini 4, Z.ai, OpenRouter, and custom model keys resolve cleanly', () => {
   assert.equal(resolveModelId('glm-5.3'), 'z-ai/glm-5.3');
+  assert.equal(resolveModelId('glm-5.3-flash'), 'z-ai/glm-5.3-flash');
+  assert.equal(resolveModelId('deepseek-v4.1-flash'), 'deepseek-ai/deepseek-v4.1-flash');
   assert.equal(resolveModelId('kimi-k3'), 'moonshotai/kimi-k3');
+  assert.equal(resolveModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
+  assert.equal(resolveModelId('glm-4.7-flash'), 'glm-4.7-flash');
+  assert.equal(resolveModelId('flint-v1-free'), 'recursive/flint-v1.0:free');
+  assert.equal(resolveModelId('custom:qwen3.5-27b'), 'qwen3.5-27b');
+  assert.equal(resolveModelId('qwen-3.5-397b'), 'qwen/qwen3.5-397b-a17b');
   assert.equal(getFriendlyModelName('glm-5.3'), 'GLM 5.3');
+  assert.equal(getFriendlyModelName('gemini-4-hydrogen'), 'Gemini 4 Hydrogen');
+  assert.equal(getFriendlyModelName('custom:qwen3.5-27b'), 'Custom (qwen3.5-27b)');
 });
 
 test('diff parser applies a complete search/replace block', () => {
@@ -118,7 +135,7 @@ test('unified router fails over immediately on a rate-limited preferred model', 
   const providerFactory = (modelKey: string): LLMProvider => ({
     complete: async () => {
       calls.push(modelKey);
-      if (modelKey === 'gemini-3.8-flash') {
+      if (modelKey === 'gemini-4-hydrogen') {
         const error: any = new Error('rate limit exceeded');
         error.status = 429;
         throw error;
@@ -140,8 +157,8 @@ test('unified router fails over immediately on a rate-limited preferred model', 
 
   assert.equal(result.text, 'fallback response');
   assert.equal(result.usedFallback, true);
-  assert.deepEqual(calls, ['gemini-3.8-flash', 'gemini-3.5-flash']);
-  assert.equal(await isModelCoolingDown('gemini-3.8-flash'), true);
+  assert.deepEqual(calls, ['gemini-4-hydrogen', 'flint-v1-free']);
+  assert.equal(await isModelCoolingDown('gemini-4-hydrogen'), true);
   await resetAllCooldowns();
 });
 
@@ -209,6 +226,115 @@ test('partial streams fail explicitly instead of switching to a second response'
   );
 
   assert.equal(received, 'partial output');
-  assert.deepEqual(providersCreated, ['gemini-3.8-flash']);
+  assert.deepEqual(providersCreated, ['gemini-4-hydrogen']);
   await resetAllCooldowns();
+});
+
+test('plausibility, JSON thinking tags, and blueprint trimming enforce safety contracts', () => {
+  assert.equal(
+    isPlausibleSourceCode('// import export const default\n/* function => */ Here is prose only.', 'App.tsx'),
+    false
+  );
+  assert.equal(isPlausibleFrontendApp('export default function App() { return <main>Hi</main>; }'), true);
+  assert.equal(
+    isPlausibleBackendApp('import express from "express"; const app = express(); app.get("/health", (_, res) => res.json({ ok: true })); export default app;'),
+    true
+  );
+  assert.equal(isPlausibleBackendApp('import express from "express"; const app = express(); app.listen(3001);'), false);
+  assert.equal(
+    extractJSON('<redacted_thinking>{"ignored":true}</redacted_thinking>\n{"ok":true}'),
+    '{"ok":true}'
+  );
+
+  const normalized = coerceBlueprintInput({
+    appName: 'Trim Check',
+    schema: [{ table: '123_orders', columns: [{ name: 'id', type: 'UUID' }] }],
+    endpoints: [{ method: 'GET', path: '/api/123_orders', description: 'List', auth: false }],
+    screens: [{ name: '123 Orders', icon: '•', components: 'table' }],
+    architecture: {
+      frontend: 'Next.js 14',
+      backend: 'Fastify + Node.js',
+      database: 'PostgreSQL',
+      auth: 'JWT',
+      hosting: 'Railway',
+      flow: 'Next.js to API',
+    },
+  });
+  assert.equal(normalized.code?.frontend, '');
+  assert.equal(normalized.code?.backend, '');
+  assert.equal(normalized.code?.files?.['backend/prisma/schema.prisma'], undefined);
+
+  const trimmed = trimBlueprintForAgent(normalized);
+  assert.equal((trimmed.code as Record<string, unknown> | undefined)?.files, undefined);
+
+  const files = generateMonorepoFiles(normalized);
+  const pkg = JSON.parse(files['backend/package.json']);
+  assert.equal(pkg.dependencies.prisma, undefined);
+  assert.equal(pkg.dependencies['@prisma/client'], undefined);
+  assert.equal(pkg.dependencies.express, undefined);
+  assert.ok(files['frontend/next-env.d.ts']);
+  assert.ok(Object.keys(files).some((p) => p.startsWith('frontend/src/components/screens/')));
+  assert.match(files['backend/src/app.ts'], /import\s+[A-Za-z_][A-Za-z0-9_]*Routes\s+from\s+'\.\/routes\/123_orders'/);
+  assert.doesNotMatch(files['backend/src/app.ts'], /import\s+123_orders/);
+});
+
+test('legacy glm-5.2 alias maps to gemini-4-hydrogen and streaming surfaces ProviderCapacityError', async () => {
+  await resetAllCooldowns();
+  assert.equal(resolveModelKey('glm-5.2'), 'gemini-4-hydrogen');
+
+  const rateLimitedFactory = (): LLMProvider => ({
+    complete: async () => 'unused',
+    async *stream() {
+      const error: any = new Error('Too many requests');
+      error.status = 429;
+      throw error;
+    },
+  });
+
+  await assert.rejects(
+    (async () => {
+      for await (const _chunk of streamWithPipelineFallback(
+        'CODE_GENERATION',
+        [{ role: 'user', content: 'test' }],
+        undefined,
+        undefined,
+        rateLimitedFactory
+      )) {
+        // no-op
+      }
+    })(),
+    (err: unknown) => err instanceof ProviderCapacityError
+  );
+  await resetAllCooldowns();
+});
+
+test('Tier 3 preview runner reports capabilities cleanly and stays safe-by-default', async () => {
+  const { getPreviewRunnerCapabilities, getPreviewSession, startPreviewSession } = await import('../lib/preview/runner');
+  const prevMode = process.env.PREVIEW_RUNNER_MODE;
+  const prevImg = process.env.AGENT_SANDBOX_IMAGE;
+  try {
+    delete process.env.PREVIEW_RUNNER_MODE;
+    delete process.env.AGENT_SANDBOX_IMAGE;
+    const caps = getPreviewRunnerCapabilities();
+    assert.equal(caps.available, false);
+    assert.equal(caps.mode, 'disabled');
+
+    const idle = getPreviewSession('bp-tier3-test');
+    assert.equal(idle.running, false);
+    assert.equal(idle.status, 'unavailable');
+
+    const started = await startPreviewSession('bp-tier3-test', { 'frontend/src/App.tsx': 'export default function App() {}' });
+    assert.equal(started.available, false);
+    assert.equal(started.running, false);
+
+    process.env.PREVIEW_RUNNER_MODE = 'local';
+    const localCaps = getPreviewRunnerCapabilities();
+    assert.equal(localCaps.available, true);
+    assert.equal(localCaps.mode, 'local');
+  } finally {
+    if (prevMode === undefined) delete process.env.PREVIEW_RUNNER_MODE;
+    else process.env.PREVIEW_RUNNER_MODE = prevMode;
+    if (prevImg === undefined) delete process.env.AGENT_SANDBOX_IMAGE;
+    else process.env.AGENT_SANDBOX_IMAGE = prevImg;
+  }
 });

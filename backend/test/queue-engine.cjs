@@ -21,7 +21,7 @@ engine.runEngineeringAgent=(prompt,files,options,emit)=>{
    interrupt=false;shutdown.abort();
   }
  },call:async(model,messages,tools)=>{
-  if(model==='gemini-3.5-flash'){reviewed=true;assert.ok(!messages.some(m=>m.tool_calls?.some(t=>t.function.name==='finish')));const text='{"findings":[],"limitations":["Scripted reviewer; not a model-quality evaluation"]}';return {message:{role:'assistant',content:text},text,toolCalls:[],finishReason:'stop'};}
+  if(messages[0]?.content?.includes('Independently review')){reviewed=true;assert.ok(!messages.some(m=>m.tool_calls?.some(t=>t.function.name==='finish')));const text='{"findings":[],"limitations":["Scripted reviewer; not a model-quality evaluation"]}';return {message:{role:'assistant',content:text},text,toolCalls:[],finishReason:'stop'};}
   assert.ok(index<turns.length,'Unexpected extra model call');return turns[index++];
  }},emit);
 };

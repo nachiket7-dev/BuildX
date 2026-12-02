@@ -41,9 +41,19 @@ for(const declare of [false,true])test(`finish rejects ${declare?'wrong check ki
  let reviews=0;const errors:string[]=[];
  await assert.rejects(runEngineeringAgent('Repair ownership',[{path:'main.ts',content:'export const n=1;'}],{
   signal:new AbortController().signal,
-  call:async(model)=>{if(model==='gemini-3.5-flash')reviews++;return queue.shift()||action('finish',{summary:'done'});},
+  call:async(model)=>{if(model==='gemma-4-31b-it')reviews++;return queue.shift()||action('finish',{summary:'done'});},
   check:async(files,kind)=>({kind,revision:revision(files),status:'passed',output:'compiled'}),
  },(event,data)=>{if(event==='tool_result'&&data.result.error)errors.push(data.result.error);}),/three identical failures/);
  assert.equal(reviews,0);
  assert.ok(errors.some(error=>/acceptance criteria/.test(error)));
+});
+test('retrieval boosts 1-hop relative import neighbors while keeping direct path hits first', () => {
+ const results = findRelevantFiles({
+  'auth/login.ts': "import { createSession } from './session';\nexport const login = createSession;",
+  'auth/session.ts': 'export function createSession() { return { ok: true }; }',
+  'unrelated.ts': 'export const x = 1;',
+ }, 'login');
+ assert.equal(results[0].path, 'auth/login.ts');
+ assert.ok(results.some(item => item.path === 'auth/session.ts'));
+ assert.ok(!results.some(item => item.path === 'unrelated.ts'));
 });

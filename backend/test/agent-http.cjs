@@ -8,7 +8,7 @@ const { randomUUID } = require('node:crypto');
 const root = path.resolve(__dirname, '../..');
 process.env.NODE_PATH = path.join(root, 'node_modules');
 Module._initPaths();
-for (const key of Object.keys(process.env)) if (/API_KEY|DATABASE_URL|JWT_SECRET/.test(key)) delete process.env[key];
+for (const key of Object.keys(process.env)) if (/API_KEY|DATABASE_URL|JWT_SECRET|AGENT_QUEUE_ENABLED/.test(key)) delete process.env[key];
 Object.assign(process.env, { JWT_SECRET: 'isolated-test-not-production', ALLOW_DB_FALLBACK: 'true', NODE_ENV: 'test' });
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'buildx-http-'));
 process.env.AGENT_RUN_DIRECTORY = path.join(temp, 'runs');

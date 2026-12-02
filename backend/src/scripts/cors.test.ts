@@ -56,6 +56,11 @@ test('lookalike and opaque origins do not receive cross-origin access', async ()
   for (const origin of ['https://my-buildx.vercel.app.evil.example', 'null']) {
     const response = await preflight(origin);
     assert.equal(response.headers.get('access-control-allow-origin'), null);
-    assert.notEqual(response.status, 204);
+    assert.equal(response.status, 403);
   }
+});
+
+test('invalid blueprint IDs are rejected with 400 on preview source', async () => {
+  const response = await fetch(`${base}/api/blueprint/bad!/preview/source`);
+  assert.equal(response.status, 400);
 });
