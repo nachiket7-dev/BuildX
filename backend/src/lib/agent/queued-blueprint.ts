@@ -1,13 +1,15 @@
 import { BlueprintRequestSchema, BlueprintSchema } from '../types';
 import { assertWithinUsageLimit, getUsageCount } from '../db';
 import { isPremiumModel, resolveModelId } from '../llm/router';
+import { appendIntakeToIdea } from '../normalizeBlueprint';
 import { buildBlueprint } from './blueprint';
 import type { AgentState } from './engine';
 import { createProgressReporter, type JobHandler } from './worker';
 
 /** Persist the project and completed job in the same fenced transaction. */
 export const queuedBlueprintHandler: JobHandler = async (job, context) => {
-  const { idea, model, stack } = BlueprintRequestSchema.parse(job.payload);
+  const { idea, model, stack, intake } = BlueprintRequestSchema.parse(job.payload);
+  const promptIdea = appendIntakeToIdea(idea, intake);
   const premium = isPremiumModel(model);
   const modelId = premium ? resolveModelId(model) : undefined;
   if (modelId) assertWithinUsageLimit(await getUsageCount(job.owner_id, modelId), modelId, 5);
@@ -19,7 +21,7 @@ export const queuedBlueprintHandler: JobHandler = async (job, context) => {
   };
   const blueprint = checkpoint?.blueprint
     ? BlueprintSchema.parse(checkpoint.blueprint)
-    : await buildBlueprint(idea, model, stack, sink, context.signal, undefined, undefined, {
+    : await buildBlueprint(promptIdea, model, stack, sink, context.signal, undefined, undefined, {
       resume: checkpoint?.state,
       checkpoint: state => context.checkpoint({ state }),
     });

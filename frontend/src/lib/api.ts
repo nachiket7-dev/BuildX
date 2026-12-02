@@ -6,6 +6,7 @@ import type {
   ApiResponse,
   ApiError,
   StackSpec,
+  IntakeAnswers,
 } from './types';
 
 // In dev, Vite proxies /api → localhost:3001
@@ -129,14 +130,15 @@ export async function* generateBlueprintStream(
   idea: string,
   model: string,
   stack?: StackSpec,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  intake?: IntakeAnswers,
 ): AsyncGenerator<SSEEvent> {
   const url = `${BASE_URL}/api/blueprint/generate-stream`;
 
   const response = await fetch(url, {
     method: 'POST',
     headers: getAuthHeaders(),
-    body: JSON.stringify({ idea, model, stack }),
+    body: JSON.stringify({ idea, model, stack, ...(intake ? { intake } : {}) }),
     signal,
   });
 
@@ -363,13 +365,14 @@ export async function downloadBlueprintZip(
   const query = params.toString();
   const url = query ? `${BASE_URL}/api/blueprint/export?${query}` : `${BASE_URL}/api/blueprint/export`;
 
-  const headers = getAuthHeaders();
+  const headers: Record<string, string> = { ...getAuthHeaders() };
   const options: RequestInit = {
     method: 'POST',
     headers,
   };
 
   if (!blueprintId && blueprint) {
+    headers['Content-Type'] = 'application/json';
     options.body = JSON.stringify(blueprint);
   }
 

@@ -301,10 +301,10 @@ export function BlueprintPage() {
         <PageTransition viewKey={viewKey}>
           {showHero && (
             <CreateProjectForm
-              onGenerate={(idea, stack) => {
+              onGenerate={(idea, stack, intake) => {
                 celebratedRef.current = false;
                 setModelUsed(selectedModel);
-                generate(idea, selectedModel, stack);
+                generate(idea, selectedModel, stack, intake);
               }}
               isLoading={isStreaming}
             />

@@ -9,14 +9,25 @@ export const StackSpecSchema = z.object({
 
 export type StackSpec = z.infer<typeof StackSpecSchema>;
 
+export const MAX_IDEA_LENGTH = 5000;
+
+export const IntakeAnswersSchema = z.object({
+  audience: z.string().trim().max(500).optional(),
+  scope: z.string().trim().max(500).optional(),
+  integrations: z.string().trim().max(500).optional(),
+}).optional();
+
+export type IntakeAnswers = z.infer<typeof IntakeAnswersSchema>;
+
 export const BlueprintRequestSchema = z.object({
   idea: z
     .string()
     .trim()
     .min(10, 'Idea must be at least 10 characters')
-    .max(1000, 'Idea must be under 1000 characters'),
+    .max(MAX_IDEA_LENGTH, `Idea must be under ${MAX_IDEA_LENGTH} characters`),
   model: z.string().optional(),
   stack: StackSpecSchema,
+  intake: IntakeAnswersSchema,
 });
 
 export type BlueprintRequest = z.infer<typeof BlueprintRequestSchema>;

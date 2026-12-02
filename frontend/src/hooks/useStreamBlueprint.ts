@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { generateBlueprintStream, fetchBlueprint, SSEEvent } from '../lib/api';
-import type { Blueprint, PartialBlueprint, SavedBlueprint, AgentEvent, PipelineStage, PipelineStageEvent, StackSpec } from '../lib/types';
+import type { Blueprint, PartialBlueprint, SavedBlueprint, AgentEvent, PipelineStage, PipelineStageEvent, StackSpec, IntakeAnswers } from '../lib/types';
 
 import { jobClient, queuedJobsEnabled } from '../lib/jobClient';
 import { jobProgressLabel, type PendingJob } from '../lib/durableJobs';
@@ -26,7 +26,7 @@ interface UseStreamBlueprintResult {
   activeStage: PipelineStage | null;
   pipelineEvents: PipelineStageEvent[];
   retryable: boolean;
-  generate: (idea: string, model: string, stack?: StackSpec) => void;
+  generate: (idea: string, model: string, stack?: StackSpec, intake?: IntakeAnswers) => void;
   retry: () => void;
   loadSaved: (id: string) => void;
   isStreamSavedRoute: (id: string) => boolean;
@@ -65,7 +65,7 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
   const streamBlueprintRef = useRef<Blueprint | null>(null);
   const loadGenerationRef = useRef(0);
   const blueprintRef = useRef<Blueprint | null>(null);
-  const lastRequestRef = useRef<{ idea: string; model: string; stack?: StackSpec } | null>(null);
+  const lastRequestRef = useRef<{ idea: string; model: string; stack?: StackSpec; intake?: IntakeAnswers } | null>(null);
   blueprintRef.current = blueprint;
 
   const detach = useCallback(() => {
@@ -84,9 +84,9 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
 
   useEffect(() => detach, [jobs, detach]);
 
-  const generate = useCallback(async (idea: string, model: string, stack?: StackSpec) => {
+  const generate = useCallback(async (idea: string, model: string, stack?: StackSpec, intake?: IntakeAnswers) => {
     detach();
-    lastRequestRef.current = { idea, model, stack };
+    lastRequestRef.current = { idea, model, stack, intake };
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -111,7 +111,7 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
     try {
       const queuedStream = async function* (): AsyncGenerator<SSEEvent> {
         if (!jobs) return;
-        const record = jobs.begin('blueprint', '/api/agent/blueprint-jobs', { idea, model, ...(stack ? { stack } : {}) });
+        const record = jobs.begin('blueprint', '/api/agent/blueprint-jobs', { idea, model, ...(stack ? { stack } : {}), ...(intake ? { intake } : {}) });
         queuedRef.current = record;
         let lastStatus = '';
         const result = await jobs.watch<{id: string; data: Blueprint}>('blueprint', record, controller.signal, job => {
@@ -125,7 +125,7 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         jobs.forget('blueprint', record);
         queuedRef.current = null;
       };
-      const stream = jobs ? queuedStream() : generateBlueprintStream(idea, model, stack, controller.signal);
+      const stream = jobs ? queuedStream() : generateBlueprintStream(idea, model, stack, controller.signal, intake);
       let sectionsReceived = 0;
 
       for await (const event of stream) {
@@ -259,15 +259,15 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
     try {
       const record = jobs.pending('blueprint');
       if (record && (!abortRef.current || abortRef.current.signal.aborted)) {
-        const request = record.body as {idea: string; model: string; stack?: StackSpec};
-        void generate(request.idea, request.model, request.stack);
+        const request = record.body as {idea: string; model: string; stack?: StackSpec; intake?: IntakeAnswers};
+        void generate(request.idea, request.model, request.stack, request.intake);
       }
     } catch (err) { setError(err instanceof Error ? err.message : 'Recovery failed'); }
   }, [jobs, recover, generate]);
 
   const retry = useCallback(() => {
     const request = lastRequestRef.current;
-    if (request) void generate(request.idea, request.model, request.stack);
+    if (request) void generate(request.idea, request.model, request.stack, request.intake);
   }, [generate]);
 
   const isStreamSavedRoute = useCallback(

@@ -28,7 +28,7 @@ import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
 import { generateAgentExportFiles } from '../lib/agentExports';
 import { generateSpecDocFiles } from '../lib/specExports';
 import { refineBlueprint } from '../lib/refine';
-import { coerceBlueprintInput } from '../lib/normalizeBlueprint';
+import { coerceBlueprintInput, appendIntakeToIdea } from '../lib/normalizeBlueprint';
 import {
   resolveModelKey,
   resolveModelId,
@@ -293,15 +293,16 @@ router.post(
       return;
     }
 
-    const { idea, model, stack } = parseResult.data;
+    const { idea, model, stack, intake } = parseResult.data;
     if (!validateOptionalModel(res, model)) return;
+    const promptIdea = appendIntakeToIdea(idea, intake);
     const userId = req.user!.userId;
     console.log(`[Blueprint] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
 
     let reservedDate: string | null = null;
     try {
       reservedDate = await reservePremiumUsageIfNeeded(userId, model);
-      const blueprint = await runAgenticBlueprintPipeline(idea, model, undefined, stack);
+      const blueprint = await runAgenticBlueprintPipeline(promptIdea, model, undefined, stack);
       const id = await saveBlueprint(idea, attachModelMeta(blueprint, model), userId, false);
       console.log(`[Blueprint] Success: ${blueprint.appName} (id: ${id})`);
       console.log('--- GENERATED BLUEPRINT LAYOUT ---', { id, layoutParadigm: blueprint.layoutParadigm, productArchetype: blueprint.productArchetype });
@@ -331,8 +332,9 @@ router.post('/generate-stream', requireAuth, blueprintLimiter, async (req: Reque
     return;
   }
 
-  const { idea, model, stack } = parseResult.data;
+  const { idea, model, stack, intake } = parseResult.data;
   if (!validateOptionalModel(res, model)) return;
+  const promptIdea = appendIntakeToIdea(idea, intake);
   const userId = req.user!.userId;
   console.log(`[Blueprint:stream] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
 
@@ -340,7 +342,7 @@ router.post('/generate-stream', requireAuth, blueprintLimiter, async (req: Reque
   try {
     reservedDate = await reservePremiumUsageIfNeeded(userId, model);
     req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
-    const blueprint = await generateBlueprintAgentic(idea, res, model, stack);
+    const blueprint = await generateBlueprintAgentic(promptIdea, res, model, stack);
 
     // Unconditional DB persistence: generated blueprint specs are always preserved
     try {

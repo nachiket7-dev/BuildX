@@ -1,4 +1,4 @@
-import { Blueprint, BlueprintSchema, type BuildTask, type UserStory } from './types';
+import { Blueprint, BlueprintSchema, type BuildTask, type IntakeAnswers, type UserStory } from './types';
 import { generateMonorepoFiles } from './scaffold';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 
@@ -625,4 +625,16 @@ export function coerceBlueprintInput(
   const withFallbacks = applyBlueprintFallbacks(partial, options);
   const result = BlueprintSchema.safeParse(withFallbacks);
   return result.success ? result.data : withFallbacks;
+}
+
+/** Merge optional intake clarifying answers into the generation prompt text without altering saved raw idea text. */
+export function appendIntakeToIdea(idea: string, intake?: IntakeAnswers): string {
+  const base = (idea || '').trim();
+  if (!intake) return base;
+  const parts: string[] = [];
+  if (intake.audience?.trim()) parts.push(`Target users & roles: ${intake.audience.trim()}`);
+  if (intake.scope?.trim()) parts.push(`MVP scope & constraints: ${intake.scope.trim()}`);
+  if (intake.integrations?.trim()) parts.push(`Must-have integrations: ${intake.integrations.trim()}`);
+  if (parts.length === 0) return base;
+  return `${base}\n\nClarifying Intake Context:\n- ${parts.join('\n- ')}`;
 }

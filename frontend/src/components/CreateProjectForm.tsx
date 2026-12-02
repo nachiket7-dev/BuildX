@@ -4,23 +4,25 @@ import { ArrowUpRight, Layers, Check } from "./ui/icons";
 import { ModelSelectorPill } from "./ModelSelectorPill";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { EXAMPLE_IDEAS } from "../lib/utils";
-import type { StackSpec } from "../lib/types";
+import type { IntakeAnswers, StackSpec } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
 import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
 import { Modal } from "./ui/Modal";
 import { StudioBlueprint, STACK_LABELS } from "./StudioBlueprint";
 import { SegmentedControl } from "./ui/SegmentedControl";
 const DRAFT_KEY = "buildx_create_draft";
+export const MAX_IDEA_CHARS = 5000;
 const defaults: StackSpec = {
   framework: "next",
   db: "postgres",
   auth: "clerk",
 };
-function readDraft(): { idea: string; stack: StackSpec } {
+function readDraft(): { idea: string; stack: StackSpec; intake: IntakeAnswers } {
   try {
     const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || "{}");
     return {
-      idea: typeof d.idea === "string" ? d.idea : "",
+      idea: typeof d.idea === "string" ? d.idea.slice(0, MAX_IDEA_CHARS) : "",
       stack: {
         framework: ["next", "express", "fastify"].includes(d.stack?.framework)
           ? d.stack.framework
@@ -32,21 +34,27 @@ function readDraft(): { idea: string; stack: StackSpec } {
           ? d.stack.auth
           : defaults.auth,
       },
+      intake: {
+        audience: typeof d.intake?.audience === "string" ? d.intake.audience : "",
+        scope: typeof d.intake?.scope === "string" ? d.intake.scope : "",
+        integrations: typeof d.intake?.integrations === "string" ? d.intake.integrations : "",
+      },
     };
   } catch {
-    return { idea: "", stack: defaults };
+    return { idea: "", stack: defaults, intake: { audience: "", scope: "", integrations: "" } };
   }
 }
 export function CreateProjectForm({
   onGenerate,
   isLoading,
 }: {
-  onGenerate: (idea: string, stack?: StackSpec) => void;
+  onGenerate: (idea: string, stack?: StackSpec, intake?: IntakeAnswers) => void;
   isLoading: boolean;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const [draft, setDraft] = useState(readDraft);
   const [configuring, setConfiguring] = useState(false);
+  const [clarifying, setClarifying] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const reducedMotion = useReducedMotion();
   const lock = useRef(false);
@@ -112,19 +120,40 @@ export function CreateProjectForm({
   useEffect(() => {
     if (!isLoading) lock.current = false;
   }, [isLoading]);
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    setSubmitted(true);
-    if (draft.idea.trim().length < 10 || isLoading || lock.current) return;
+  function startGeneration(intakeAnswers?: IntakeAnswers) {
+    if (draft.idea.trim().length < 10 || draft.idea.trim().length > MAX_IDEA_CHARS || isLoading || lock.current) return;
     if (!user) {
       navigate("/login", { state: { from: "/create" } });
       return;
     }
     if (!authReady) return;
+    setClarifying(false);
     lock.current = true;
-    onGenerate(draft.idea.trim(), draft.stack);
+    const cleaned: IntakeAnswers | undefined = intakeAnswers
+      ? {
+          ...(intakeAnswers.audience?.trim() ? { audience: intakeAnswers.audience.trim() } : {}),
+          ...(intakeAnswers.scope?.trim() ? { scope: intakeAnswers.scope.trim() } : {}),
+          ...(intakeAnswers.integrations?.trim() ? { integrations: intakeAnswers.integrations.trim() } : {}),
+        }
+      : undefined;
+    const hasIntake = cleaned && (cleaned.audience || cleaned.scope || cleaned.integrations);
+    onGenerate(draft.idea.trim(), draft.stack, hasIntake ? cleaned : undefined);
   }
-  const invalid = submitted && draft.idea.trim().length < 10;
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    setSubmitted(true);
+    const trimmedLen = draft.idea.trim().length;
+    if (trimmedLen < 10 || trimmedLen > MAX_IDEA_CHARS || isLoading || lock.current) return;
+    if (!user) {
+      navigate("/login", { state: { from: "/create" } });
+      return;
+    }
+    if (!authReady) return;
+    setClarifying(true);
+  }
+  const trimmedLen = draft.idea.trim().length;
+  const tooLong = trimmedLen > MAX_IDEA_CHARS;
+  const invalid = submitted && (trimmedLen < 10 || tooLong);
   return (
     <section className="creation-studio">
       <div className="studio-intro">
@@ -162,7 +191,7 @@ export function CreateProjectForm({
               }
               placeholder="An idea, a problem, a possibility…"
               rows={3}
-              maxLength={10000}
+              maxLength={MAX_IDEA_CHARS}
               disabled={isLoading}
               aria-invalid={invalid}
               aria-describedby="project-idea-help"
@@ -171,16 +200,20 @@ export function CreateProjectForm({
               }}
             />
             <div className="studio-composer-footer">
-              {draft.idea.trim().length >= 10 ? (
-                <span className="studio-draft studio-draft--ready">
-                  <Check size={12} aria-hidden="true" /> Ready · {draft.idea.trim().length} chars saved
+              {tooLong ? (
+                <span className="studio-draft text-red-400">
+                  {trimmedLen.toLocaleString()} / {MAX_IDEA_CHARS.toLocaleString()} chars · too long
                 </span>
-              ) : draft.idea.trim().length > 0 ? (
+              ) : trimmedLen >= 10 ? (
+                <span className="studio-draft studio-draft--ready">
+                  <Check size={12} aria-hidden="true" /> Ready · {trimmedLen.toLocaleString()} / {MAX_IDEA_CHARS.toLocaleString()} chars
+                </span>
+              ) : trimmedLen > 0 ? (
                 <span className="studio-draft">
-                  {10 - draft.idea.trim().length} more {10 - draft.idea.trim().length === 1 ? "character" : "characters"} to build
+                  {10 - trimmedLen} more {10 - trimmedLen === 1 ? "character" : "characters"} · {trimmedLen} / {MAX_IDEA_CHARS.toLocaleString()}
                 </span>
               ) : (
-                <span aria-hidden="true" />
+                <span className="studio-draft">0 / {MAX_IDEA_CHARS.toLocaleString()} chars</span>
               )}
               <Button
                 type="submit"
@@ -199,9 +232,11 @@ export function CreateProjectForm({
             id="project-idea-help"
             className={`studio-input-help ${invalid ? "studio-input-help--error" : ""}`}
           >
-            {invalid
-              ? "Add a little more detail—at least 10 characters."
-              : "Describe who it’s for and what it should do. ⌘ / Ctrl + Enter to send."}
+            {tooLong
+              ? `Keep your idea under ${MAX_IDEA_CHARS.toLocaleString()} characters.`
+              : invalid
+                ? "Add a little more detail—at least 10 characters."
+                : "Describe who it’s for and what it should do (up to 5,000 chars). ⌘ / Ctrl + Enter to continue."}
           </p>
           <div className="studio-controls-row">
             <button
@@ -367,6 +402,84 @@ export function CreateProjectForm({
         >
           Done <Check size={15} />
         </Button>
+      </Modal>
+      <Modal
+        isOpen={clarifying}
+        onClose={() => setClarifying(false)}
+        title="Sharpen your brief (optional)"
+        description="Answer up to three quick questions to guide user stories, MVP boundaries, and integrations—or skip straight to generation."
+        size="md"
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label htmlFor="intake-audience" className="block text-xs font-medium text-zinc-200">
+              1. Who are the primary users &amp; roles?
+            </label>
+            <Input
+              id="intake-audience"
+              value={draft.intake.audience || ""}
+              onChange={(e) =>
+                setDraft((d) => ({
+                  ...d,
+                  intake: { ...d.intake, audience: e.target.value },
+                }))
+              }
+              placeholder="e.g., Solo clinic admins, practitioners, and patients"
+              maxLength={500}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="intake-scope" className="block text-xs font-medium text-zinc-200">
+              2. What belongs in v1 vs later? (Scope &amp; constraints)
+            </label>
+            <Input
+              id="intake-scope"
+              value={draft.intake.scope || ""}
+              onChange={(e) =>
+                setDraft((d) => ({
+                  ...d,
+                  intake: { ...d.intake, scope: e.target.value },
+                }))
+              }
+              placeholder="e.g., Focus on booking & reminders; defer insurance billing"
+              maxLength={500}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="intake-integrations" className="block text-xs font-medium text-zinc-200">
+              3. Any must-have integrations or webhooks?
+            </label>
+            <Input
+              id="intake-integrations"
+              value={draft.intake.integrations || ""}
+              onChange={(e) =>
+                setDraft((d) => ({
+                  ...d,
+                  intake: { ...d.intake, integrations: e.target.value },
+                }))
+              }
+              placeholder="e.g., Stripe checkout, Resend email, Google Calendar"
+              maxLength={500}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => startGeneration(undefined)}
+            >
+              Skip and generate
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => startGeneration(draft.intake)}
+            >
+              Generate blueprint
+              <ArrowUpRight size={15} />
+            </Button>
+          </div>
+        </div>
       </Modal>
     </section>
   );

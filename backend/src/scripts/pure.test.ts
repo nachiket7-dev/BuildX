@@ -520,3 +520,35 @@ test('Task 6: specExports deterministically generate OpenAPI and SQL migration f
   assert.equal(monorepo['docs/openapi.json'], docs['docs/openapi.json']);
   assert.equal(monorepo['backend/migrations/0001_init.sql'], docs['backend/migrations/0001_init.sql']);
 });
+
+test('Task 7: BlueprintRequestSchema raises idea limit to 5000 chars and appendIntakeToIdea formats clarifying answers', async () => {
+  const { BlueprintRequestSchema, MAX_IDEA_LENGTH } = await import('../lib/types');
+  const { appendIntakeToIdea } = await import('../lib/normalizeBlueprint');
+
+  assert.equal(MAX_IDEA_LENGTH, 5000);
+  const okIdea = 'a'.repeat(5000);
+  const valid = BlueprintRequestSchema.safeParse({
+    idea: okIdea,
+    intake: {
+      audience: 'Clinic coordinators and patients',
+      scope: 'Appointments and reminders only',
+      integrations: 'Twilio SMS, Stripe',
+    },
+  });
+  assert.equal(valid.success, true);
+
+  const tooLong = BlueprintRequestSchema.safeParse({ idea: 'a'.repeat(5001) });
+  assert.equal(tooLong.success, false);
+
+  assert.equal(appendIntakeToIdea('Build an app'), 'Build an app');
+  assert.equal(appendIntakeToIdea('Build an app', { audience: '  ', scope: '' }), 'Build an app');
+  const enriched = appendIntakeToIdea('Build an app', {
+    audience: 'B2B teams',
+    scope: 'Core CRM only',
+    integrations: 'Slack webhooks',
+  });
+  assert.match(enriched, /Clarifying Intake Context:/);
+  assert.match(enriched, /Target users & roles: B2B teams/);
+  assert.match(enriched, /MVP scope & constraints: Core CRM only/);
+  assert.match(enriched, /Must-have integrations: Slack webhooks/);
+});

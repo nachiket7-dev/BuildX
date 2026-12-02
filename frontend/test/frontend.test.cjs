@@ -1506,3 +1506,26 @@ test('Task 6: landing copy avoids six-agent claim, Gallery/Output wire Fork, Cod
   assert.doesNotMatch(resolverSource, /^import\s+\{[^}]*\}\s+from\s+'\.\/materialIconMap'/m);
   assert.match(resolverSource, /import\('\.\/materialIconMap'\)/);
 });
+
+test('Task 7: CreateProjectForm raises limit to 5000 chars and includes optional clarifying intake with Skip and generate', () => {
+  const nodePath = require('node:path');
+  const { MAX_IDEA_CHARS } = require('../src/components/CreateProjectForm.tsx');
+  assert.equal(MAX_IDEA_CHARS, 5000);
+
+  const formSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'CreateProjectForm.tsx'),
+    'utf8',
+  );
+  assert.match(formSource, /Skip and generate/);
+  assert.match(formSource, /Sharpen your brief/);
+  assert.match(formSource, /id="intake-audience"/);
+  assert.match(formSource, /id="intake-scope"/);
+  assert.match(formSource, /id="intake-integrations"/);
+  assert.match(formSource, /maxLength=\{MAX_IDEA_CHARS\}/);
+
+  const apiSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'lib', 'api.ts'),
+    'utf8',
+  );
+  assert.match(apiSource, /intake\?: IntakeAnswers/);
+});

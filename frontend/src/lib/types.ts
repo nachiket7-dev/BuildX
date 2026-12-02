@@ -180,6 +180,12 @@ export interface AgentEvent {
   stage?: PipelineStage;
 }
 
+export interface IntakeAnswers {
+  audience?: string;
+  scope?: string;
+  integrations?: string;
+}
+
 // ─── Saved blueprint (with persistence metadata) ──────────
 export interface SavedBlueprint extends Blueprint {
   id: string;
