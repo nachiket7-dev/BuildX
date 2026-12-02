@@ -6,10 +6,12 @@ import {
   Copy,
   Github,
   Globe,
+  Terminal,
 } from './ui/icons';
 import type { Blueprint, SavedBlueprint } from "../lib/types";
 import {
   createBlueprintPreviewLink,
+  downloadAgentExportZip,
   downloadBlueprintZip,
   exportBlueprintToGithub,
   fetchBlueprint,
@@ -26,7 +28,7 @@ interface DeployModalProps {
   blueprint?: Blueprint;
   initialTarget?: ExportTarget;
 }
-export type ExportTarget = "sandbox" | "github" | "zip";
+export type ExportTarget = "sandbox" | "github" | "zip" | "agent";
 type Target = ExportTarget;
 const targets = [
   {
@@ -46,6 +48,12 @@ const targets = [
     title: "Download source ZIP",
     description: "Download the saved project files for local development.",
     Icon: Archive,
+  },
+  {
+    id: "agent" as const,
+    title: "Export for AI coding agent",
+    description: "Download AGENTS.md, tasks.md checklist, and Cursor rules.",
+    Icon: Terminal,
   },
 ];
 export function DeployModal({
@@ -101,7 +109,7 @@ export function DeployModal({
     };
   }, [isOpen, blueprintId, initialTarget]);
   const permitted =
-    !!project && (selected === "zip" || (!!user && project.isOwner));
+    !!project && (selected === "zip" || selected === "agent" || (!!user && project.isOwner));
   async function run() {
     if (!permitted || !project || !blueprintId || operation.current) return;
     const ticket = request.current;
@@ -112,7 +120,8 @@ export function DeployModal({
     setNeedsGithub(false);
     try {
       let url = "";
-      if (target === "zip") await downloadBlueprintZip(blueprintId);
+      if (target === "zip") await downloadBlueprintZip(blueprintId, project);
+      else if (target === "agent") await downloadAgentExportZip(blueprintId, project);
       else if (target === "sandbox")
         url = await createBlueprintPreviewLink(blueprintId);
       else {
@@ -121,7 +130,7 @@ export function DeployModal({
           throw new Error("GitHub did not confirm the export.");
         url = response.repoUrl;
       }
-      if (target !== "zip" && !url)
+      if (target !== "zip" && target !== "agent" && !url)
         throw new Error("The server did not return a link. Please retry.");
       if (ticket === request.current) setResult({ target, url });
     } catch (err) {
@@ -164,9 +173,11 @@ export function DeployModal({
           <h3>
             {result.target === "zip"
               ? "Your ZIP download has started"
-              : result.target === "github"
-                ? "Your project was exported"
-                : "Your preview link is ready"}
+              : result.target === "agent"
+                ? "Your AI coding agent kit download has started"
+                : result.target === "github"
+                  ? "Your project was exported"
+                  : "Your preview link is ready"}
           </h3>
           {result.url && (
             <>

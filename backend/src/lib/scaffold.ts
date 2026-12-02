@@ -4,6 +4,7 @@ import archiver from 'archiver';
 import { Response } from 'express';
 import type { Blueprint } from './types';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
+import { generateAgentExportFiles } from './agentExports';
 
 // ─── Helpers ───────────────────────────────────────────────
 
@@ -1968,13 +1969,28 @@ function looksLikeSql(code: string): boolean {
   return /\bCREATE\s+TABLE\b|\bALTER\s+TABLE\b|\bINSERT\s+INTO\b/i.test(code);
 }
 
-export function streamScaffoldZip(bp: Blueprint, res: Response, savedFiles?: Record<string, string>): void {
+export function streamScaffoldZip(
+  bp: Blueprint,
+  res: Response,
+  savedFiles?: Record<string, string>,
+  options?: { mode?: 'full' | 'agent' },
+): void {
+  const mode = options?.mode === 'agent' ? 'agent' : 'full';
+  const slug = toKebabCase(bp.appName).replace(/[^a-z0-9-]/g, '') || 'project';
+  const filename = mode === 'agent' ? `${slug}-agent-kit.zip` : `${slug}-scaffold.zip`;
+  const filesMap =
+    mode === 'agent'
+      ? generateAgentExportFiles(bp)
+      : savedFiles
+        ? { ...generateAgentExportFiles(bp), ...savedFiles }
+        : generateMonorepoFiles(bp);
+
   res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${toKebabCase(bp.appName).replace(/[^a-z0-9-]/g, '') || 'project'}-scaffold.zip"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   const archive = archiver('zip', { zlib: { level: 6 } });
   archive.on('error', () => res.destroy());
   archive.pipe(res);
-  for (const [name, content] of Object.entries(savedFiles || generateMonorepoFiles(bp))) {
+  for (const [name, content] of Object.entries(filesMap)) {
     if (!name || name.startsWith('/') || name.includes('\\') || name.split('/').includes('..')) continue;
     archive.append(content, { name });
   }
@@ -1985,11 +2001,12 @@ export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
   const files: Record<string, string> = {};
   const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
 
-  // ─── Root files ────────────────────────────────────────
+  // ─── Root & AI Agent files ─────────────────────────────
   files['package.json'] = generateRootPackageJson(bp);
   files['docker-compose.yml'] = generateDockerCompose(bp);
   files['README.md'] = generateReadme(bp);
   files['.gitignore'] = generateGitignore();
+  Object.assign(files, generateAgentExportFiles(bp));
 
   // ─── Backend ───────────────────────────────────────────
   files['backend/package.json'] = generateBackendPackageJson(bp);

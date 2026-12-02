@@ -1336,3 +1336,14 @@ test('Task 1: PlanPanel and EffortPanel render stories, tasks, assumptions, and 
   assert.match(plannedMarkup, /Require Stripe webhooks on launch\?/);
   assert.match(plannedMarkup, /T-1: Build invoice API &amp; table \(8h\)/);
 });
+
+test('Task 2: DeployModal and api.ts expose AI coding agent export option', () => {
+  const path = require('node:path');
+  const deploySrc = fs.readFileSync(path.resolve(__dirname, '../src/components/DeployModal.tsx'), 'utf8');
+  const apiSrc = fs.readFileSync(path.resolve(__dirname, '../src/lib/api.ts'), 'utf8');
+  assert.match(deploySrc, /id:\s*"agent"/);
+  assert.match(deploySrc, /Export for AI coding agent/);
+  assert.match(deploySrc, /downloadAgentExportZip/);
+  assert.match(apiSrc, /export async function downloadAgentExportZip/);
+  assert.match(apiSrc, /params\.set\('mode',\s*'agent'\)/);
+});

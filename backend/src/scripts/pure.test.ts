@@ -410,3 +410,38 @@ test('coerceBlueprintInput handles legacy blueprints and malformed Plan fields c
   assert.deepEqual(normalized.assumptions, ['Single org per user', '42']);
   assert.deepEqual(normalized.openQuestions, ['Require SSO on day one?']);
 });
+
+test('Task 2: agent exports deterministically generate AGENTS.md, tasks.md, and Cursor rules without secrets', async () => {
+  const { generateAgentExportFiles } = await import('../lib/agentExports');
+  const bp = coerceBlueprintInput({
+    appName: 'TaskFlow',
+    description: 'Team task workspace',
+    targetUsers: 'Product teams',
+    complexity: 'Medium',
+    stack: { framework: 'express', db: 'supabase', auth: 'jwt' },
+    features: { authentication: ['JWT login'], core: ['Task boards'], admin: [], optional: [] },
+    schema: [{ table: 'tasks', columns: [{ name: 'id', type: 'UUID', note: 'PK' }, { name: 'title', type: 'TEXT' }] }],
+    endpoints: [{ method: 'POST', path: '/api/tasks', description: 'Create task', auth: true }],
+    screens: [{ name: 'Board', icon: 'layout', components: 'Kanban grid' }],
+    tasks: [
+      { id: 'T-1', title: 'Add tasks table', phase: 'Backend', estimatedHours: 3, dependencies: [], tableRefs: ['tasks'], endpointRefs: ['/api/tasks'] },
+    ],
+    assumptions: ['Single workspace per team'],
+  }, { skipScaffoldRegen: true });
+
+  const agentFiles = generateAgentExportFiles(bp);
+  const agentFilesAgain = generateAgentExportFiles(bp);
+  assert.deepEqual(agentFiles, agentFilesAgain);
+
+  assert.ok(agentFiles['AGENTS.md'].includes('TaskFlow'));
+  assert.ok(agentFiles['AGENTS.md'].includes('/api/tasks'));
+  assert.ok(agentFiles['AGENTS.md'].includes('Row Level Security'));
+  assert.ok(agentFiles['tasks.md'].includes('- [ ] **T-1: Add tasks table**'));
+  assert.ok(agentFiles['.cursor/rules/project.mdc'].includes('TaskFlow'));
+  assert.doesNotMatch(JSON.stringify(agentFiles), /sk-[a-zA-Z0-9]{10,}|gho_[a-zA-Z0-9]{10,}|JWT_SECRET=/);
+
+  const monorepo = generateMonorepoFiles(bp);
+  assert.equal(monorepo['AGENTS.md'], agentFiles['AGENTS.md']);
+  assert.equal(monorepo['tasks.md'], agentFiles['tasks.md']);
+  assert.equal(monorepo['.cursor/rules/project.mdc'], agentFiles['.cursor/rules/project.mdc']);
+});

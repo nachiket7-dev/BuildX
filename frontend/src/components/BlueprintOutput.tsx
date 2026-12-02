@@ -14,6 +14,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Terminal,
 } from "./ui/icons";
 import type { Blueprint, TabId, PartialBlueprint } from "../lib/types";
 import { TabBar } from "./TabBar";
@@ -30,7 +31,7 @@ import {
 const DiagramsPanel = lazy(() =>
   import("./DiagramsPanel").then((m) => ({ default: m.DiagramsPanel })),
 );
-import { getAuthHeaders, regenerateBlueprintStream } from "../lib/api";
+import { getAuthHeaders, regenerateBlueprintStream, downloadAgentExportZip } from "../lib/api";
 import { useAuth } from "../hooks/useAuth";
 import { useVisibilityMutation } from "../hooks/useBlueprints";
 import { useToast } from "../hooks/useToast";
@@ -559,6 +560,18 @@ export function BlueprintOutput({
                       : "Download project",
                     icon: <Download size={15} />,
                     onClick: handleDownload,
+                    disabled: downloading,
+                  },
+                  {
+                    label: "Export for AI agent",
+                    icon: <Terminal size={15} />,
+                    onClick: () => {
+                      void downloadAgentExportZip(blueprintId ?? undefined, blueprint)
+                        .then(() => toast("Agent kit ZIP downloaded", "success"))
+                        .catch((err: unknown) =>
+                          toast(err instanceof Error ? err.message : "Agent export failed", "error"),
+                        );
+                    },
                     disabled: downloading,
                   },
                   ...(isOwner

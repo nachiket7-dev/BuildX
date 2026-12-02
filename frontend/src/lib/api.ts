@@ -352,10 +352,16 @@ export async function exportBlueprintToGithub(
 /**
  * Trigger backend zip scaffold generation and trigger browser download
  */
-export async function downloadBlueprintZip(blueprintId?: string, blueprint?: Blueprint): Promise<void> {
-  const url = blueprintId
-    ? `${BASE_URL}/api/blueprint/export?id=${encodeURIComponent(blueprintId)}`
-    : `${BASE_URL}/api/blueprint/export`;
+export async function downloadBlueprintZip(
+  blueprintId?: string,
+  blueprint?: Blueprint,
+  mode: 'full' | 'agent' = 'full',
+): Promise<void> {
+  const params = new URLSearchParams();
+  if (blueprintId) params.set('id', blueprintId);
+  if (mode === 'agent') params.set('mode', 'agent');
+  const query = params.toString();
+  const url = query ? `${BASE_URL}/api/blueprint/export?${query}` : `${BASE_URL}/api/blueprint/export`;
 
   const headers = getAuthHeaders();
   const options: RequestInit = {
@@ -383,11 +389,16 @@ export async function downloadBlueprintZip(blueprintId?: string, blueprint?: Blu
   const downloadUrl = window.URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = downloadUrl;
-  a.download = `${(blueprint?.appName ?? 'buildx-scaffold').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.zip`;
+  const slug = (blueprint?.appName ?? 'buildx-scaffold').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  a.download = mode === 'agent' ? `${slug}-agent-kit.zip` : `${slug}.zip`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.URL.revokeObjectURL(downloadUrl);
+}
+
+export async function downloadAgentExportZip(blueprintId?: string, blueprint?: Blueprint): Promise<void> {
+  return downloadBlueprintZip(blueprintId, blueprint, 'agent');
 }
 
 export interface LlmProviderHealth {

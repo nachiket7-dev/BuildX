@@ -22,6 +22,7 @@ import {
 } from '../lib/db';
 import { sendSSE, endSSE } from '../lib/stream';
 import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
+import { generateAgentExportFiles } from '../lib/agentExports';
 import { refineBlueprint } from '../lib/refine';
 import { coerceBlueprintInput } from '../lib/normalizeBlueprint';
 import {
@@ -426,6 +427,7 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
   try {
     const userId = req.user?.userId || '';
     const id = req.query.id as string | undefined;
+    const mode = req.query.mode === 'agent' ? 'agent' : 'full';
 
     if (id) {
       if (!validateBlueprintId(id)) {
@@ -437,11 +439,16 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
         res.status(404).json({ error: 'Blueprint not found' });
         return;
       }
-      console.log(`[Scaffold] Exporting blueprint ${id}: ${result.parsedBlueprint.appName}`);
+      console.log(`[Scaffold] Exporting blueprint ${id} (mode=${mode}): ${result.parsedBlueprint.appName}`);
       const isOwner = Boolean(userId && result.userId === userId);
-      const rawFiles = await getBlueprintFiles(id);
+      const rawFiles = mode === 'agent' ? [] : await getBlueprintFiles(id);
       const savedFiles = isOwner ? rawFiles : rawFiles.filter(f => isPublicSafeFile(f.path));
-      streamScaffoldZip(result.parsedBlueprint, res, savedFiles.length ? Object.fromEntries(savedFiles.map(f => [f.path, f.content])) : undefined);
+      streamScaffoldZip(
+        result.parsedBlueprint,
+        res,
+        savedFiles.length ? Object.fromEntries(savedFiles.map(f => [f.path, f.content])) : undefined,
+        { mode },
+      );
       return;
     }
 
@@ -453,8 +460,8 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
       return;
     }
 
-    console.log(`[Scaffold] Exporting blueprint: ${parseResult.data.appName}`);
-    streamScaffoldZip(parseResult.data, res);
+    console.log(`[Scaffold] Exporting blueprint (mode=${mode}): ${parseResult.data.appName}`);
+    streamScaffoldZip(parseResult.data, res, undefined, { mode });
   } catch (err) {
     console.error('[Scaffold] Error:', (err as Error).message);
     if (!res.headersSent) {
@@ -647,8 +654,10 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const commitData = await commitRes.json() as { tree: { sha: string } };
     const baseTreeSha = commitData.tree.sha;
 
-    // 4. Generate monorepo files dictionary
-    const files = exportFiles || generateMonorepoFiles(blueprint);
+    // 4. Generate monorepo files dictionary (always include agent-ready docs unless overridden)
+    const files = exportFiles
+      ? { ...generateAgentExportFiles(blueprint), ...exportFiles }
+      : generateMonorepoFiles(blueprint);
 
     // 5. Create a new Git Tree with all files
     const treeEntries = Object.entries(files).map(([filepath, content]) => ({
