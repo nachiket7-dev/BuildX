@@ -42,3 +42,4 @@ data/
 # BuildX Temporary Files
 scratch/
 skills-lock.json
+frontend/public/preview-runtime/
