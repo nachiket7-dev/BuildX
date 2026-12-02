@@ -43,3 +43,5 @@ data/
 scratch/
 skills-lock.json
 frontend/public/preview-runtime/
+test-results/
+playwright-report/

@@ -1529,3 +1529,37 @@ test('Task 7: CreateProjectForm raises limit to 5000 chars and includes optional
   );
   assert.match(apiSource, /intake\?: IntakeAnswers/);
 });
+
+test('Task 8: Open Graph social preview metadata and Phone Studio read-only blueprint + chat layout exist', () => {
+  const nodePath = require('node:path');
+  const indexHtml = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'index.html'),
+    'utf8',
+  );
+  assert.match(indexHtml, /property="og:title"/);
+  assert.match(indexHtml, /property="og:description"/);
+  assert.match(indexHtml, /name="twitter:card"/);
+
+  const pageHeadSrc = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'PageHead.tsx'),
+    'utf8',
+  );
+  assert.match(pageHeadSrc, /og:title/);
+  assert.match(pageHeadSrc, /og:description/);
+  assert.match(pageHeadSrc, /og:url/);
+
+  const bpPageSrc = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintPage.tsx'),
+    'utf8',
+  );
+  assert.match(bpPageSrc, /Public Blueprint/);
+  assert.match(bpPageSrc, /ogType=\{activeBlueprint \? 'article' : 'website'\}/);
+
+  const agentPageSrc = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'AgentPage.tsx'),
+    'utf8',
+  );
+  assert.match(agentPageSrc, /isPhoneLayout = useMediaQuery\('\(max-width: 767px\)'\)/);
+  assert.match(agentPageSrc, /agent-workspace--phone/);
+  assert.match(agentPageSrc, /Read-only mobile blueprint view \+ agent chat/);
+});

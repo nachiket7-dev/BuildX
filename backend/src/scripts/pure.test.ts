@@ -552,3 +552,55 @@ test('Task 7: BlueprintRequestSchema raises idea limit to 5000 chars and appendI
   assert.match(enriched, /MVP scope & constraints: Core CRM only/);
   assert.match(enriched, /Must-have integrations: Slack webhooks/);
 });
+
+test('Task 8: specExports deterministically generate Prisma schema and Postman v2.1 collection', async () => {
+  const { generatePrismaSchema, generatePostmanCollection, generateSpecDocFiles } = await import('../lib/specExports');
+  const bp = coerceBlueprintInput({
+    appName: 'TrackFlow',
+    description: 'Order tracking API',
+    targetUsers: 'Ops teams',
+    stack: { framework: 'express', db: 'postgres', auth: 'jwt' },
+    features: { authentication: ['JWT'], core: ['Orders'], admin: [], optional: [] },
+    schema: [
+      {
+        table: 'orders',
+        columns: [
+          { name: 'id', type: 'UUID PRIMARY KEY' },
+          { name: 'tracking_code', type: 'TEXT NOT NULL UNIQUE' },
+          { name: 'total_amount', type: 'NUMERIC NOT NULL' },
+          { name: 'created_at', type: 'TIMESTAMP NOT NULL' },
+        ],
+      },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/orders/:orderId', description: 'Fetch single order', auth: true },
+      { method: 'POST', path: '/api/orders', description: 'Create order', auth: true },
+    ],
+    screens: [{ name: 'Orders', icon: 'layout', components: 'Table' }],
+  }, { skipScaffoldRegen: true });
+
+  const prisma = generatePrismaSchema(bp);
+  assert.match(prisma, /provider = "postgresql"/);
+  assert.match(prisma, /model Orders \{/);
+  assert.match(prisma, /tracking_code String @unique/);
+  assert.match(prisma, /total_amount Float/);
+  assert.match(prisma, /created_at DateTime @default\(now\(\)\)/);
+
+  const postmanRaw = generatePostmanCollection(bp);
+  const postman = JSON.parse(postmanRaw) as {
+    info: { name: string; schema: string };
+    item: Array<{ request: { method: string; auth?: { type: string }; body?: { mode: string }; url: { raw: string } } }>;
+  };
+  assert.equal(postman.info.name, 'TrackFlow Collection');
+  assert.match(postman.info.schema, /v2\.1\.0\/collection\.json/);
+  assert.equal(postman.item.length, 2);
+  assert.equal(postman.item[0].request.url.raw, '{{baseUrl}}/api/orders/:orderId');
+  assert.equal(postman.item[0].request.auth?.type, 'bearer');
+  assert.equal(postman.item[1].request.method, 'POST');
+  assert.equal(postman.item[1].request.body?.mode, 'raw');
+
+  const docs = generateSpecDocFiles(bp);
+  const monorepo = generateMonorepoFiles(bp);
+  assert.equal(monorepo['prisma/schema.prisma'], docs['prisma/schema.prisma']);
+  assert.equal(monorepo['docs/postman_collection.json'], docs['docs/postman_collection.json']);
+});

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { useParams, useNavigate, useOutletContext } from 'react-router-dom';
+import { Link, useParams, useNavigate, useOutletContext } from 'react-router-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { Drawer } from 'vaul';
@@ -130,8 +130,10 @@ export function AgentPage() {
   const { loadVFS } = vfs;
   const { onDeploy } = useOutletContext<AppShellOutletContext>();
   const desktopWorkspace = useMediaQuery('(min-width: 1024px)');
+  const isPhoneLayout = useMediaQuery('(max-width: 767px)');
   const fileSave = useFileSave(id, vfs.updateFile);
   const [surface, setSurface] = useState<'files' | 'code' | 'preview' | 'agent'>('code');
+  const [phoneSurface, setPhoneSurface] = useState<'blueprint' | 'chat'>('blueprint');
   const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
   const [blueprintDrawerOpen, setBlueprintDrawerOpen] = useState(false);
 
@@ -1489,7 +1491,117 @@ export function AgentPage() {
     </main>
   );
 
-  // ── Active workspace: Studio 3-Column IDE (Desktop Resizable / Mobile Switcher) ─
+  // ── Active workspace: Phone (Read-Only Blueprint + Chat) / Tablet / Desktop 3-Column IDE ─
+  if (isPhoneLayout) {
+    return (
+      <div className="agent-workspace agent-workspace--phone w-full h-full overflow-hidden flex flex-col text-white relative font-sans">
+        <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-surface-1 shrink-0">
+          <span className="text-xs font-semibold text-white truncate">
+            {appName || blueprint?.appName || 'Studio Workspace'}
+          </span>
+          {id && (
+            <Link
+              to={`/blueprint/${id}`}
+              className="text-[11px] font-mono text-indigo-300 hover:text-indigo-200 shrink-0"
+            >
+              Full spec
+            </Link>
+          )}
+        </div>
+        <nav className="agent-mobile-panels" aria-label="Phone studio views">
+          <button
+            type="button"
+            aria-pressed={phoneSurface === 'blueprint'}
+            onClick={() => setPhoneSurface('blueprint')}
+          >
+            Blueprint
+          </button>
+          <button
+            type="button"
+            aria-pressed={phoneSurface === 'chat'}
+            onClick={() => setPhoneSurface('chat')}
+          >
+            Chat
+          </button>
+        </nav>
+        {phoneSurface === 'blueprint' ? (
+          <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 space-y-4">
+            <p className="text-[11px] font-mono text-zinc-400 bg-surface-1 border border-default rounded-lg px-3 py-2">
+              Read-only mobile blueprint view + agent chat. Open on tablet or desktop (≥768px) for the full code IDE.
+            </p>
+            {blueprint ? (
+              <>
+                <div className="space-y-1.5">
+                  <h2 className="text-sm font-semibold text-white">{blueprint.appName}</h2>
+                  <p className="text-xs text-zinc-300 leading-relaxed">{blueprint.description}</p>
+                  {blueprint.architecture && (
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono text-indigo-200">
+                      <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.frontend}</span>
+                      <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.backend}</span>
+                      <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.database}</span>
+                    </div>
+                  )}
+                </div>
+                {(blueprint.features?.core?.length ?? 0) > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                      Core Features ({blueprint.features.core.length})
+                    </h3>
+                    <ul className="space-y-1 text-xs text-zinc-200">
+                      {blueprint.features.core.map((f, idx) => (
+                        <li key={idx} className="px-2.5 py-1.5 rounded bg-surface-1 border border-default">
+                          {f}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+                {(blueprint.schema?.length ?? 0) > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                      Tables ({blueprint.schema.length})
+                    </h3>
+                    <div className="space-y-2">
+                      {blueprint.schema.map((t) => (
+                        <div key={t.table} className="p-2.5 rounded-lg bg-surface-1 border border-default">
+                          <div className="text-xs font-mono font-semibold text-white">{t.table}</div>
+                          <div className="mt-1 text-[11px] font-mono text-zinc-400 break-words">
+                            {(t.columns || []).map((c) => c.name).join(', ')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {(blueprint.endpoints?.length ?? 0) > 0 && (
+                  <section className="space-y-1.5">
+                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                      Endpoints ({blueprint.endpoints.length})
+                    </h3>
+                    <div className="space-y-1.5">
+                      {blueprint.endpoints.map((ep, idx) => (
+                        <div key={idx} className="p-2 rounded-lg bg-surface-1 border border-default text-xs font-mono break-all">
+                          <span className="text-indigo-300 font-semibold mr-2">{ep.method}</span>
+                          <span className="text-zinc-100">{ep.path}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-zinc-400">Loading blueprint details…</p>
+            )}
+          </main>
+        ) : (
+          <div className="workspace-panels flex-1 min-h-0 flex flex-col w-full overflow-hidden" data-surface="agent">
+            {agentPanelContent}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="agent-workspace w-full h-full overflow-hidden flex flex-col text-white relative font-sans">
       <nav className="agent-mobile-panels" aria-label="Workspace panels">

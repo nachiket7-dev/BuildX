@@ -280,8 +280,18 @@ export function BlueprintPage() {
   return (
     <>
       <PageHead
-        title={activeBlueprint?.appName}
+        title={
+          activeBlueprint
+            ? `${activeBlueprint.appName}${savedMeta?.isPublic ? ' — Public Blueprint' : ''}`
+            : undefined
+        }
         description={activeBlueprint?.description}
+        ogType={activeBlueprint ? 'article' : 'website'}
+        ogUrl={
+          effectiveId && typeof window !== 'undefined'
+            ? `${window.location.origin}/blueprint/${effectiveId}`
+            : undefined
+        }
       />
 
       {error && (
