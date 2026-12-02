@@ -767,6 +767,17 @@ router.post('/check-github-repo', requireAuth, async (req: Request, res: Respons
   try {
     const { githubUrl, appName, id: blueprintId } = req.body;
     const userId = req.user!.userId;
+    if (blueprintId !== undefined && blueprintId !== null && blueprintId !== '') {
+      if (typeof blueprintId !== 'string' || !validateBlueprintId(blueprintId)) {
+        res.status(400).json({ error: 'Invalid blueprint ID' });
+        return;
+      }
+      const owned = await getBlueprintOwnedByUser(blueprintId, userId);
+      if (!owned) {
+        res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+        return;
+      }
+    }
     const userRecord = await getUserById(userId);
     if (!userRecord || !userRecord.githubToken) {
       res.json({ exists: false });

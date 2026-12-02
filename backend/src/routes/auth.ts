@@ -11,7 +11,8 @@ import {
   getUserByGithubId,
   createGithubUser,
   linkUserGithub,
-  getChatMessages
+  getChatMessages,
+  getBlueprintOwnedByUser,
 } from '../lib/db';
 import { generateToken, requireAuth } from '../lib/auth';
 
@@ -287,6 +288,11 @@ router.get('/my-blueprints', requireAuth, async (req: Request, res: Response): P
 // ─────────────────────────────────────────────────────────────
 router.get('/chat/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
+    const owned = await getBlueprintOwnedByUser(req.params.id, req.user!.userId);
+    if (!owned) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
     const messages = await getChatMessages(req.params.id, req.user!.userId);
     res.json({ success: true, data: messages });
   } catch (err) {
