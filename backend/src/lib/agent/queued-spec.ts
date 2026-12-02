@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getBlueprintOwnedByUser, getUsageCount, assertWithinUsageLimit } from '../db';
+import { getBlueprintOwnedByUser, getUsageCount, assertWithinUsageLimit, insertBlueprintVersionInTx } from '../db';
 import { BlueprintSchema } from '../types';
 import { isPremiumModel, resolveModelId } from '../llm/router';
 import { acquireWorkspace } from './store';
@@ -43,6 +43,14 @@ export const queuedSpecHandler:JobHandler=async(job,context)=>{
      ON CONFLICT(user_id,model,date) DO UPDATE SET count=model_usage.count+1 WHERE model_usage.count<5 RETURNING count`,[job.owner_id,modelId]);
     if(!usage.rowCount)throw new Error('Daily model limit reached before completion');
    }
+   await insertBlueprintVersionInTx(
+    client,
+    job.workspace_id,
+    job.owner_id,
+    current.rows[0].blueprint,
+    job.kind==='regenerate' ? 'regenerate' : 'refine',
+    payload.prompt.slice(0, 160),
+   );
    await client.query('UPDATE blueprints SET blueprint=$1 WHERE id=$2 AND user_id=$3',[JSON.stringify(blueprint),job.workspace_id,job.owner_id]);
   }};
  }finally{await release();}

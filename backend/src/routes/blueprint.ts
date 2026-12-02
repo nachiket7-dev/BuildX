@@ -18,7 +18,9 @@ import {
   getBlueprintAny,
   getBlueprintFiles,
   getBlueprintFile,
-
+  listBlueprintVersions,
+  getBlueprintVersion,
+  restoreBlueprintVersion,
 } from '../lib/db';
 import { sendSSE, endSSE } from '../lib/stream';
 import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
@@ -890,7 +892,11 @@ router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: 
     const refinedWithModel = attachModelMeta(refined, model || sourceBlueprint.modelUsed);
 
     if (blueprintId) {
-      const saved = await updateBlueprintJson(blueprintId, userId, refinedWithModel, { expectedRaw });
+      const saved = await updateBlueprintJson(blueprintId, userId, refinedWithModel, {
+        expectedRaw,
+        versionSource: 'refine',
+        versionSummary: message.trim().slice(0, 160),
+      });
       if (!saved) {
         res.status(404).json({ error: 'Blueprint not found or not owned by you' });
         return;
@@ -941,7 +947,11 @@ router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Req
     }
 
     const blueprintWithModel = attachModelMeta(blueprint, model || existing.parsedBlueprint.modelUsed);
-    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, { expectedRaw: existing.blueprint });
+    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, {
+      expectedRaw: existing.blueprint,
+      versionSource: 'regenerate',
+      versionSummary: 'Regenerated specification from original idea',
+    });
     if (!saved) {
       await releaseReservedUsage(userId, model, reservedDate);
       if (!res.writableEnded) {
@@ -993,7 +1003,11 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
     }
 
     const blueprintWithModel = attachModelMeta(blueprint, model || existing.parsedBlueprint.modelUsed);
-    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, { expectedRaw: existing.blueprint });
+    const saved = await updateBlueprintJson(blueprintId, userId, blueprintWithModel, {
+      expectedRaw: existing.blueprint,
+      versionSource: 'regenerate',
+      versionSummary: 'Regenerated specification from original idea',
+    });
     if (!saved) {
       res.status(500).json({ error: 'Failed to save regenerated blueprint' });
       return;
@@ -1378,7 +1392,11 @@ router.post('/:id/refine', requireAuth, blueprintLimiter, async (req: Request, r
     const refined = await refineBlueprint(coerced, prompt.trim(), model);
     const refinedWithModel = attachModelMeta(refined, model || coerced.modelUsed);
 
-    const saved = await updateBlueprintJson(id, userId, refinedWithModel, { expectedRaw: stored.blueprint });
+    const saved = await updateBlueprintJson(id, userId, refinedWithModel, {
+      expectedRaw: stored.blueprint,
+      versionSource: 'refine',
+      versionSummary: prompt.trim().slice(0, 160),
+    });
     if (!saved) {
       res.status(404).json({ error: 'Blueprint not found or not owned by you' });
       return;
@@ -1389,6 +1407,62 @@ router.post('/:id/refine', requireAuth, blueprintLimiter, async (req: Request, r
   } catch (err) {
     await releaseReservedUsage(userId, model, reservedDate);
     handleRefineError(res, next, err, model, 'Refine/:id');
+  }
+});
+
+// ─── Version History Endpoints (owner-only) ─────────────────────────────────
+
+router.get('/:id/versions', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id } = req.params;
+    if (!validateBlueprintId(id)) {
+      res.status(400).json({ error: 'Invalid blueprint ID' });
+      return;
+    }
+    const versions = await listBlueprintVersions(id, req.user!.userId);
+    if (versions === null) {
+      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+      return;
+    }
+    res.json({ success: true, data: versions });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/:id/versions/:versionId', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id, versionId } = req.params;
+    if (!validateBlueprintId(id) || !validateBlueprintId(versionId)) {
+      res.status(400).json({ error: 'Invalid blueprint or version ID' });
+      return;
+    }
+    const detail = await getBlueprintVersion(id, versionId, req.user!.userId);
+    if (!detail) {
+      res.status(404).json({ error: 'Version not found or access denied' });
+      return;
+    }
+    res.json({ success: true, data: detail });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/versions/:versionId/restore', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { id, versionId } = req.params;
+    if (!validateBlueprintId(id) || !validateBlueprintId(versionId)) {
+      res.status(400).json({ error: 'Invalid blueprint or version ID' });
+      return;
+    }
+    const restored = await restoreBlueprintVersion(id, versionId, req.user!.userId);
+    if (!restored) {
+      res.status(404).json({ error: 'Version not found or access denied' });
+      return;
+    }
+    res.json({ success: true, data: restored });
+  } catch (err) {
+    next(err);
   }
 });
 

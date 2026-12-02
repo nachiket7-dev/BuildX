@@ -18,6 +18,7 @@ const EMPTY_LOCAL_DB: LocalDbSchema = {
   chat_messages: [],
   model_usage: [],
   blueprint_files: [],
+  blueprint_versions: [],
 };
 
 function isFallbackAllowed(): boolean {
@@ -37,6 +38,7 @@ interface LocalDbSchema {
   chat_messages: any[];
   model_usage: any[];
   blueprint_files: any[];
+  blueprint_versions?: any[];
 }
 
 function readLocalDb(): LocalDbSchema {
@@ -232,6 +234,17 @@ async function initDatabase(): Promise<void> {
             generated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
             UNIQUE (blueprint_id, file_path)
           );
+
+          CREATE TABLE IF NOT EXISTS blueprint_versions (
+            id             TEXT PRIMARY KEY,
+            blueprint_id   TEXT NOT NULL REFERENCES blueprints(id) ON DELETE CASCADE,
+            version_number INTEGER NOT NULL,
+            source         TEXT NOT NULL,
+            summary        TEXT,
+            blueprint      TEXT NOT NULL,
+            created_by     TEXT REFERENCES users(id),
+            created_at     TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+          );
         `);
 
         // Migration: add is_public column if it doesn't exist (for existing databases)
@@ -314,9 +327,10 @@ async function initDatabase(): Promise<void> {
             ALTER TABLE chat_messages ENABLE ROW LEVEL SECURITY;
             ALTER TABLE model_usage ENABLE ROW LEVEL SECURITY;
             ALTER TABLE blueprint_files ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE blueprint_versions ENABLE ROW LEVEL SECURITY;
 
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
-              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files FROM anon';
+              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files, blueprint_versions FROM anon';
             END IF;
 
             IF EXISTS (
@@ -324,8 +338,8 @@ async function initDatabase(): Promise<void> {
             ) AND EXISTS (
               SELECT 1 FROM pg_proc JOIN pg_namespace ON pg_proc.pronamespace = pg_namespace.oid WHERE pg_namespace.nspname = 'auth' AND pg_proc.proname = 'uid'
             ) THEN
-              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files FROM authenticated';
-              EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON blueprints, chat_messages, model_usage, blueprint_files TO authenticated';
+              EXECUTE 'REVOKE ALL ON blueprints, chat_messages, model_usage, blueprint_files, blueprint_versions FROM authenticated';
+              EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON blueprints, chat_messages, model_usage, blueprint_files, blueprint_versions TO authenticated';
 
               DROP POLICY IF EXISTS "Users can view accessible blueprints" ON blueprints;
               CREATE POLICY "Users can view accessible blueprints" ON blueprints FOR SELECT TO authenticated USING (auth.uid()::text = user_id OR is_public = true);
@@ -342,10 +356,13 @@ async function initDatabase(): Promise<void> {
               CREATE POLICY "Users can view accessible files" ON blueprint_files FOR SELECT TO authenticated USING (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND (b.user_id = auth.uid()::text OR b.is_public = true)));
               DROP POLICY IF EXISTS "Users can modify own files" ON blueprint_files;
               CREATE POLICY "Users can modify own files" ON blueprint_files FOR ALL TO authenticated USING (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND b.user_id = auth.uid()::text)) WITH CHECK (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_files.blueprint_id AND b.user_id = auth.uid()::text));
+
+              DROP POLICY IF EXISTS "Users own blueprint versions" ON blueprint_versions;
+              CREATE POLICY "Users own blueprint versions" ON blueprint_versions FOR ALL TO authenticated USING (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_versions.blueprint_id AND b.user_id = auth.uid()::text)) WITH CHECK (EXISTS (SELECT 1 FROM blueprints b WHERE b.id = blueprint_versions.blueprint_id AND b.user_id = auth.uid()::text));
             END IF;
 
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-              EXECUTE 'GRANT ALL ON blueprints, chat_messages, model_usage, blueprint_files TO service_role';
+              EXECUTE 'GRANT ALL ON blueprints, chat_messages, model_usage, blueprint_files, blueprint_versions TO service_role';
             END IF;
           END $$;
         `);
@@ -700,11 +717,59 @@ export async function getBlueprintOwnedByUser(
   return blueprint;
 }
 
+export interface BlueprintVersionMeta {
+  id: string;
+  blueprintId: string;
+  versionNumber: number;
+  source: string;
+  summary: string | null;
+  createdAt: string;
+}
+
+export interface BlueprintVersionDetail extends BlueprintVersionMeta {
+  blueprint: Blueprint;
+  rawBlueprint: string;
+}
+
+export async function insertBlueprintVersionInTx(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> },
+  blueprintId: string,
+  userId: string,
+  rawBlueprint: string,
+  source: string,
+  summary?: string,
+): Promise<BlueprintVersionMeta> {
+  const countRes = await client.query(
+    'SELECT COALESCE(MAX(version_number), 0) as max_v FROM blueprint_versions WHERE blueprint_id = $1',
+    [blueprintId],
+  );
+  const versionNumber = Number(countRes.rows[0]?.max_v ?? 0) + 1;
+  const versionId = generateId();
+  const createdAt = new Date().toISOString();
+  await client.query(
+    `INSERT INTO blueprint_versions (id, blueprint_id, version_number, source, summary, blueprint, created_by, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [versionId, blueprintId, versionNumber, source, summary ?? null, rawBlueprint, userId, createdAt],
+  );
+  return {
+    id: versionId,
+    blueprintId,
+    versionNumber,
+    source,
+    summary: summary ?? null,
+    createdAt,
+  };
+}
+
 export async function updateBlueprintJson(
   id: string,
   userId: string,
   blueprint: Blueprint,
-  options?: { expectedRaw?: string }
+  options?: {
+    expectedRaw?: string;
+    versionSource?: 'refine' | 'regenerate' | 'restore';
+    versionSummary?: string;
+  }
 ): Promise<boolean> {
   await ensureDb();
   const payload = JSON.stringify(blueprint);
@@ -712,6 +777,7 @@ export async function updateBlueprintJson(
   if (dbMode === 'fallback') {
     return withLocalDbLock(() => {
       const db = readLocalDb();
+      if (!db.blueprint_versions) db.blueprint_versions = [];
       const row = db.blueprints.find((b) => b.id === id && b.user_id === userId);
       if (!row) return false;
       if (options?.expectedRaw !== undefined && row.blueprint !== options.expectedRaw) {
@@ -720,13 +786,27 @@ export async function updateBlueprintJson(
           code: 'WORKSPACE_CONFLICT',
         });
       }
+      if (options?.versionSource && row.blueprint) {
+        const existingVersions = db.blueprint_versions.filter((v) => v.blueprint_id === id);
+        const nextVersion = existingVersions.reduce((m, v) => Math.max(m, Number(v.version_number) || 0), 0) + 1;
+        db.blueprint_versions.push({
+          id: generateId(),
+          blueprint_id: id,
+          version_number: nextVersion,
+          source: options.versionSource,
+          summary: options.versionSummary ?? null,
+          blueprint: row.blueprint,
+          created_by: userId,
+          created_at: new Date().toISOString(),
+        });
+      }
       row.blueprint = payload;
       writeLocalDb(db);
       return true;
     });
   }
 
-  if (options?.expectedRaw !== undefined) {
+  if (options?.expectedRaw !== undefined || options?.versionSource) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -738,12 +818,22 @@ export async function updateBlueprintJson(
         await client.query('ROLLBACK');
         return false;
       }
-      if (existing.rows[0].blueprint !== options.expectedRaw) {
+      if (options?.expectedRaw !== undefined && existing.rows[0].blueprint !== options.expectedRaw) {
         await client.query('ROLLBACK');
         throw Object.assign(new Error('Blueprint changed during update; reload before retrying.'), {
           status: 409,
           code: 'WORKSPACE_CONFLICT',
         });
+      }
+      if (options?.versionSource && existing.rows[0].blueprint) {
+        await insertBlueprintVersionInTx(
+          client,
+          id,
+          userId,
+          existing.rows[0].blueprint,
+          options.versionSource,
+          options.versionSummary,
+        );
       }
       await client.query(
         'UPDATE blueprints SET blueprint = $1 WHERE id = $2 AND user_id = $3',
@@ -764,6 +854,97 @@ export async function updateBlueprintJson(
     [payload, id, userId]
   );
   return (result.rowCount ?? 0) > 0;
+}
+
+export async function listBlueprintVersions(blueprintId: string, userId: string): Promise<BlueprintVersionMeta[] | null> {
+  await ensureDb();
+  const owned = await getBlueprintOwnedByUser(blueprintId, userId);
+  if (!owned) return null;
+
+  if (dbMode === 'fallback') {
+    const db = readLocalDb();
+    const list = (db.blueprint_versions || []).filter((v) => v.blueprint_id === blueprintId);
+    return list
+      .map((v) => ({
+        id: v.id,
+        blueprintId: v.blueprint_id,
+        versionNumber: Number(v.version_number) || 1,
+        source: String(v.source || 'refine'),
+        summary: v.summary ?? null,
+        createdAt: new Date(v.created_at).toISOString(),
+      }))
+      .sort((a, b) => b.versionNumber - a.versionNumber);
+  }
+
+  const result = await pool.query(
+    `SELECT id, blueprint_id as "blueprintId", version_number as "versionNumber", source, summary, created_at as "createdAt"
+     FROM blueprint_versions WHERE blueprint_id = $1 ORDER BY version_number DESC`,
+    [blueprintId],
+  );
+  return result.rows.map((r) => ({
+    ...r,
+    createdAt: new Date(r.createdAt).toISOString(),
+  }));
+}
+
+export async function getBlueprintVersion(
+  blueprintId: string,
+  versionId: string,
+  userId: string,
+): Promise<BlueprintVersionDetail | null> {
+  await ensureDb();
+  const owned = await getBlueprintOwnedByUser(blueprintId, userId);
+  if (!owned) return null;
+
+  if (dbMode === 'fallback') {
+    const db = readLocalDb();
+    const row = (db.blueprint_versions || []).find(
+      (v) => v.blueprint_id === blueprintId && v.id === versionId,
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      blueprintId: row.blueprint_id,
+      versionNumber: Number(row.version_number) || 1,
+      source: String(row.source || 'refine'),
+      summary: row.summary ?? null,
+      createdAt: new Date(row.created_at).toISOString(),
+      rawBlueprint: row.blueprint,
+      blueprint: parseBlueprintJson(row.blueprint, blueprintId),
+    };
+  }
+
+  const result = await pool.query(
+    `SELECT id, blueprint_id as "blueprintId", version_number as "versionNumber", source, summary, blueprint, created_at as "createdAt"
+     FROM blueprint_versions WHERE blueprint_id = $1 AND id = $2`,
+    [blueprintId, versionId],
+  );
+  if (result.rows.length === 0) return null;
+  const row = result.rows[0];
+  return {
+    id: row.id,
+    blueprintId: row.blueprintId,
+    versionNumber: Number(row.versionNumber) || 1,
+    source: String(row.source || 'refine'),
+    summary: row.summary ?? null,
+    createdAt: new Date(row.createdAt).toISOString(),
+    rawBlueprint: row.blueprint,
+    blueprint: parseBlueprintJson(row.blueprint, blueprintId),
+  };
+}
+
+export async function restoreBlueprintVersion(
+  blueprintId: string,
+  versionId: string,
+  userId: string,
+): Promise<Blueprint | null> {
+  const version = await getBlueprintVersion(blueprintId, versionId, userId);
+  if (!version) return null;
+  const ok = await updateBlueprintJson(blueprintId, userId, version.blueprint, {
+    versionSource: 'restore',
+    versionSummary: `Snapshot prior to restore to v${version.versionNumber}`,
+  });
+  return ok ? version.blueprint : null;
 }
 
 /** Atomically merge githubUrl onto an owned blueprint record without clobbering concurrent spec edits. */
@@ -1463,6 +1644,9 @@ export async function deleteBlueprint(id: string, userId: string): Promise<boole
       db.chat_messages = db.chat_messages.filter(m => m.blueprint_id !== id);
       if (db.blueprint_files) {
         db.blueprint_files = db.blueprint_files.filter(f => f.blueprint_id !== id);
+      }
+      if (db.blueprint_versions) {
+        db.blueprint_versions = db.blueprint_versions.filter(v => v.blueprint_id !== id);
       }
       writeLocalDb(db);
       return true;

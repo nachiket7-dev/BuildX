@@ -6,6 +6,7 @@ import { Link } from "react-router-dom";
 import {
   Check,
   ChevronDown,
+  Clock,
   Code2,
   Download,
   Globe,
@@ -33,6 +34,9 @@ import {
 import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
 const DiagramsPanel = lazy(() =>
   import("./DiagramsPanel").then((m) => ({ default: m.DiagramsPanel })),
+);
+const BlueprintHistoryModal = lazy(() =>
+  import("./BlueprintHistoryModal").then((m) => ({ default: m.BlueprintHistoryModal })),
 );
 import { getAuthHeaders, regenerateBlueprintStream, downloadAgentExportZip } from "../lib/api";
 import { useAuth } from "../hooks/useAuth";
@@ -112,6 +116,7 @@ export function BlueprintOutput({
   const sectionRef = useRef<HTMLElement>(null);
   const [repoExists, setRepoExists] = useState<boolean | null>(null);
   const [checkingRepo, setCheckingRepo] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const consistencyReport = analyzeBlueprintConsistency(blueprint);
 
   useEffect(() => {
@@ -624,6 +629,11 @@ export function BlueprintOutput({
                                 onClick: handleRegenerate,
                                 disabled: regenerating,
                               },
+                              {
+                                label: "Version history",
+                                icon: <Clock size={15} />,
+                                onClick: () => setHistoryOpen(true),
+                              },
                             ]
                           : []),
                       ]
@@ -721,6 +731,20 @@ export function BlueprintOutput({
             onClear={refinement.onClear}
             onStop={refinement.onStop}
           />
+        )}
+        {blueprintId && isOwner && historyOpen && (
+          <Suspense fallback={null}>
+            <BlueprintHistoryModal
+              isOpen={historyOpen}
+              onClose={() => setHistoryOpen(false)}
+              blueprintId={blueprintId}
+              currentBlueprint={blueprint}
+              onRestored={(restored) => {
+                onBlueprintUpdate?.(restored);
+                toast("Blueprint restored to selected version", "success");
+              }}
+            />
+          </Suspense>
         )}
       </section>
     </div>

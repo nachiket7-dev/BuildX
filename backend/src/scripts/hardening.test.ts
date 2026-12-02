@@ -380,6 +380,70 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
     assert.equal(messagesBody.messages.at(-1)?.content, 'Done');
     assert.deepEqual(messagesBody.messages.at(-1)?.metadata?.thinkingSteps, ['Read main.ts', 'Validated workspace']);
     assert.equal(messagesBody.messages.at(-1)?.metadata?.checksPassed, true);
+
+    // Task 5: Blueprint version history snapshots, diff detail, restore, and ownership isolation
+    const versionsAfterRefineRes = await req(`/api/blueprint/${bpId}/versions`, 'GET', undefined, token);
+    assert.equal(versionsAfterRefineRes.status, 200);
+    const versionsAfterRefine = await versionsAfterRefineRes.json() as {
+      data: Array<{ id: string; versionNumber: number; source: string; summary: string | null; createdAt: string }>;
+    };
+    assert.ok(versionsAfterRefine.data.length >= 1, 'refine should snapshot previous blueprint');
+    const firstSnapshotMeta = versionsAfterRefine.data[versionsAfterRefine.data.length - 1];
+    assert.equal(firstSnapshotMeta.source, 'refine');
+
+    const firstDetailRes = await req(`/api/blueprint/${bpId}/versions/${firstSnapshotMeta.id}`, 'GET', undefined, token);
+    assert.equal(firstDetailRes.status, 200);
+    const firstDetailBody = await firstDetailRes.json() as { data: { id: string; blueprint: { appName: string } } };
+    assert.equal(firstDetailBody.data.id, firstSnapshotMeta.id);
+    assert.equal(firstDetailBody.data.blueprint.appName, fixture.appName);
+
+    const updatedOk = await db.updateBlueprintJson(
+      bpId,
+      user.id,
+      { ...refinedBody.data, appName: 'V3 Direct' },
+      { versionSource: 'regenerate', versionSummary: 'Regenerated app name' },
+    );
+    assert.equal(updatedOk, true);
+
+    const listV2Res = await req(`/api/blueprint/${bpId}/versions`, 'GET', undefined, token);
+    assert.equal(listV2Res.status, 200);
+    const listV2 = await listV2Res.json() as {
+      data: Array<{ id: string; versionNumber: number; source: string; summary: string | null }>;
+    };
+    assert.ok(listV2.data.length >= 2);
+    assert.equal(listV2.data[0].source, 'regenerate');
+    const secondDetailRes = await req(`/api/blueprint/${bpId}/versions/${listV2.data[0].id}`, 'GET', undefined, token);
+    const secondDetail = await secondDetailRes.json() as { data: { blueprint: { appName: string } } };
+    assert.equal(secondDetail.data.blueprint.appName, 'Refined App');
+
+    // Non-owner and anonymous users are blocked from reading or restoring version history
+    assert.equal((await req(`/api/blueprint/${bpId}/versions`, 'GET')).status, 401);
+    assert.equal((await req(`/api/blueprint/${bpId}/versions/${firstSnapshotMeta.id}/restore`, 'POST')).status, 401);
+    const otherSignup = await req('/api/auth/signup', 'POST', {
+      name: 'Other User',
+      email: 'other-version-user@example.com',
+      password: 'password123',
+    });
+    assert.equal(otherSignup.status, 201);
+    const { token: otherToken } = await otherSignup.json() as { token: string };
+    assert.equal((await req(`/api/blueprint/${bpId}/versions`, 'GET', undefined, otherToken)).status, 404);
+    assert.equal((await req(`/api/blueprint/${bpId}/versions/${firstSnapshotMeta.id}`, 'GET', undefined, otherToken)).status, 404);
+    assert.equal((await req(`/api/blueprint/${bpId}/versions/${firstSnapshotMeta.id}/restore`, 'POST', undefined, otherToken)).status, 404);
+
+    // Restore snapshots current V3 state and restores original fixture appName
+    const restoreRes = await req(`/api/blueprint/${bpId}/versions/${firstSnapshotMeta.id}/restore`, 'POST', undefined, token);
+    assert.equal(restoreRes.status, 200);
+    const restoreBody = await restoreRes.json() as { data: { appName: string } };
+    assert.equal(restoreBody.data.appName, fixture.appName);
+
+    const listAfterRestoreRes = await req(`/api/blueprint/${bpId}/versions`, 'GET', undefined, token);
+    const listAfterRestore = await listAfterRestoreRes.json() as {
+      data: Array<{ id: string; source: string }>;
+    };
+    assert.equal(listAfterRestore.data[0].source, 'restore');
+    const restorePrevDetailRes = await req(`/api/blueprint/${bpId}/versions/${listAfterRestore.data[0].id}`, 'GET', undefined, token);
+    const restorePrevDetail = await restorePrevDetailRes.json() as { data: { blueprint: { appName: string } } };
+    assert.equal(restorePrevDetail.data.blueprint.appName, 'V3 Direct');
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

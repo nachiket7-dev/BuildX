@@ -1443,3 +1443,24 @@ test('Task 4: analyzeBlueprintConsistency detects orphan screens, features, endp
   assert.match(html, /Open Database/);
   assert.match(html, /Traceability Matrix/);
 });
+
+test('Task 5: BlueprintHistoryModal uses CodeMirror unifiedMergeView and BlueprintOutput wires Version history', () => {
+  const nodePath = require('node:path');
+  const modalSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintHistoryModal.tsx'),
+    'utf8',
+  );
+  assert.match(modalSource, /unifiedMergeView/);
+  assert.match(modalSource, /EditorView\.editable\.of\(false\)/);
+  assert.match(modalSource, /key=\{`diff-\$\{leftId\}-\$\{rightId\}-\$\{originalText\.length\}-\$\{modifiedText\.length\}`\}/);
+  assert.match(modalSource, /Restore v\{/);
+  assert.match(modalSource, /<Modal[\s\S]*title="Blueprint Version History"/);
+
+  const outputSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintOutput.tsx'),
+    'utf8',
+  );
+  assert.match(outputSource, /BlueprintHistoryModal/);
+  assert.match(outputSource, /Version history/);
+  assert.match(outputSource, /historyOpen/);
+});

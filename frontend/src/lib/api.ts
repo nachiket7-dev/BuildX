@@ -525,3 +525,50 @@ export async function stopPreviewRuntime(blueprintId: string): Promise<PreviewRu
   );
   return response.data.data;
 }
+
+// ─── Blueprint Version History API ──────────────────────────
+
+export interface BlueprintVersionMeta {
+  id: string;
+  blueprintId: string;
+  versionNumber: number;
+  source: string;
+  summary: string | null;
+  createdAt: string;
+}
+
+export interface BlueprintVersionDetail extends BlueprintVersionMeta {
+  blueprint: Blueprint;
+  rawBlueprint: string;
+}
+
+export async function fetchBlueprintVersions(blueprintId: string): Promise<BlueprintVersionMeta[]> {
+  const response = await apiClient.get<ApiResponse<BlueprintVersionMeta[]>>(
+    `/api/blueprint/${blueprintId}/versions`,
+    { headers: getAuthHeaders() },
+  );
+  return response.data.data;
+}
+
+export async function fetchBlueprintVersionDetail(
+  blueprintId: string,
+  versionId: string,
+): Promise<BlueprintVersionDetail> {
+  const response = await apiClient.get<ApiResponse<BlueprintVersionDetail>>(
+    `/api/blueprint/${blueprintId}/versions/${versionId}`,
+    { headers: getAuthHeaders() },
+  );
+  return response.data.data;
+}
+
+export async function restoreBlueprintVersion(
+  blueprintId: string,
+  versionId: string,
+): Promise<Blueprint> {
+  const response = await apiClient.post<ApiResponse<Blueprint>>(
+    `/api/blueprint/${blueprintId}/versions/${versionId}/restore`,
+    {},
+    { headers: getAuthHeaders() },
+  );
+  return response.data.data;
+}
