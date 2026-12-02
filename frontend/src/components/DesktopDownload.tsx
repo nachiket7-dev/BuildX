@@ -31,32 +31,43 @@ function WebDesktopDownload() {
     </Button>
     <Modal isOpen={open} onClose={() => setOpen(false)} title="BuildX for desktop"
       description="Your BuildX workspace in a desktop window. Internet access is required.">
-      {release.isLoading && <p className="text-sm text-zinc-400" role="status">Checking available downloads…</p>}
+      {release.isLoading && (
+        <div className="space-y-3" role="status">
+          <p className="text-sm text-zinc-400">Checking available downloads…</p>
+          <div className="grid gap-3 sm:grid-cols-2" aria-hidden>
+            <div className="skeleton h-36 rounded-xl" />
+            <div className="skeleton h-36 rounded-xl" />
+          </div>
+        </div>
+      )}
       {release.isError && <div role="alert" className="space-y-3">
         <p className="text-sm text-zinc-400">{release.error instanceof Error ? release.error.message : 'Downloads are temporarily unavailable.'}</p>
         <Button onClick={() => void release.refetch()} loading={release.isFetching}>Try again</Button>
       </div>}
-      {release.isSuccess &&
-        <p className="mb-4 text-sm text-zinc-400" role="status">
-          {release.data ? `Version ${release.data.version}` : 'Desktop installers have not been published yet.'}
-        </p>}
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          {options.map(({ id, title, detail }) => {
-            const asset = release.data?.[id];
-            return <div key={id} className="space-y-3 rounded-xl border border-slate-800 bg-zinc-900 p-4">
-              <p className="font-semibold">{title}{recommended === id && <span className="ml-2 text-xs text-emerald-400">For your computer</span>}</p>
-              <p className="text-xs text-zinc-400">{detail}</p>
-              {asset ? <a href={asset.url} className="ui-button ui-button--primary w-full">
-                <Download size={15} /> Download · {(asset.size / 1024 / 1024).toFixed(0)} MB
-              </a> : <Button disabled fullWidth>Not available yet</Button>}
-              <p className="text-xs text-zinc-400">{id === 'mac'
-                ? 'Open the DMG and drag BuildX into Applications.'
-                : 'Open the installer and follow the setup steps.'}</p>
-            </div>;
-          })}
-        </div>
+      {release.isSuccess && (
+        <>
+          <p className="mb-4 text-sm text-zinc-400" role="status">
+            {release.data ? `Version ${release.data.version}` : 'Desktop installers have not been published yet.'}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {options.map(({ id, title, detail }) => {
+              const asset = release.data?.[id];
+              return <div key={id} className="space-y-3 rounded-xl border border-default bg-surface-1 p-4">
+                <p className="font-semibold text-white">{title}{recommended === id && <span className="ml-2 text-xs text-accent-hover">For your computer</span>}</p>
+                <p className="text-xs text-zinc-400">{detail}</p>
+                {asset ? <a href={asset.url} className="ui-button ui-button--primary w-full">
+                  <Download size={15} /> Download · {(asset.size / 1024 / 1024).toFixed(0)} MB
+                </a> : <Button disabled fullWidth>Not available yet</Button>}
+                <p className="text-xs text-zinc-400">{id === 'mac'
+                  ? 'Open the DMG and drag BuildX into Applications.'
+                  : 'Open the installer and follow the setup steps.'}</p>
+              </div>;
+            })}
+          </div>
+        </>
+      )}
       <p className="mt-4 text-xs text-zinc-400">For a newer version, return here and download the latest installer.</p>
-      <a href={DESKTOP_RELEASES_URL} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-1 text-sm text-zinc-400">
+      <a href={DESKTOP_RELEASES_URL} target="_blank" rel="noreferrer" className="mt-4 inline-flex items-center gap-1 text-sm text-zinc-300 hover:text-white transition-colors">
         View releases <ArrowUpRight size={14} />
       </a>
     </Modal>

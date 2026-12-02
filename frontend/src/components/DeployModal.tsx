@@ -153,7 +153,11 @@ export function DeployModal({
       {!blueprintId ? (
         <p role="status">Open a saved project before exporting.</p>
       ) : loading ? (
-        <p role="status">Loading project details…</p>
+        <div className="space-y-3 py-2" role="status" aria-label="Loading project details">
+          <div className="skeleton h-16 w-full rounded-xl" />
+          <div className="skeleton h-16 w-full rounded-xl" />
+          <div className="skeleton h-16 w-full rounded-xl" />
+        </div>
       ) : result ? (
         <div className="export-result" role="status">
           <Check size={30} />
@@ -166,11 +170,17 @@ export function DeployModal({
           </h3>
           {result.url && (
             <>
-              <a href={result.url} target="_blank" rel="noreferrer">
+              <a
+                className="ui-button ui-button--primary"
+                href={result.url}
+                target="_blank"
+                rel="noreferrer"
+              >
                 Open {result.target === "github" ? "repository" : "preview"}
                 <ArrowUpRight size={16} />
               </a>
               <Button
+                variant="secondary"
                 onClick={() => {
                   navigator.clipboard
                     .writeText(result.url)
@@ -187,7 +197,7 @@ export function DeployModal({
               </Button>
             </>
           )}
-          <Button onClick={onClose}>Done</Button>
+          <Button variant="ghost" onClick={onClose}>Done</Button>
         </div>
       ) : (
         <div className="export-options">
@@ -219,29 +229,31 @@ export function DeployModal({
               GitHub. You can download the available source files.
             </p>
           )}
-          {needsGithub && (
+          <div className="mt-5 flex flex-col gap-2.5">
+            {needsGithub && (
+              <Button
+                onClick={() =>
+                  startGithubOAuth(
+                    "link",
+                    window.location.pathname + window.location.search,
+                  )
+                }
+              >
+                Connect GitHub
+              </Button>
+            )}
             <Button
-              onClick={() =>
-                startGithubOAuth(
-                  "link",
-                  window.location.pathname + window.location.search,
-                )
-              }
+              variant="primary"
+              loading={busy}
+              disabled={!permitted}
+              onClick={run}
             >
-              Connect GitHub
+              {busy
+                ? "Exporting…"
+                : targets.find((target) => target.id === selected)?.title}
             </Button>
-          )}
-          <Button
-            variant="primary"
-            loading={busy}
-            disabled={!permitted}
-            onClick={run}
-          >
-            {busy
-              ? "Exporting…"
-              : targets.find((target) => target.id === selected)?.title}
-          </Button>
-          <p className="text-xs text-zinc-400">
+          </div>
+          <p className="mt-3 text-xs text-zinc-400">
             Exports use saved files. Save your latest edits in the workspace
             first.
           </p>

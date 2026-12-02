@@ -7,9 +7,9 @@ interface BlobCursorProps {
 }
 
 export function BlobCursor({
-  color = 'rgba(20, 184, 166, 0.4)',
+  color = 'rgba(124, 124, 244, 0.28)',
   size = 300,
-  opacity = 0.3,
+  opacity = 0.28,
 }: BlobCursorProps) {
   const blobRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
@@ -19,27 +19,28 @@ export function BlobCursor({
   const raf = useRef<number>(0);
 
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      target.current.x = e.clientX;
-      target.current.y = e.clientY;
-    };
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return;
+    }
 
-    const handleMouseLeave = () => {
-      target.current.x = -500;
-      target.current.y = -500;
-    };
+    let running = false;
 
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseleave', handleMouseLeave);
+    const tick = () => {
+      raf.current = 0;
+      if (document.hidden) {
+        running = false;
+        return;
+      }
 
-    const animate = () => {
-      // Outer blob — slow, dreamy follow
-      pos.current.x += (target.current.x - pos.current.x) * 0.05;
-      pos.current.y += (target.current.y - pos.current.y) * 0.05;
+      const dx = target.current.x - pos.current.x;
+      const dy = target.current.y - pos.current.y;
+      const ix = target.current.x - innerPos.current.x;
+      const iy = target.current.y - innerPos.current.y;
 
-      // Inner highlight — snappier follow
-      innerPos.current.x += (target.current.x - innerPos.current.x) * 0.12;
-      innerPos.current.y += (target.current.y - innerPos.current.y) * 0.12;
+      pos.current.x += dx * 0.08;
+      pos.current.y += dy * 0.08;
+      innerPos.current.x += ix * 0.16;
+      innerPos.current.y += iy * 0.16;
 
       if (blobRef.current) {
         blobRef.current.style.transform = `translate(${pos.current.x - size / 2}px, ${pos.current.y - size / 2}px)`;
@@ -49,14 +50,43 @@ export function BlobCursor({
         innerRef.current.style.transform = `translate(${innerPos.current.x - innerSize / 2}px, ${innerPos.current.y - innerSize / 2}px)`;
       }
 
-      raf.current = requestAnimationFrame(animate);
+      const settled =
+        Math.abs(dx) < 0.25 &&
+        Math.abs(dy) < 0.25 &&
+        Math.abs(ix) < 0.25 &&
+        Math.abs(iy) < 0.25;
+      if (!settled) {
+        raf.current = requestAnimationFrame(tick);
+      } else {
+        running = false;
+      }
     };
 
-    raf.current = requestAnimationFrame(animate);
+    const startLoop = () => {
+      if (!running && !document.hidden) {
+        running = true;
+        raf.current = requestAnimationFrame(tick);
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      target.current.x = e.clientX;
+      target.current.y = e.clientY;
+      startLoop();
+    };
+
+    const handleMouseLeave = () => {
+      target.current.x = -500;
+      target.current.y = -500;
+      startLoop();
+    };
+
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    document.addEventListener('mouseleave', handleMouseLeave);
 
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseleave', handleMouseLeave);
+      document.removeEventListener('mouseleave', handleMouseLeave);
       cancelAnimationFrame(raf.current);
     };
   }, [size]);
@@ -68,6 +98,7 @@ export function BlobCursor({
       {/* Outer soft glow */}
       <div
         ref={blobRef}
+        aria-hidden
         className="fixed top-0 left-0 pointer-events-none"
         style={{
           width: size,
@@ -77,21 +108,24 @@ export function BlobCursor({
           opacity,
           filter: 'blur(25px)',
           zIndex: 3,
+          transform: 'translate(-500px, -500px)',
           willChange: 'transform',
         }}
       />
       {/* Inner bright core */}
       <div
         ref={innerRef}
+        aria-hidden
         className="fixed top-0 left-0 pointer-events-none"
         style={{
           width: innerSize,
           height: innerSize,
           borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(167, 139, 250, 0.25) 0%, transparent 70%)',
+          background: 'radial-gradient(circle, rgba(143, 143, 247, 0.24) 0%, transparent 70%)',
           opacity: opacity * 1.2,
           filter: 'blur(15px)',
           zIndex: 3,
+          transform: 'translate(-500px, -500px)',
           willChange: 'transform',
         }}
       />

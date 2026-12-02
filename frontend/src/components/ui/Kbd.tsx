@@ -14,7 +14,7 @@ export const Kbd = forwardRef<HTMLElement, KbdProps>(
       <kbd
         ref={ref}
         className={cn(
-          'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-default bg-white/[0.04] text-[10px] font-mono text-zinc-500',
+          'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-default bg-white/[0.04] text-[10px] font-mono text-zinc-400',
           className
         )}
         {...restProps}

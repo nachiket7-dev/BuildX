@@ -19,9 +19,7 @@ export function HomePage({ ready = true }: { ready?: boolean }) {
       <MarketingHeader />
       <main id="main-content">
         <LandingHero ready={ready} />
-        <ScrollReveal distance={14} duration={0.4}>
-          <MechanismSection />
-        </ScrollReveal>
+        <MechanismSection />
         <ScrollReveal distance={14} duration={0.4}>
           <ProofSection />
         </ScrollReveal>

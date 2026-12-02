@@ -5,6 +5,7 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
   label?: string;
   error?: string;
   helperText?: string;
+  endAdornment?: React.ReactNode;
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
@@ -13,6 +14,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
       label,
       error,
       helperText,
+      endAdornment,
       className,
       id,
       "aria-invalid": ariaInvalid,
@@ -26,6 +28,27 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
     const errorId = error ? `${inputId}-error` : undefined;
     const helperId = helperText && !error ? `${inputId}-helper` : undefined;
 
+    const control = (
+      <input
+        ref={ref}
+        id={inputId}
+        aria-invalid={error ? true : ariaInvalid}
+        aria-describedby={
+          [describedBy, errorId, helperId].filter(Boolean).join(" ") ||
+          undefined
+        }
+        className={cn(
+          "w-full bg-surface-1 border border-default rounded-lg px-3 py-2 text-sm font-sans text-white placeholder:text-zinc-400",
+          "focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/25",
+          "transition-all disabled:opacity-50 disabled:cursor-not-allowed",
+          endAdornment && "pr-11",
+          error && "border-danger focus:border-danger focus:ring-red-500/25",
+          className,
+        )}
+        {...props}
+      />
+    );
+
     return (
       <div className="w-full">
         {label && (
@@ -33,23 +56,14 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             {label}
           </label>
         )}
-        <input
-          ref={ref}
-          id={inputId}
-          aria-invalid={error ? true : ariaInvalid}
-          aria-describedby={
-            [describedBy, errorId, helperId].filter(Boolean).join(" ") ||
-            undefined
-          }
-          className={cn(
-            "w-full bg-surface-1 border border-default rounded-lg px-3 py-2 text-sm font-sans text-white placeholder:text-zinc-400",
-            "focus:outline-none focus:border-accent/60 focus:ring-1 focus:ring-accent/25",
-            "transition-all disabled:opacity-50",
-            error && "border-danger focus:border-danger focus:ring-red-500/25",
-            className,
-          )}
-          {...props}
-        />
+        {endAdornment ? (
+          <div className="relative flex items-center">
+            {control}
+            <div className="absolute right-2 flex items-center">{endAdornment}</div>
+          </div>
+        ) : (
+          control
+        )}
         {error && (
           <p
             id={errorId}

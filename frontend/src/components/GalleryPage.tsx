@@ -1,17 +1,23 @@
 import { Constellation } from "./constellation/Constellation";
-import { useState, useMemo } from "react";
+import { useId, useState, useMemo } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { Link, useSearchParams } from "react-router-dom";
 import { useBlueprintList } from "../hooks/useBlueprints";
 import { BlueprintCardSkeleton } from "./BlueprintCardSkeleton";
 import { PageHead } from "./PageHead";
 import { useAuth } from "../hooks/useAuth";
-import { ArrowRight, Database, Layers, Code2, Eye, Lock } from "./ui/icons";
+import { ArrowRight, ArrowUpRight, Check, ChevronDown, Code2, Database, Eye, Layers, Lock } from "./ui/icons";
+import { Dropdown } from "./ui/Dropdown";
 import { SegmentedControl, Button, Modal, Input } from "./ui";
 import type { BlueprintListItem } from "../lib/types";
 
 function ProjectMap({ item }: { item: BlueprintListItem }) {
   return (
-    <div className="project-map" aria-label="Architecture summary">
+    <div
+      className="project-map"
+      role="region"
+      aria-label="Architecture summary"
+    >
       <Constellation
         seed={item.id}
         spec={{
@@ -96,6 +102,8 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   const [previewItem, setPreviewItem] = useState<BlueprintListItem | null>(
     null,
   );
+  const categoryPillId = useId();
+  const reducedMotion = useReducedMotion();
 
   // Compute active scope from searchParam (?scope=mine) or defaultScope prop
   const queryScope = searchParams.get("scope") as "mine" | "public" | null;
@@ -188,52 +196,81 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
           New project <ArrowRight size={15} />
         </Link>
       </div>
-      <SegmentedControl
-        ariaLabel="Gallery scope"
-        value={requestedScope}
-        onChange={handleScopeChange}
-        options={[
-          { value: "public", label: "Community gallery" },
-          { value: "mine", label: "My projects" },
-        ]}
-      />
-      {!isViewingMineUnauthenticated && (
-        <div className="gallery-filters">
-          <Input
-            label="Search projects"
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by name or idea…"
-          />
-          <label className="gallery-complexity">
-            Complexity
-            <select
-              value={complexityFilter}
-              onChange={(e) =>
-                setComplexityFilter(e.target.value as typeof complexityFilter)
-              }
-            >
-              {["All", "Low", "Medium", "High"].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <div className="gallery-categories" aria-label="Project category">
-            {FILTER_TABS.map((tab) => (
-              <button
-                type="button"
-                key={tab}
-                aria-pressed={activeFilter === tab}
-                onClick={() => setActiveFilter(tab)}
-              >
-                {tab}
-                <span>{tabCounts[tab]}</span>
-              </button>
-            ))}
+      <div className="gallery-toolbar-wrap">
+        <SegmentedControl
+          ariaLabel="Gallery scope"
+          value={requestedScope}
+          onChange={handleScopeChange}
+          options={[
+            { value: "public", label: "Community gallery" },
+            { value: "mine", label: "My projects" },
+          ]}
+        />
+        {!isViewingMineUnauthenticated && (
+          <div className="gallery-filters">
+            <div className="gallery-search">
+              <Input
+                aria-label="Search projects"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by name or idea…"
+              />
+            </div>
+            <div className="gallery-categories" role="group" aria-label="Project category">
+              {FILTER_TABS.map((tab) => {
+                const selected = activeFilter === tab;
+                return (
+                  <button
+                    type="button"
+                    key={tab}
+                    aria-pressed={selected}
+                    onClick={() => setActiveFilter(tab)}
+                  >
+                    {selected && (
+                      <motion.i
+                        layoutId={`gallery-cat-${categoryPillId}`}
+                        className="gallery-category-pill"
+                        aria-hidden="true"
+                        transition={
+                          reducedMotion
+                            ? { duration: 0 }
+                            : { type: "spring", stiffness: 400, damping: 34 }
+                        }
+                      />
+                    )}
+                    <span className="gallery-category-label">{tab}</span>
+                    <span className="gallery-category-count">{tabCounts[tab]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="gallery-complexity">
+              <Dropdown
+                align="right"
+                items={(["All", "Low", "Medium", "High"] as const).map((v) => ({
+                  label: v,
+                  icon:
+                    complexityFilter === v ? (
+                      <Check size={14} className="text-accent-hover shrink-0" />
+                    ) : undefined,
+                  onClick: () => setComplexityFilter(v),
+                }))}
+                trigger={
+                  <button
+                    type="button"
+                    className="gallery-complexity-trigger"
+                    aria-label={`Complexity filter: ${complexityFilter}`}
+                  >
+                    <span>Complexity: {complexityFilter}</span>
+                    <ChevronDown size={14} aria-hidden />
+                  </button>
+                }
+              />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
       {isViewingMineUnauthenticated ? (
         <div className="gallery-empty">
           <Lock size={28} />
@@ -305,7 +342,21 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
               </p>
               <div className="project-grid">
                 {filteredItems.map((item) => (
-                  <article className="project-card" key={item.id}>
+                  <article
+                    className="project-card"
+                    key={item.id}
+                    onMouseMove={(e) => {
+                      if (reducedMotion) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      if (rect.width <= 0 || rect.height <= 0) return;
+                      e.currentTarget.style.setProperty("--card-spot-x", `${e.clientX - rect.left}px`);
+                      e.currentTarget.style.setProperty("--card-spot-y", `${e.clientY - rect.top}px`);
+                      e.currentTarget.style.setProperty("--card-spot-opacity", "1");
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.setProperty("--card-spot-opacity", "0");
+                    }}
+                  >
                     <ProjectMap item={item} />
                     <div className="project-card-body">
                       <div className="project-card-meta">
@@ -338,7 +389,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
                         <Button
                           variant="ghost"
                           onClick={() => setPreviewItem(item)}
-                          aria-label={`Preview ${item.appName}`}
+                          aria-label={`Preview ${item.appName || "Untitled project"}`}
                         >
                           <Eye size={15} />
                           Preview
@@ -355,21 +406,37 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
       <Modal
         isOpen={Boolean(previewItem)}
         onClose={() => setPreviewItem(null)}
-        title={previewItem?.appName || "Project preview"}
-        description="A quick look at this project’s blueprint."
+        title={previewItem?.appName || "Project inspector"}
+        description="Quick architectural summary and interactive template launch."
         size="lg"
       >
         {previewItem && (
           <div className="gallery-preview">
+            <div className="gallery-preview-badges">
+              <span>{classifyBlueprintCategory(previewItem)}</span>
+              <span>{previewItem.complexity || "Medium"} complexity</span>
+              <span>Updated {timeAgo(previewItem.createdAt)}</span>
+            </div>
             <ProjectMap item={previewItem} />
             <p>{previewItem.description || previewItem.idea}</p>
-            <Link
-              to={`/blueprint/${previewItem.id}`}
-              className="ui-button ui-button--primary"
-              onClick={() => setPreviewItem(null)}
-            >
-              Open project <ArrowRight size={15} />
-            </Link>
+            <div className="gallery-preview-actions">
+              <Link
+                to={`/blueprint/${previewItem.id}`}
+                className="ui-button ui-button--primary"
+                onClick={() => setPreviewItem(null)}
+              >
+                Open blueprint <ArrowRight size={15} />
+              </Link>
+              <Link
+                to={`/create?idea=${encodeURIComponent(
+                  previewItem.idea || previewItem.description || previewItem.appName,
+                )}`}
+                className="ui-button ui-button--secondary"
+                onClick={() => setPreviewItem(null)}
+              >
+                Clone idea to Studio <ArrowUpRight size={15} />
+              </Link>
+            </div>
           </div>
         )}
       </Modal>

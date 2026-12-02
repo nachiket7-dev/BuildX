@@ -24,7 +24,7 @@ export function Tooltip({
             collisionPadding={8}
           >
             {content}
-            <Primitive.Arrow className="fill-zinc-700" />
+            <Primitive.Arrow style={{ fill: "#27272e" }} />
           </Primitive.Content>
         </Primitive.Portal>
       </Primitive.Root>

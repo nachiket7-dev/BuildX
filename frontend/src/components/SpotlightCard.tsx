@@ -18,7 +18,7 @@ export const SpotlightCard = React.forwardRef<
     {
       children,
       className = "",
-      spotlightColor = "rgba(20, 184, 166, 0.15)",
+      spotlightColor = "rgba(124, 124, 244, 0.14)",
       spotlightSize = 250,
       tiltMax = 0,
       fillHeight = false,
@@ -29,17 +29,15 @@ export const SpotlightCard = React.forwardRef<
   ) => {
     const localRef = useRef<HTMLDivElement>(null);
     const [isFocused, setIsFocused] = useState(false);
-    const [position, setPosition] = useState({ x: 0, y: 0 });
-    const [tilt, setTilt] = useState({ rotateX: 0, rotateY: 0 });
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
-        (localRef as any).current = node;
+        (localRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
         if (ref) {
           if (typeof ref === "function") {
             ref(node);
           } else {
-            (ref as any).current = node;
+            (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
           }
         }
       },
@@ -47,24 +45,45 @@ export const SpotlightCard = React.forwardRef<
     );
 
     const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-      if (!localRef.current) return;
-      const rect = localRef.current.getBoundingClientRect();
+      const el = localRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      setPosition({ x, y });
+      el.style.setProperty("--spotlight-x", `${x}px`);
+      el.style.setProperty("--spotlight-y", `${y}px`);
 
-      // Compute 3D tilt based on cursor offset from center
-      const centerX = rect.width / 2;
-      const centerY = rect.height / 2;
-      const rotateY = ((x - centerX) / centerX) * tiltMax;
-      const rotateX = -((y - centerY) / centerY) * tiltMax;
-      setTilt({ rotateX, rotateY });
+      if (
+        tiltMax > 0 &&
+        !window.matchMedia("(prefers-reduced-motion: reduce)").matches &&
+        window.matchMedia("(hover: hover) and (pointer: fine)").matches
+      ) {
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+        const rotateY = ((x - centerX) / centerX) * tiltMax;
+        const rotateX = -((y - centerY) / centerY) * tiltMax;
+        el.style.transform = `perspective(800px) rotateX(${rotateX}deg) rotateY(${rotateY}deg) translateY(-2px)`;
+      }
     };
 
-    const handleMouseEnter = () => setIsFocused(true);
+    const handleMouseEnter = () => {
+      setIsFocused(true);
+      if (localRef.current && tiltMax > 0) {
+        localRef.current.style.transition =
+          "transform 0.1s ease-out, border-color 0.3s, box-shadow 0.3s";
+      }
+    };
+
     const handleMouseLeave = () => {
       setIsFocused(false);
-      setTilt({ rotateX: 0, rotateY: 0 });
+      if (localRef.current) {
+        localRef.current.style.transition =
+          "transform 0.5s cubic-bezier(0.25, 1, 0.5, 1), border-color 0.3s, box-shadow 0.3s";
+        localRef.current.style.transform =
+          tiltMax > 0 ? "perspective(800px) rotateX(0deg) rotateY(0deg) translateY(0px)" : "";
+      }
     };
 
     return (
@@ -76,13 +95,6 @@ export const SpotlightCard = React.forwardRef<
         className={`glass-card relative overflow-hidden border border-white/5 hover:border-white/10 ${className}`}
         style={{
           ...style,
-          transform:
-            isFocused && tiltMax > 0
-              ? `perspective(800px) rotateX(${tilt.rotateX}deg) rotateY(${tilt.rotateY}deg) translateY(-2px)`
-              : "perspective(800px) rotateX(0deg) rotateY(0deg) translateY(0px)",
-          transition: isFocused
-            ? "transform 0.1s ease-out, border-color 0.3s, box-shadow 0.3s"
-            : "transform 0.5s cubic-bezier(0.25, 1, 0.5, 1), border-color 0.3s, box-shadow 0.3s",
           willChange: tiltMax > 0 ? "transform" : undefined,
         }}
         {...props}
@@ -91,7 +103,7 @@ export const SpotlightCard = React.forwardRef<
           className="pointer-events-none absolute inset-0 z-0 transition-opacity duration-300"
           style={{
             opacity: isFocused ? 1 : 0,
-            background: `radial-gradient(${spotlightSize}px circle at ${position.x}px ${position.y}px, ${spotlightColor}, transparent 80%)`,
+            background: `radial-gradient(${spotlightSize}px circle at var(--spotlight-x, 50%) var(--spotlight-y, 50%), ${spotlightColor}, transparent 80%)`,
           }}
         />
         <div

@@ -94,7 +94,7 @@ export function LandingPreloader({ onComplete }: { onComplete: () => void }) {
             animate={leaving
               ? { x: handoff?.mark.x ?? 0, y: handoff?.mark.y ?? -14, scale: handoff?.mark.scale ?? 0.85, opacity: handoff ? 1 : 0 }
               : { x: 0, y: 0, scale: 1, opacity: 1 }}
-            transition={{ duration: reduced ? 0 : 0.55, ease: [0.22, 1, 0.36, 1] }}
+            transition={{ duration: reduced ? 0.15 : 0.55, ease: [0.22, 1, 0.36, 1] }}
           >
             <BrandMark className="entrance-symbol" />
           </motion.div>
@@ -107,7 +107,7 @@ export function LandingPreloader({ onComplete }: { onComplete: () => void }) {
           animate={leaving
             ? { x: handoff?.name.x ?? 0, y: handoff?.name.y ?? -14, scale: handoff?.name.scale ?? 0.85, opacity: handoff ? 1 : 0 }
             : { x: 0, y: 0, scale: 1, opacity: 1 }}
-          transition={{ duration: reduced ? 0 : 0.55, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: reduced ? 0.15 : 0.55, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className="entrance-name-art"><BrandWordmark /></div>
         </motion.div>

@@ -11,8 +11,14 @@ export interface DropdownProps {
   trigger: ReactElement;
   items: DropdownItem[];
   align?: "left" | "right";
+  header?: ReactNode;
 }
-export function Dropdown({ trigger, items, align = "right" }: DropdownProps) {
+export function Dropdown({
+  trigger,
+  items,
+  align = "right",
+  header,
+}: DropdownProps) {
   return (
     <Menu.Root>
       <Menu.Trigger asChild>{trigger}</Menu.Trigger>
@@ -23,6 +29,12 @@ export function Dropdown({ trigger, items, align = "right" }: DropdownProps) {
           sideOffset={8}
           collisionPadding={12}
         >
+          {header && (
+            <>
+              <div className="ui-menu-header">{header}</div>
+              <Menu.Separator className="ui-menu-separator" />
+            </>
+          )}
           {items.map((item) => (
             <Menu.Item
               className={`ui-menu-item ${item.danger ? "text-red-300" : ""}`}

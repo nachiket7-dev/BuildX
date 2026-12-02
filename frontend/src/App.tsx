@@ -12,6 +12,7 @@ import {
   Routes,
   Route,
   Navigate,
+  Link,
   useLocation,
   useParams,
 } from "react-router-dom";
@@ -49,15 +50,40 @@ function WorkspaceRedirect() {
   const { id } = useParams();
   return <Navigate to={id ? `/agent/${id}` : "/agent"} replace />;
 }
+function hasEnteredThisSession(): boolean {
+  try {
+    return typeof sessionStorage !== "undefined" && sessionStorage.getItem("buildx_entered") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function shouldShowEntrancePreloader(
+  pathname: string,
+  hasEntered: boolean = hasEnteredThisSession(),
+): boolean {
+  return pathname === "/" && !hasEntered;
+}
+
 export default function App() {
-  const [entering, setEntering] = useState(true);
+  const { pathname } = useLocation();
+  const [entering, setEntering] = useState(() => shouldShowEntrancePreloader(pathname));
   const content = useRef<HTMLDivElement>(null);
-  const finishEntrance = useCallback(() => setEntering(false), []);
+  const finishEntrance = useCallback(() => {
+    try {
+      if (typeof sessionStorage !== "undefined") sessionStorage.setItem("buildx_entered", "1");
+    } catch {
+      // Ignore storage access errors in restricted browser contexts.
+    }
+    setEntering(false);
+  }, []);
+  useEffect(() => {
+    if (entering && pathname !== "/") finishEntrance();
+  }, [entering, pathname, finishEntrance]);
   useEffect(() => {
     if (content.current) content.current.inert = entering;
   }, [entering]);
   const auth = useAuthProvider();
-  const { pathname } = useLocation();
   return (
     <AuthContext.Provider value={auth}>
       {entering && <LandingPreloader onComplete={finishEntrance} />}
@@ -148,7 +174,29 @@ export default function App() {
                   ),
                 )}
               </Route>
-              <Route path="*" element={<Navigate to="/" replace />} />
+              <Route
+                path="*"
+                element={
+                  <main className="route-loading min-h-[100dvh]">
+                    <p className="eyebrow">404 · NOT FOUND</p>
+                    <h1>Page not found</h1>
+                    <p>
+                      The page you requested could not be found or may have moved.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-3">
+                      <Link className="ui-button ui-button--primary" to="/create">
+                        Open Studio
+                      </Link>
+                      <Link className="ui-button ui-button--secondary" to="/gallery">
+                        Browse gallery
+                      </Link>
+                      <Link className="ui-button ui-button--ghost" to="/">
+                        Home
+                      </Link>
+                    </div>
+                  </main>
+                }
+              />
             </Routes>
           </Suspense>
         </ErrorBoundary>

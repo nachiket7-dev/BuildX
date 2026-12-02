@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
-import { AmbientBackground } from './AmbientBackground';
-import { Logo } from './Logo';
+import { BrandMark, Logo } from './Logo';
 import { PageHead } from './PageHead';
-import { motion, AnimatePresence } from 'framer-motion';
+import { Button } from './ui/Button';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { Check, AlertTriangle, ArrowRight } from './ui/icons';
 
 interface SyncStep {
@@ -26,6 +26,7 @@ export function GithubCallbackPage() {
   const { user, loginWithGithub, linkGithub } = useAuth();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [steps, setSteps] = useState<SyncStep[]>(INITIAL_STEPS);
+  const reduceMotion = useReducedMotion();
 
   // Progress steps forward as auth runs
   function advanceStep(id: string) {
@@ -103,140 +104,154 @@ export function GithubCallbackPage() {
   }, [searchParams, loginWithGithub, linkGithub, navigate, user]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden px-4 bg-[#0A0A0B]">
+    <main className="page-grid min-h-screen flex items-center justify-center relative overflow-hidden px-4 bg-surface-0">
       <PageHead title="Authenticating with GitHub — BuildX" description="Processing your GitHub OAuth session" />
-      <AmbientBackground />
 
-      {/* Ambient glow orbs */}
-      <div className="absolute top-1/4 left-1/3 w-96 h-96 rounded-full bg-indigo-600/10 blur-[120px] pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/3 w-72 h-72 rounded-full bg-emerald-600/8 blur-[100px] pointer-events-none" />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute top-[-180px] left-1/2 -translate-x-1/2 w-[560px] h-[360px] rounded-full opacity-25 blur-[90px]"
+        style={{ background: 'radial-gradient(circle, rgba(124,124,244,0.35), transparent 70%)' }}
+      />
 
       <motion.div
-        initial={{ opacity: 0, y: 24 }}
+        initial={reduceMotion ? false : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
         className="relative z-10 w-full max-w-md"
       >
-        <div className="rounded-3xl border border-white/[0.08] bg-[#0e0e12]/90 shadow-2xl backdrop-blur-2xl overflow-hidden">
+        <div className="rounded-2xl border border-default bg-bg-surface/95 shadow-2xl backdrop-blur-xl overflow-hidden">
           {/* Header stripe */}
-          <div className="px-8 pt-8 pb-6 border-b border-white/[0.06]">
-            <div className="flex justify-center mb-5">
-              <Logo size="lg" />
+          <div className="px-7 pt-7 pb-5 border-b border-default text-center">
+            <div className="flex justify-center mb-4">
+              <Logo size="md" />
             </div>
-            <p className="text-center text-[10px] font-sans tracking-widest text-neutral-600 uppercase">
-              00 / AUTHENTICATION
+            <p className="font-mono text-[11px] tracking-[0.14em] text-zinc-400 uppercase">
+              00 / GITHUB AUTHENTICATION
             </p>
           </div>
 
-          <div className="px-8 py-7">
+          <div className="px-7 py-6">
             <AnimatePresence mode="wait">
               {errorMsg ? (
                 /* ── Error State ── */
                 <motion.div
                   key="error"
-                  initial={{ opacity: 0, scale: 0.95 }}
+                  initial={reduceMotion ? false : { opacity: 0, scale: 0.98 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0 }}
+                  exit={reduceMotion ? undefined : { opacity: 0 }}
                   className="text-center space-y-4"
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/20 inline-flex items-center justify-center text-red-400 mx-auto">
-                    <AlertTriangle size={22} />
+                  <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/25 inline-flex items-center justify-center text-red-400 mx-auto">
+                    <AlertTriangle size={22} aria-hidden />
                   </div>
-                  <div>
-                    <h2 className="font-display font-extrabold text-xl text-red-400 mb-1">
+                  <div role="alert">
+                    <h1 className="text-lg font-semibold text-white mb-1">
                       Authentication Failed
-                    </h2>
-                    <p className="font-sans text-xs text-neutral-500 leading-relaxed">{errorMsg}</p>
+                    </h1>
+                    <p className="font-sans text-xs text-zinc-300 leading-relaxed">{errorMsg}</p>
                   </div>
-                  <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="lg"
+                    className="w-full"
                     onClick={() => navigate('/login', { replace: true })}
-                    className="landing-btn landing-btn--primary mx-auto"
                   >
-                    <span>Back to Login</span>
-                    <ArrowRight size={14} className="landing-btn__icon" />
-                  </motion.button>
+                    Back to Login
+                    <ArrowRight size={15} />
+                  </Button>
                 </motion.div>
               ) : (
                 /* ── Syncing State ── */
-                <motion.div key="syncing" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-7">
+                <motion.div
+                  key="syncing"
+                  initial={reduceMotion ? false : { opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  className="space-y-6"
+                >
                   {/* Node Connection Graphic: BUILDX <---> GITHUB */}
                   <div className="flex items-center justify-center gap-4">
                     {/* BuildX node */}
                     <div className="flex flex-col items-center gap-1.5">
-                      <div className="w-10 h-10 rounded-2xl bg-indigo-500/15 border border-indigo-500/30 inline-flex items-center justify-center">
-                        <Logo size="sm" />
+                      <div className="w-10 h-10 rounded-xl bg-accent-muted border border-accent/35 inline-flex items-center justify-center text-accent-hover">
+                        <BrandMark className="w-5 h-5" />
                       </div>
-                      <span className="text-[9px] font-sans text-neutral-600 uppercase tracking-widest">BUILDX</span>
+                      <span className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">BUILDX</span>
                     </div>
 
-                    {/* Animated connection line */}
-                    <div className="flex-1 flex items-center gap-0.5 relative h-4">
-                      {Array.from({ length: 8 }).map((_, i) => (
-                        <motion.span
-                          key={i}
-                          className="flex-1 h-px bg-indigo-500/40 rounded-full"
-                          animate={{ opacity: [0.2, 1, 0.2] }}
-                          transition={{ duration: 1.5, repeat: Infinity, delay: i * 0.12, ease: 'easeInOut' }}
-                        />
-                      ))}
+                    {/* Connection line */}
+                    <div className="flex-1 flex items-center gap-1 relative h-4" aria-hidden>
+                      {Array.from({ length: 8 }).map((_, i) =>
+                        reduceMotion ? (
+                          <span key={i} className="flex-1 h-px bg-accent/50 rounded-full" />
+                        ) : (
+                          <motion.span
+                            key={i}
+                            className="flex-1 h-px bg-accent/55 rounded-full"
+                            animate={{ opacity: [0.25, 1, 0.25] }}
+                            transition={{ duration: 1.4, repeat: Infinity, delay: i * 0.12, ease: 'easeInOut' }}
+                          />
+                        )
+                      )}
                     </div>
 
                     {/* GitHub node */}
                     <div className="flex flex-col items-center gap-1.5">
-                      <div className="w-10 h-10 rounded-2xl bg-white/[0.06] border border-white/[0.12] inline-flex items-center justify-center">
+                      <div className="w-10 h-10 rounded-xl bg-surface-2 border border-default inline-flex items-center justify-center">
                         <svg className="w-5 h-5 fill-white" viewBox="0 0 24 24" aria-label="GitHub">
                           <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" />
                         </svg>
                       </div>
-                      <span className="text-[9px] font-sans text-neutral-600 uppercase tracking-widest">GITHUB</span>
+                      <span className="text-[11px] font-mono text-zinc-400 uppercase tracking-wider">GITHUB</span>
                     </div>
                   </div>
 
                   {/* Title */}
                   <div className="text-center">
-                    <h2 className="font-display font-extrabold text-lg text-white">Connecting GitHub Session</h2>
-                    <p className="font-sans text-xs text-neutral-500 mt-1">
+                    <h1 className="text-lg font-semibold text-white tracking-tight">Connecting GitHub Session</h1>
+                    <p className="font-sans text-xs text-zinc-300 mt-1">
                       Authenticating OAuth token &amp; provisioning workspace…
                     </p>
                   </div>
 
                   {/* Live Monospace Sync Terminal */}
-                  <div className="p-4 rounded-xl bg-black/30 border border-white/[0.06] font-sans text-[11px] space-y-2.5">
+                  <div className="p-4 rounded-xl bg-surface-0 border border-default font-mono text-xs space-y-2.5" role="status">
                     {steps.map((step) => (
-                      <motion.div
+                      <div
                         key={step.id}
-                        initial={{ opacity: 0, x: -8 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        className="flex items-center justify-between"
+                        className="flex items-center justify-between gap-2"
                       >
                         <span className={`flex items-center gap-2 ${
                           step.status === 'done'    ? 'text-emerald-400' :
-                          step.status === 'active'  ? 'text-indigo-300'  :
-                          'text-neutral-600'
+                          step.status === 'active'  ? 'text-accent-hover' :
+                          'text-zinc-400'
                         }`}>
                           {step.status === 'done' ? (
-                            <Check size={11} className="flex-shrink-0" />
+                            <Check size={12} className="flex-shrink-0" aria-hidden />
                           ) : step.status === 'active' ? (
-                            <motion.span
-                              className="w-2 h-2 rounded-full bg-indigo-400 flex-shrink-0"
-                              animate={{ opacity: [1, 0.3, 1] }}
-                              transition={{ duration: 0.8, repeat: Infinity }}
-                            />
+                            reduceMotion ? (
+                              <span className="w-2 h-2 rounded-full bg-accent flex-shrink-0" aria-hidden />
+                            ) : (
+                              <motion.span
+                                className="w-2 h-2 rounded-full bg-accent flex-shrink-0"
+                                animate={{ opacity: [1, 0.35, 1] }}
+                                transition={{ duration: 0.9, repeat: Infinity }}
+                                aria-hidden
+                              />
+                            )
                           ) : (
-                            <span className="w-2 h-2 rounded-full bg-neutral-700 flex-shrink-0" />
+                            <span className="w-2 h-2 rounded-full bg-zinc-600 flex-shrink-0" aria-hidden />
                           )}
                           {step.label}
                         </span>
-                        <span className={`text-[9px] uppercase tracking-widest ${
-                          step.status === 'done'   ? 'text-emerald-500' :
-                          step.status === 'active' ? 'text-indigo-400'  :
-                          'text-neutral-700'
+                        <span className={`text-[11px] uppercase tracking-wider ${
+                          step.status === 'done'   ? 'text-emerald-400' :
+                          step.status === 'active' ? 'text-accent-hover' :
+                          'text-zinc-400'
                         }`}>
                           {step.status === 'done' ? 'OK' : step.status === 'active' ? 'Active' : '—'}
                         </span>
-                      </motion.div>
+                      </div>
                     ))}
                   </div>
                 </motion.div>
@@ -245,6 +260,6 @@ export function GithubCallbackPage() {
           </div>
         </div>
       </motion.div>
-    </div>
+    </main>
   );
 }

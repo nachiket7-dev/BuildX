@@ -10,6 +10,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Plus,
+  Search,
 } from './ui/icons';
 import { useAuth } from "../hooks/useAuth";
 import { Button } from "./ui/Button";
@@ -20,12 +21,16 @@ interface HeaderProps {
   showSidebarToggle?: boolean;
   sidebarOpen?: boolean;
   onDeploy?: () => void;
+  projectTitle?: string;
+  onOpenCommandPalette?: () => void;
 }
 export function Header({
   onToggleSidebar,
   showSidebarToggle,
   sidebarOpen,
   onDeploy,
+  projectTitle,
+  onOpenCommandPalette,
 }: HeaderProps) {
   const { pathname } = useLocation();
   const { user, logout } = useAuth();
@@ -61,13 +66,24 @@ export function Header({
             <Logo />
           </Link>
           <span className="app-header-context">
-            {pathname.startsWith("/blueprint/")
-              ? "Project overview"
-              : pathname.startsWith("/agent")
-                ? "Workspace"
-                : pathname === "/gallery"
-                  ? "Your next inspiration"
-                  : "Architecture studio"}
+            {projectTitle ? (
+              <>
+                <span className="app-header-context__title" title={projectTitle}>
+                  {projectTitle}
+                </span>
+                <span className="app-header-context__tag">
+                  {pathname.startsWith("/agent/") ? "Cortex IDE" : "Blueprint"}
+                </span>
+              </>
+            ) : pathname.startsWith("/blueprint/") ? (
+              "Project overview"
+            ) : pathname.startsWith("/agent") ? (
+              "Workspace"
+            ) : pathname === "/gallery" ? (
+              "Your next inspiration"
+            ) : (
+              "Architecture studio"
+            )}
           </span>
         </div>
         <nav className="app-header-nav" aria-label="Main navigation">
@@ -83,6 +99,18 @@ export function Header({
           ))}
         </nav>
         <div className="app-header-actions">
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="app-header-search"
+              onClick={onOpenCommandPalette}
+              aria-label="Open command palette"
+            >
+              <Search size={13} aria-hidden />
+              <span className="hidden sm:inline">Command</span>
+              <kbd className="hidden sm:inline">⌘K</kbd>
+            </button>
+          )}
           {onDeploy && (
             <Button variant="secondary" onClick={onDeploy}>
               Export <ArrowUpRight size={14} />
@@ -90,8 +118,14 @@ export function Header({
           )}
           {user ? (
             <Dropdown
+              header={
+                <>
+                  <strong>{user.name || "Signed in"}</strong>
+                  {user.email && <span>{user.email}</span>}
+                </>
+              }
               trigger={
-                <button className="ui-icon-button" aria-label="Account menu">
+                <button type="button" className="ui-icon-button" aria-label="Account menu">
                   <span className="account-avatar">
                     {user.name?.charAt(0).toUpperCase() || "U"}
                   </span>
@@ -116,6 +150,7 @@ export function Header({
             </Link>
           )}
           <button
+            type="button"
             className="ui-icon-button app-mobile-toggle"
             onClick={() => setMenuOpen(true)}
             aria-label="Open app navigation"
@@ -132,7 +167,12 @@ export function Header({
       >
         <nav className="mobile-nav-links" aria-label="Mobile app navigation">
           {links.map(({ to, label }) => (
-            <Link key={to} to={to} onClick={() => setMenuOpen(false)}>
+            <Link
+              key={to}
+              to={to}
+              aria-current={pathname === to ? "page" : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
               {label}
               <ArrowUpRight size={18} />
             </Link>

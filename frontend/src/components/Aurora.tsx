@@ -130,16 +130,22 @@ export function Aurora({
 
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!container || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      container?.classList.add('aurora-fallback');
+      return;
+    }
 
     let renderer: Renderer;
     try {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer = new Renderer({
         alpha: true,
         premultipliedAlpha: true,
         antialias: true,
+        dpr,
       });
     } catch {
+      container.classList.add('aurora-fallback');
       return;
     }
 
@@ -160,20 +166,23 @@ export function Aurora({
       fragment: FRAG,
       uniforms: {
         uTime: { value: 0 },
-        uAmplitude: { value: amplitude },
+        uAmplitude: { value: propsRef.current.amplitude },
         uColorStops: { value: toColorStops(propsRef.current.colorStops) },
-        uResolution: { value: [container.offsetWidth, container.offsetHeight] },
-        uBlend: { value: blend },
+        uResolution: { value: [gl.drawingBufferWidth || container.offsetWidth, gl.drawingBufferHeight || container.offsetHeight] },
+        uBlend: { value: propsRef.current.blend },
       },
     });
 
     function resize() {
-      if (!container || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (!container) return;
       const width = container.offsetWidth;
       const height = container.offsetHeight;
       renderer.setSize(width, height);
       if (program) {
-        program.uniforms.uResolution.value = [width, height];
+        program.uniforms.uResolution.value = [
+          gl.drawingBufferWidth || width,
+          gl.drawingBufferHeight || height,
+        ];
       }
     }
 
@@ -189,6 +198,10 @@ export function Aurora({
 
     let animateId = 0;
     const update = (t: number) => {
+      if (document.hidden) {
+        animateId = 0;
+        return;
+      }
       animateId = requestAnimationFrame(update);
       const { speed: s, amplitude: amp, blend: bl, colorStops: stops } = propsRef.current;
       if (!program) return;
@@ -198,18 +211,27 @@ export function Aurora({
       program.uniforms.uColorStops.value = toColorStops(stops);
       renderer.render({ scene: mesh });
     };
+
+    const handleVisibility = () => {
+      if (!document.hidden && !animateId) {
+        animateId = requestAnimationFrame(update);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     animateId = requestAnimationFrame(update);
     resize();
 
     return () => {
-      cancelAnimationFrame(animateId);
+      if (animateId) cancelAnimationFrame(animateId);
+      document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('resize', resize);
       if (container.contains(gl.canvas)) {
         container.removeChild(gl.canvas);
       }
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     };
-  }, [amplitude, blend, speed]);
+  }, []);
 
   return <div ref={containerRef} className="aurora-container" aria-hidden />;
 }

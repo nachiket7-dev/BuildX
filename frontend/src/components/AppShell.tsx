@@ -1,4 +1,5 @@
 import { RouteLoading } from "./ui/RouteLoading";
+import { useModel, type ModelId } from "../hooks/useModel";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Header } from "./Header";
@@ -7,6 +8,7 @@ import { SkipLink } from "./SkipLink";
 import { BlueprintSessionProvider } from "../hooks/useBlueprintSession";
 import { VFSProvider } from "../context/VFSContext";
 import { useAuth } from "../hooks/useAuth";
+import { useBlueprintDetail } from "../hooks/useBlueprints";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { PaletteAction } from "./CommandPalette";
@@ -30,6 +32,7 @@ export function AppShell() {
   const [isGlobalPaletteOpen, setIsGlobalPaletteOpen] = useState(false);
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const { setSelectedModel } = useModel();
   const { user, authReady } = useAuth();
   const desktop = useMediaQuery("(min-width: 1024px)");
 
@@ -43,6 +46,10 @@ export function AppShell() {
   const sidebarVisible = canShowSidebar && sidebarOpen;
   const routeIdMatch = pathname.match(/\/(?:agent|blueprint)\/([^/]+)/);
   const routeId = routeIdMatch ? routeIdMatch[1] : undefined;
+  const { data: activeBlueprint } = useBlueprintDetail(
+    routeId,
+    Boolean(routeId),
+  );
   // Only the IDE owns internal scroll panes; the project picker is a normal page.
   const isAgentWorkspace = isAgentPage && Boolean(routeId);
   const openExport = useCallback((target: ExportTarget = "zip") => {
@@ -87,11 +94,14 @@ export function AppShell() {
             navigate("/agent");
           }
           break;
+        case "model":
+          setSelectedModel(action.modelKey as ModelId);
+          break;
         default:
           break;
       }
     },
-    [navigate, routeId, openExport],
+    [navigate, routeId, openExport, setSelectedModel],
   );
 
   return (
@@ -105,6 +115,14 @@ export function AppShell() {
             onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
             showSidebarToggle={canShowSidebar}
             sidebarOpen={sidebarVisible}
+            projectTitle={activeBlueprint?.appName}
+            onOpenCommandPalette={() => {
+              if (isAgentPage) {
+                window.dispatchEvent(new CustomEvent("buildx:open-palette"));
+              } else {
+                setIsGlobalPaletteOpen(true);
+              }
+            }}
             onDeploy={
               routeId && user ? () => openExport() : undefined
             }

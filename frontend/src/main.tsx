@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { ModelProvider } from "./hooks/useModel";
 import { ToastProvider } from "./hooks/useToast";
+import "@xyflow/react/dist/style.css";
 import "./index.css";
 import "./product.css";
 import "./experience.css";

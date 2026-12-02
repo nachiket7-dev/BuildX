@@ -1,19 +1,20 @@
 import { Logo } from "./Logo";
 import { Constellation } from "./constellation/Constellation";
-import { useState } from "react";
-import { Navigate, useLocation, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Github } from './ui/icons';
+import { useEffect, useState } from "react";
+import { Navigate, useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
+import { ArrowLeft, ArrowRight, Eye, EyeOff, Github } from "./ui/icons";
 import { useAuth } from "../hooks/useAuth";
 import { startGithubOAuth } from "../lib/utils";
 import { PageHead } from "./PageHead";
 import { Button, Input, SegmentedControl } from "./ui";
 type AuthTab = "login" | "signup";
 export function LoginPage() {
-  const [tab, setTab] = useState<AuthTab>(() =>
-    new URLSearchParams(window.location.search).get("mode") === "signup"
-      ? "signup"
-      : "login",
-  );
+  const [searchParams, setSearchParams] = useSearchParams();
+  const modeParam: AuthTab = searchParams.get("mode") === "signup" ? "signup" : "login";
+  const [tab, setTab] = useState<AuthTab>(modeParam);
+  useEffect(() => {
+    setTab(modeParam);
+  }, [modeParam]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -50,6 +51,9 @@ export function LoginPage() {
 
   function switchTab(newTab: AuthTab) {
     setTab(newTab);
+    setSearchParams(newTab === "signup" ? { mode: "signup" } : {}, {
+      replace: true,
+    });
     clearError();
   }
 
@@ -65,7 +69,7 @@ export function LoginPage() {
       />
       <aside className="auth-story page-grid">
         <Constellation seed="buildx-auth" size={480} static className="auth-constellation" />
-        <Link className="brand-lockup" to="/">
+        <Link className="brand-lockup" to="/" aria-label="BuildX home">
           <Logo />
         </Link>
         <div>
@@ -93,11 +97,21 @@ export function LoginPage() {
         <span>Made for the way ideas take shape.</span>
       </aside>
       <section className="auth-form-region page-grid">
+        <Link className="brand-lockup auth-mobile-brand" to="/" aria-label="BuildX home">
+          <Logo size="sm" />
+        </Link>
         <Link className="landing-text-link" to="/">
           <ArrowLeft size={14} />
           Back to BuildX
         </Link>
         <div className="auth-form-card">
+          <div className="auth-mobile-steps" aria-hidden="true">
+            <span>01 Brief</span>
+            <i />
+            <span>02 Blueprint</span>
+            <i />
+            <span>03 Cortex IDE</span>
+          </div>
           <p className="eyebrow">LET’S GET YOU BUILDING</p>
           <h1>
             {tab === "login" ? "Welcome back." : "Make room for your ideas."}
@@ -148,20 +162,27 @@ export function LoginPage() {
                 minLength={tab === "signup" ? 8 : undefined}
                 required
                 disabled={isLoading}
+                endAdornment={
+                  <button
+                    type="button"
+                    className="auth-pw-toggle"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    disabled={isLoading}
+                  >
+                    {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                }
               />
-              <label className="auth-show-password">
-                <input
-                  type="checkbox"
-                  checked={showPassword}
-                  onChange={(e) => setShowPassword(e.target.checked)}
-                />
-                Show password
-              </label>
             </div>
             {error && (
-              <p role="alert" className="text-sm text-red-300">
+              <div
+                role="alert"
+                className="rounded-lg border border-red-500/25 bg-red-500/10 px-3 py-2 text-sm text-red-300"
+              >
                 {error}
-              </p>
+              </div>
             )}
             <Button
               type="submit"

@@ -14,9 +14,9 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(
       <div
         ref={ref}
         className={cn(
-          'rounded-xl bg-surface-1 border border-default shadow-md transition-default',
+          'border border-default shadow-md transition-all duration-150',
+          variant === 'panel' ? 'rounded-lg bg-surface-2' : 'rounded-xl bg-surface-1',
           variant === 'hover' && 'hover:border-strong hover:shadow-lg',
-          variant === 'panel' && 'bg-surface-2 rounded-lg',
           className
         )}
         {...props}

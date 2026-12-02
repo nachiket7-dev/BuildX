@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { Plus } from "./ui/icons";
 const faqs = [
   [
     "What can I build with BuildX?",
@@ -51,7 +52,17 @@ export function FAQSection() {
                   }
                 >
                   {question}
-                  <span aria-hidden="true">+</span>
+                  <motion.span
+                    aria-hidden="true"
+                    animate={{ rotate: open.includes(index) ? 45 : 0 }}
+                    transition={
+                      reduced
+                        ? { duration: 0 }
+                        : { type: "spring", stiffness: 360, damping: 28 }
+                    }
+                  >
+                    <Plus size={18} />
+                  </motion.span>
                 </button>
               </h3>
               <AnimatePresence initial={false}>
@@ -64,7 +75,10 @@ export function FAQSection() {
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: "auto", opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
-                    transition={{ duration: reduced ? 0 : 0.22 }}
+                    transition={{
+                      duration: reduced ? 0 : 0.26,
+                      ease: [0.22, 1, 0.36, 1],
+                    }}
                   >
                     <p>{answer}</p>
                   </motion.div>

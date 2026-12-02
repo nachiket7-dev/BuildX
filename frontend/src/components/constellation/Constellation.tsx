@@ -104,6 +104,7 @@ function buildGraph(spec: Required<ConstellationSpec>, seed: number, size: numbe
   }
 
   // Cross-cluster bridges — the "data flow" spine
+  if (nodes.length < 2) return { nodes, edges };
   const bridges = Math.max(2, Math.floor(nodes.length / 9));
   for (let k = 0; k < bridges; k++) {
     const a = Math.floor(rand() * nodes.length);
@@ -148,10 +149,23 @@ export function Constellation({
     return buildGraph(full, seedFromString(seed || 'buildx'), size);
   }, [seed, size, spec.schema, spec.endpoints, spec.screens]);
 
-  const stroke = muted ? 'rgba(124,124,244,0.42)' : 'rgba(139,143,247,0.5)';
-  const strokeCross = muted ? 'rgba(52,211,153,0.32)' : 'rgba(52,211,153,0.35)';
-  const nodeFill = muted ? 'rgba(158,162,250,0.95)' : '#8B8FF7';
-  const nodeHot = muted ? 'rgba(52,211,153,0.9)' : '#34D399';
+  const strokeCross = muted
+    ? "rgba(56,189,248,0.3)"
+    : "rgba(56,189,248,0.4)";
+  const clusterColors: Record<0 | 1 | 2, { fill: string; edge: string }> = {
+    0: {
+      fill: muted ? "rgba(52,211,153,0.9)" : "#34D399",
+      edge: muted ? "rgba(52,211,153,0.34)" : "rgba(52,211,153,0.44)",
+    },
+    1: {
+      fill: muted ? "rgba(56,189,248,0.9)" : "#38BDF8",
+      edge: muted ? "rgba(56,189,248,0.34)" : "rgba(56,189,248,0.44)",
+    },
+    2: {
+      fill: muted ? "rgba(158,162,250,0.95)" : "#8B8FF7",
+      edge: muted ? "rgba(124,124,244,0.4)" : "rgba(139,143,247,0.5)",
+    },
+  };
 
   return (
     <svg
@@ -173,33 +187,36 @@ export function Constellation({
             y1={graph.nodes[e.a].y}
             x2={graph.nodes[e.b].x}
             y2={graph.nodes[e.b].y}
-            stroke={e.cross ? strokeCross : stroke}
-            strokeWidth={e.cross ? 0.9 : 0.6}
+            stroke={e.cross ? strokeCross : clusterColors[graph.nodes[e.a].cluster].edge}
+            strokeWidth={e.cross ? 0.95 : 0.65}
             className="constellation-edge"
             style={{ animationDelay: `${e.delay}s` }}
           />
         ))}
-        {graph.nodes.map((n, i) => (
-          <g key={i}>
-            <circle
-              cx={n.x}
-              cy={n.y}
-              r={n.hot ? n.r * 2.6 : n.r * 2.1}
-              fill={n.hot ? nodeHot : nodeFill}
-              opacity={0.14}
-              className="constellation-node constellation-node--halo"
-              style={{ animationDelay: `${n.delay}s` }}
-            />
-            <circle
-              cx={n.x}
-              cy={n.y}
-              r={n.r}
-              fill={n.hot ? nodeHot : nodeFill}
-              className="constellation-node"
-              style={{ animationDelay: `${n.delay}s` }}
-            />
-          </g>
-        ))}
+        {graph.nodes.map((n, i) => {
+          const palette = clusterColors[n.cluster];
+          return (
+            <g key={i}>
+              <circle
+                cx={n.x}
+                cy={n.y}
+                r={n.hot ? n.r * 2.6 : n.r * 2.1}
+                fill={palette.fill}
+                opacity={0.16}
+                className="constellation-node constellation-node--halo"
+                style={{ animationDelay: `${n.delay}s` }}
+              />
+              <circle
+                cx={n.x}
+                cy={n.y}
+                r={n.r}
+                fill={palette.fill}
+                className="constellation-node"
+                style={{ animationDelay: `${n.delay}s` }}
+              />
+            </g>
+          );
+        })}
       </g>
     </svg>
   );

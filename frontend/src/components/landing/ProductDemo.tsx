@@ -19,6 +19,7 @@ import {
 import { GENERATION_STAGES } from "../../lib/generationStages";
 import { BlueprintArtifact, type DemoArtifact } from "./BlueprintArtifact";
 import { demoBlueprint, demoIdea, DEMO_DURATIONS } from "./demoData";
+import { BorderBeam } from "../ui/BorderBeam";
 
 const views: DemoArtifact[] = [
   "features",
@@ -39,7 +40,13 @@ const tabs: { id: DemoArtifact; label: string }[] = [
   { id: "code", label: "Code" },
 ];
 
-export function ProductDemo({ ready = true }: { ready?: boolean }) {
+export function ProductDemo({
+  ready = true,
+  requestedArtifact,
+}: {
+  ready?: boolean;
+  requestedArtifact?: { view: DemoArtifact; nonce: number };
+}) {
   const ref = useRef<HTMLElement>(null);
   const inView = useInView(ref, { amount: 0.4 });
   const reducedMotion = useReducedMotion();
@@ -55,6 +62,12 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
     playing && !complete && !reducedMotion && inView && visible && ready;
   const currentView = selected ?? views[step];
   const showIdea = step === 0 && !selected;
+
+  useEffect(() => {
+    if (!requestedArtifact) return;
+    setPlaying(false);
+    setSelected(requestedArtifact.view);
+  }, [requestedArtifact]);
 
   useEffect(() => {
     const update = () => setVisible(!document.hidden);
@@ -106,6 +119,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
       data-running={running}
       aria-label="Guided BuildX product demo: an idea becomes a structured blueprint"
     >
+      <BorderBeam duration={13} borderWidth={1.25} />
       <div className="generation-demo-topbar">
         <BrandMark className="demo-symbol" />
         <span>
@@ -152,7 +166,15 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
                   <strong>{stage.label}</strong>
                   <small>{stage.output}</small>
                 </span>
-                <span className="demo-stage-state">
+                <span
+                  className={`demo-stage-state ${
+                    done
+                      ? "demo-stage-state--done"
+                      : active
+                        ? "demo-stage-state--active"
+                        : "demo-stage-state--queued"
+                  }`}
+                >
                   {done
                     ? "Done"
                     : active
@@ -190,6 +212,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
           </div>
           <div
             className="demo-artifact-tabs"
+            role="group"
             aria-label="Demo blueprint artifacts"
           >
             {tabs.map((tab) => (
@@ -206,7 +229,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
                 {currentView === tab.id && (
                   <motion.i
                     layoutId="demo-artifact-tab"
-                    transition={{ duration: 0.2 }}
+                    transition={{ duration: reducedMotion ? 0 : 0.2 }}
                   />
                 )}
               </button>
@@ -219,7 +242,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
                 initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.18 }}
+                transition={{ duration: reducedMotion ? 0 : 0.18 }}
               >
                 {showIdea ? (
                   <div className="demo-idea-canvas">
@@ -278,7 +301,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
         <div>
           <button
             type="button"
-            onClick={() => goTo(0, true)}
+            onClick={() => goTo(0, !reducedMotion)}
             aria-label="Replay product demo"
           >
             <RotateCcw size={14} />
@@ -311,7 +334,7 @@ export function ProductDemo({ ready = true }: { ready?: boolean }) {
           )}
         </div>
       </figcaption>
-      <span className="sr-only" role="status">
+      <span className="sr-only">
         {status}
       </span>
     </figure>

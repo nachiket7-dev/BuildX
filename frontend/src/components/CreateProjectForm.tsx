@@ -1,6 +1,8 @@
-import { useState, useEffect, useRef, type FormEvent } from "react";
+import { useState, useEffect, useRef, type FormEvent, type MouseEvent } from "react";
+import { useReducedMotion } from "framer-motion";
 import { ArrowUpRight, Layers, Check } from "./ui/icons";
-import { useNavigate } from "react-router-dom";
+import { ModelSelectorPill } from "./ModelSelectorPill";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { EXAMPLE_IDEAS } from "../lib/utils";
 import type { StackSpec } from "../lib/types";
 import { useAuth } from "../hooks/useAuth";
@@ -42,17 +44,46 @@ export function CreateProjectForm({
   onGenerate: (idea: string, stack?: StackSpec) => void;
   isLoading: boolean;
 }) {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [draft, setDraft] = useState(readDraft);
   const [configuring, setConfiguring] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const reducedMotion = useReducedMotion();
   const lock = useRef(false);
   const ideaInput = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const templateIdea = searchParams.get("idea");
+    if (!templateIdea) return;
+    setDraft((prev) => ({ ...prev, idea: templateIdea }));
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete("idea");
+      return next;
+    }, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const stackPresets: { label: string; stack: StackSpec }[] = [
+    { label: "Full-Stack SaaS", stack: { framework: "next", db: "postgres", auth: "clerk" } },
+    { label: "Supabase Studio", stack: { framework: "next", db: "supabase", auth: "nextauth" } },
+    { label: "Fastify API", stack: { framework: "fastify", db: "postgres", auth: "jwt" } },
+    { label: "Express + Mongo", stack: { framework: "express", db: "mongo", auth: "jwt" } },
+  ];
+
+  const updateExampleSpot = (e: MouseEvent<HTMLButtonElement>) => {
+    if (reducedMotion) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    e.currentTarget.style.setProperty("--card-spot-x", `${e.clientX - rect.left}px`);
+    e.currentTarget.style.setProperty("--card-spot-y", `${e.clientY - rect.top}px`);
+    e.currentTarget.style.setProperty("--card-spot-opacity", "1");
+  };
   useEffect(() => {
     const input = ideaInput.current;
     if (!input) return;
     const resize = () => {
       input.style.height = "auto";
-      input.style.height = `${Math.min(220, Math.max(64, input.scrollHeight))}px`;
+      input.style.height = `${Math.min(240, Math.max(96, input.scrollHeight))}px`;
     };
     resize();
     let width = input.clientWidth;
@@ -99,7 +130,7 @@ export function CreateProjectForm({
       <div className="studio-intro">
         <div className="studio-writing">
           <p className="studio-eyebrow">
-            <span /> THE ARCHITECTURE STUDIO
+            <span aria-hidden="true" /> THE ARCHITECTURE STUDIO
           </p>
           <h1>
             It starts
@@ -130,7 +161,7 @@ export function CreateProjectForm({
                 setDraft((d) => ({ ...d, idea: e.target.value }))
               }
               placeholder="An idea, a problem, a possibility…"
-              rows={2}
+              rows={3}
               maxLength={10000}
               disabled={isLoading}
               aria-invalid={invalid}
@@ -140,9 +171,17 @@ export function CreateProjectForm({
               }}
             />
             <div className="studio-composer-footer">
-              <span className="studio-draft">
-                <Check size={12} /> Draft saved
-              </span>
+              {draft.idea.trim().length >= 10 ? (
+                <span className="studio-draft studio-draft--ready">
+                  <Check size={12} aria-hidden="true" /> Ready · {draft.idea.trim().length} chars saved
+                </span>
+              ) : draft.idea.trim().length > 0 ? (
+                <span className="studio-draft">
+                  {10 - draft.idea.trim().length} more {10 - draft.idea.trim().length === 1 ? "character" : "characters"} to build
+                </span>
+              ) : (
+                <span aria-hidden="true" />
+              )}
               <Button
                 type="submit"
                 variant="primary"
@@ -164,25 +203,28 @@ export function CreateProjectForm({
               ? "Add a little more detail—at least 10 characters."
               : "Describe who it’s for and what it should do. ⌘ / Ctrl + Enter to send."}
           </p>
-          <button
-            type="button"
-            className="studio-stack-trigger"
-            onClick={() => setConfiguring(true)}
-            disabled={isLoading}
-            aria-haspopup="dialog"
-          >
-            <Layers size={15} />
-            <span>
-              {STACK_LABELS[draft.stack.framework]}
-              <b> / </b>
-              {STACK_LABELS[draft.stack.db]}
-              <b> / </b>
-              {STACK_LABELS[draft.stack.auth]}
-            </span>
-            <strong>
-              Configure <ArrowUpRight size={12} />
-            </strong>
-          </button>
+          <div className="studio-controls-row">
+            <button
+              type="button"
+              className="studio-stack-trigger"
+              onClick={() => setConfiguring(true)}
+              disabled={isLoading}
+              aria-haspopup="dialog"
+            >
+              <Layers size={15} />
+              <span>
+                {STACK_LABELS[draft.stack.framework]}
+                <b> / </b>
+                {STACK_LABELS[draft.stack.db]}
+                <b> / </b>
+                {STACK_LABELS[draft.stack.auth]}
+              </span>
+              <strong>
+                Configure <ArrowUpRight size={12} />
+              </strong>
+            </button>
+            <ModelSelectorPill align="right" disabled={isLoading} />
+          </div>
         </div>
         <StudioBlueprint stack={draft.stack} />
       </div>
@@ -201,7 +243,9 @@ export function CreateProjectForm({
                 setDraft((d) => ({ ...d, idea: example.idea }));
                 ideaInput.current?.focus();
               }}
-              className={`studio-example studio-example--${index}`}
+              onMouseMove={updateExampleSpot}
+              onMouseLeave={(e) => e.currentTarget.style.setProperty("--card-spot-opacity", "0")}
+              className={`studio-example studio-example--${index} spotlight-surface`}
             >
               <div className="studio-example-art" aria-hidden="true">
                 <i />
@@ -210,6 +254,14 @@ export function CreateProjectForm({
                 <i />
                 <i />
               </div>
+              <span className="studio-example-meta">
+                <span>
+                  {["Marketplace", "SaaS CRM", "Learning", "Hiring"][index]}
+                </span>
+                <span>
+                  {["Next.js · PG", "Express · PG", "Next.js · Supa", "Fastify · PG"][index]}
+                </span>
+              </span>
               <span className="studio-example-title">
                 {example.label}
                 <ArrowUpRight size={15} />
@@ -236,6 +288,24 @@ export function CreateProjectForm({
         size="sm"
       >
         <div className="studio-stack-options">
+          <div className="studio-stack-presets" role="group" aria-label="Quick stack presets">
+            {stackPresets.map((preset) => {
+              const active =
+                draft.stack.framework === preset.stack.framework &&
+                draft.stack.db === preset.stack.db &&
+                draft.stack.auth === preset.stack.auth;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setDraft((d) => ({ ...d, stack: preset.stack }))}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="studio-stack-fields">
             <div>
               <span>Framework</span>

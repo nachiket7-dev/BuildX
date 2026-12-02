@@ -1,13 +1,28 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { Logo } from './Logo';
+import { Button } from './ui/Button';
 
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, authReady, sessionError, retrySession } = useAuth();
   const location = useLocation();
 
   if (!authReady) {
-    return <div className="route-loading"><Logo size="lg" />{sessionError ? <><p role="alert">We couldn’t verify your session. Check your connection and try again.</p><button className="ui-button ui-button--primary" onClick={retrySession}>Try again</button></> : <p role="status">Verifying your session…</p>}</div>;
+    return (
+      <div className="route-loading min-h-[100dvh]">
+        <Logo size="lg" />
+        {sessionError ? (
+          <>
+            <p role="alert">We couldn’t verify your session. Check your connection and try again.</p>
+            <Button variant="primary" onClick={retrySession}>
+              Try again
+            </Button>
+          </>
+        ) : (
+          <p role="status">Verifying your session…</p>
+        )}
+      </div>
+    );
   }
 
   if (!user) {

@@ -48,17 +48,25 @@ Avatar.displayName = 'Avatar';
 // Avatar Group for stacked avatars
 export const AvatarGroup = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement> & { max?: number }>(
   ({ max = 5, className, children, ...props }, ref) => {
-    const kids = React.Children.toArray(children).slice(0, max);
+    const allKids = React.Children.toArray(children);
+    const kids = allKids.slice(0, max);
+    const overflowCount = allKids.length - max;
     return (
-      <div ref={ref} className={cn('flex -space-x-2', className)} {...props}>
-        {React.Children.map(kids, (child, index) => (
-          <div key={index} className="relative z-[{index}]" style={{ zIndex: max - index }}>
+      <div ref={ref} className={cn('flex items-center -space-x-2', className)} {...props}>
+        {kids.map((child, index) => (
+          <div key={index} className="relative shrink-0" style={{ zIndex: max - index }}>
             {child}
           </div>
         ))}
-        {React.Children.count(children) > max && (
-          <div className={cn('bg-surface-2 border border-default', SIZE_CLASSES.md)}>
-            +{React.Children.count(children) - max}
+        {overflowCount > 0 && (
+          <div
+            className={cn(
+              'relative inline-flex items-center justify-center rounded-full bg-surface-2 border border-default text-zinc-300 font-medium font-sans shrink-0 select-none',
+              SIZE_CLASSES.md,
+            )}
+            aria-label={`${overflowCount} more`}
+          >
+            +{overflowCount}
           </div>
         )}
       </div>

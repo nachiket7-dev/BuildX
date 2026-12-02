@@ -1,45 +1,27 @@
 import { ReactNode } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 
 interface PageTransitionProps {
   children: ReactNode;
   viewKey: string;
 }
 
-const pageVariants = {
-  initial: { opacity: 0, y: 6 },
-  animate: {
-    opacity: 1,
-    y: 0,
-    transition: {
-      duration: 0.25,
-      ease: [0.16, 1, 0.3, 1] as [number, number, number, number],
-    },
-  },
-  exit: {
-    opacity: 0,
-    y: -4,
-    transition: {
-      duration: 0.15,
-      ease: [0.7, 0, 1, 0.3] as [number, number, number, number],
-    },
-  },
-};
-
 export function PageTransition({ children, viewKey }: PageTransitionProps) {
+  const reduceMotion = useReducedMotion();
+
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.div
-        key={viewKey}
-        variants={pageVariants}
-        initial="initial"
-        animate="animate"
-        exit="exit"
-        className="page-view page-view--stagger will-change-transform"
-        style={{ transformOrigin: 'center top' }}
-      >
-        {children}
-      </motion.div>
-    </AnimatePresence>
+    <motion.div
+      key={viewKey}
+      initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{
+        duration: reduceMotion ? 0 : 0.22,
+        ease: [0.16, 1, 0.3, 1],
+      }}
+      className="page-view will-change-transform"
+      style={{ transformOrigin: 'center top' }}
+    >
+      {children}
+    </motion.div>
   );
 }

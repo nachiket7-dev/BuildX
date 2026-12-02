@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../hooks/useAuth';
@@ -12,6 +12,7 @@ import {
   Plus,
   FileCode2,
   Pencil,
+  Search,
   Trash2,
 } from './ui/icons';
 
@@ -45,22 +46,17 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
   const location = useLocation();
   const queryClient = useQueryClient();
 
-  const { data: items = [], isLoading: loading, refetch } = useBlueprintList(
+  const { data: items = [], isLoading: loading } = useBlueprintList(
     'mine',
     Boolean(user && token && authReady)
   );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [filterQuery, setFilterQuery] = useState('');
   const editRef = useRef<HTMLInputElement>(null);
 
-  const currentId = location.pathname.match(/\/blueprint\/(.+)/)?.[1] || null;
-
-  useEffect(() => {
-    if (user && authReady) {
-      refetch();
-    }
-  }, [location.pathname, user, authReady, refetch]);
+  const currentId = location.pathname.match(/\/(?:blueprint|agent)\/([^/]+)/)?.[1] || null;
 
   async function handleRename(id: string) {
     if (!editTitle.trim() || !token) return;
@@ -137,7 +133,17 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
   if (!user) return null;
 
-  const groups = groupByDate(items);
+  const trimmedQuery = filterQuery.trim().toLowerCase();
+  const visibleItems = trimmedQuery
+    ? items.filter(
+        (item) =>
+          item.appName?.toLowerCase().includes(trimmedQuery) ||
+          item.idea?.toLowerCase().includes(trimmedQuery) ||
+          item.complexity?.toLowerCase().includes(trimmedQuery)
+      )
+    : items;
+
+  const groups = groupByDate(visibleItems);
 
   const content = <>
         {/* Aurora accent edge */}
@@ -149,6 +155,9 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
             <span className="font-sans text-xs uppercase tracking-widest text-neutral-500">
               Your work
             </span>
+            {items.length > 0 && (
+              <span className="sidebar-item__meta">{items.length}</span>
+            )}
           </div>
 
           <Button
@@ -158,10 +167,26 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
               navigate('/create?new=1');
               if (window.innerWidth < 1024) onToggle();
             }}
-            icon={<Plus size={15} strokeWidth={2.5} />}
+            icon={<Plus size={15} />}
           >
             New project
           </Button>
+
+          {items.length > 0 && (
+            <div className="sidebar-search">
+              <Search size={13} className="sidebar-search__icon" aria-hidden />
+              <input
+                id="sidebar-project-filter"
+                name="projectFilter"
+                type="search"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Filter projects…"
+                aria-label="Filter projects"
+                className="sidebar-search__input"
+              />
+            </div>
+          )}
         </div>
 
         {/* Blueprint list */}
@@ -179,6 +204,14 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
             </div>
           )}
 
+          {!loading && items.length > 0 && visibleItems.length === 0 && (
+            <div className="sidebar-empty">
+              <p className="font-sans text-[11px] leading-relaxed" style={{ color: 'var(--text3)' }}>
+                No projects match &ldquo;{filterQuery}&rdquo;
+              </p>
+            </div>
+          )}
+
           {groups.map(({ label, items: groupItems }) => {
             let flatStartIdx = 0;
             for (const g of groups) {
@@ -192,7 +225,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
                 {groupItems.map((item, groupIdx) => {
                   const flatIdx = flatStartIdx + groupIdx;
-                  const isNearBottom = flatIdx >= items.length - 3;
+                  const isNearBottom = items.length > 3 && flatIdx >= items.length - 2;
                   const isActive = currentId === item.id;
                   const title = item.appName || item.idea.slice(0, 40);
 
@@ -208,6 +241,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                         >
                           <input
                             ref={editRef}
+                            aria-label="Rename project"
                             value={editTitle}
                             onChange={(e) => setEditTitle(e.target.value)}
                             onBlur={() => handleRename(item.id)}
@@ -218,44 +252,66 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                           />
                         </form>
                       ) : (
-                        <button
-                          onClick={() => {
-                            navigate(`/blueprint/${item.id}`);
-                            if (window.innerWidth < 1024) onToggle();
-                            setMenuId(null);
-                          }}
-                          className={`sidebar-item ${isActive ? 'sidebar-item--active' : ''}`}
-                        >
-                          {isActive && <span className="sidebar-item__bar" aria-hidden />}
-                          <FileCode2 size={14} className="sidebar-item__icon flex-shrink-0" />
-                          <span className="truncate flex-1 text-left font-sans text-xs">{title}</span>
-                          <span
-                            className="sidebar-item__menu opacity-0 group-hover:opacity-100"
+                        <div className={`sidebar-item-row ${isActive ? 'sidebar-item-row--active' : ''}`}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigate(`/blueprint/${item.id}`);
+                              if (window.innerWidth < 1024) onToggle();
+                              setMenuId(null);
+                            }}
+                            className={`sidebar-item flex-1 min-w-0 pr-8 ${isActive ? 'sidebar-item--active' : ''}`}
+                          >
+                            {isActive && <span className="sidebar-item__bar" aria-hidden />}
+                            <FileCode2 size={14} className="sidebar-item__icon flex-shrink-0" />
+                            <span className="truncate flex-1 text-left font-sans text-xs">{title}</span>
+                            {item.complexity && (
+                              <span className="sidebar-item__meta">{item.complexity.split(/\s+/)[0]}</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            className="sidebar-item__menu"
+                            aria-label={`Project options for ${title}`}
+                            aria-expanded={menuId === item.id}
+                            aria-haspopup="menu"
                             onClick={(e) => {
                               e.stopPropagation();
                               setMenuId(menuId === item.id ? null : item.id);
                             }}
                           >
                             <MoreHorizontal size={14} />
-                          </span>
-                        </button>
+                          </button>
+                        </div>
                       )}
 
                       {menuId === item.id && (
                         <>
                           <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
                           <div
+                            role="menu"
+                            aria-label={`Actions for ${title}`}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') setMenuId(null);
+                            }}
                             className={`sidebar-context-menu ${isNearBottom ? 'sidebar-context-menu--up' : ''}`}
                           >
-                            <button onClick={() => startEditing(item)} className="sidebar-context-menu__item font-sans text-xs">
-                              <Pencil size={13} />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => startEditing(item)}
+                              className="sidebar-context-menu__item font-sans text-xs"
+                            >
+                              <Pencil size={13} aria-hidden />
                               Rename
                             </button>
                             <button
+                              type="button"
+                              role="menuitem"
                               onClick={() => handleDelete(item.id)}
                               className="sidebar-context-menu__item sidebar-context-menu__item--danger font-sans text-xs"
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={13} aria-hidden />
                               Delete
                             </button>
                           </div>

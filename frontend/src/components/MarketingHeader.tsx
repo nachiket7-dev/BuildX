@@ -26,11 +26,15 @@ export function MarketingHeader() {
             </a>
           </nav>
           <div className="marketing-header-actions">
-            <div className="hidden sm:block"><DesktopDownload /></div>
-            <Link to="/create" className="ui-button ui-button--secondary">
+            <div className="hidden md:inline-flex"><DesktopDownload /></div>
+            <Link className="hidden md:inline-flex ui-button ui-button--ghost" to="/login">
+              Sign in
+            </Link>
+            <Link to="/create" className="ui-button ui-button--primary">
               Launch Studio <ArrowUpRight size={15} />
             </Link>
             <button
+              type="button"
               className="ui-icon-button marketing-menu-toggle"
               onClick={() => setOpen(true)}
               aria-label="Open navigation"

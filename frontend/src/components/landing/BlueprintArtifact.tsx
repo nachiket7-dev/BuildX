@@ -10,6 +10,44 @@ import { demoBlueprint as bp } from "./demoData";
 export type DemoArtifact =
   "features" | "schema" | "api" | "ui" | "architecture" | "code";
 
+const TSX_TOKEN_RE =
+  /(\/\/.*$|'(?:\\.|[^'])*'|"(?:\\.|[^"])*"|`(?:\\.|[^`])*`|\b(?:import|from|export|function|return|const|let|async|await|interface|type)\b|\b(?:React|Links|LinkRow|QRPreview|AnalyticsChart|useState|useEffect|fetch)\b|\b\d+\b)/g;
+
+function renderHighlightedLine(line: string) {
+  if (!line.trim()) return " ";
+  const parts: JSX.Element[] = [];
+  let lastIndex = 0;
+  for (const match of line.matchAll(TSX_TOKEN_RE)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIndex) {
+      parts.push(<span key={`p-${lastIndex}`}>{line.slice(lastIndex, idx)}</span>);
+    }
+    const token = match[0];
+    let cls = "tok-ident";
+    if (token.startsWith("//")) cls = "tok-comment";
+    else if (token.startsWith("'") || token.startsWith('"') || token.startsWith("`"))
+      cls = "tok-string";
+    else if (
+      /^(?:import|from|export|function|return|const|let|async|await|interface|type)$/.test(
+        token,
+      )
+    )
+      cls = "tok-kw";
+    else if (/^\d+$/.test(token)) cls = "tok-num";
+    else cls = "tok-type";
+    parts.push(
+      <span key={`t-${idx}`} className={cls}>
+        {token}
+      </span>,
+    );
+    lastIndex = idx + token.length;
+  }
+  if (lastIndex < line.length) {
+    parts.push(<span key={`r-${lastIndex}`}>{line.slice(lastIndex)}</span>);
+  }
+  return parts;
+}
+
 export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
   if (view === "schema")
     return (
@@ -131,7 +169,7 @@ export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
                 style={{ animationDelay: `${i * 45}ms` }}
               >
                 <b>{String(i + 1).padStart(2, "0")}</b>
-                <code>{line || " "}</code>
+                <code>{renderHighlightedLine(line)}</code>
               </div>
             ))}
           </pre>
