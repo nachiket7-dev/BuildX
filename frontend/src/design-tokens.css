@@ -35,7 +35,7 @@
   /* Text — 3 levels only */
   --color-text-1: #FAFAFA;
   --color-text-2: #A1A1AA;
-  --color-text-3: #71717A;
+  --color-text-3: #9494A3;
 
   /* Borders */
   --color-border: rgba(255, 255, 255, 0.08);
@@ -63,11 +63,7 @@
   --ring: 240 84% 72%;
   --radius: 0.5rem;
 
-  /* ─── Surfaces (BuildX) ───────────────────────────────────────────────── */
-  --color-surface-0: #0A0A0B;
-  --color-surface-1: #111113;
-  --color-surface-2: #18181B;
-  --color-surface-3: #1F1F23;
+  /* ─── BuildX Runtime Palette Aliases ───────────────────────────────────── */
   --editor-bg: #0F0F12;
 
   /* Accent Variants */
@@ -93,7 +89,7 @@
   /* Text */
   --text: #ffffff;
   --text2: #a1a1aa;
-  --text3: #71717a;
+  --text3: #9494a3;
 
   /* Shell */
   --shell-bg: rgba(10, 10, 11, 0.85);
@@ -107,6 +103,6 @@
 
   /* Typography */
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-display: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
 }

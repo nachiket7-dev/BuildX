@@ -31,7 +31,7 @@ export const buildxEditorTheme = EditorView.theme(
     },
     '.cm-gutters': {
       backgroundColor: '#0F0F12',
-      color: '#475569',
+      color: '#78859A',
       borderRight: '1px solid rgba(255, 255, 255, 0.06)',
       paddingRight: '4px',
     },

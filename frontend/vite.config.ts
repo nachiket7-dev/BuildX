@@ -28,5 +28,18 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('@lezer') || id.includes('@codemirror/lang-') || id.includes('@codemirror/language')) return 'vendor-codemirror-lang';
+          if (id.includes('@codemirror') || id.includes('@uiw/react-codemirror')) return 'vendor-codemirror-core';
+          if (id.includes('@xyflow')) return 'vendor-xyflow';
+          if (id.includes('framer-motion') || id.includes('motion-dom') || id.includes('motion-utils')) return 'vendor-motion';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('react-router') || id.includes('@tanstack/react-query')) return 'vendor-router-query';
+        },
+      },
+    },
   },
 });

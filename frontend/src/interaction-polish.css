@@ -15,7 +15,7 @@
   transition: translate 220ms var(--interaction-ease);
 }
 .brand-cross,
-.brand-name-x { color: var(--color-accent-light, #9999f7); }
+.brand-name-x { color: var(--color-accent-hover, #9999f7); }
 .brand-lockup--md, .brand-lockup--sm, .brand-lockup--lg { gap: 9px; }
 .brand-wordmark { display: inline-flex; align-items: center; white-space: nowrap; font-weight: 700; letter-spacing: -.055em; line-height: 1; }
 .brand-name-x { display: block; width: .84em; height: .91em; margin-left: .015em; flex: 0 0 auto; }
@@ -91,7 +91,7 @@
   width: min(340px, 68vw);
   height: 1px;
   margin: 25px auto 0;
-  background: linear-gradient(90deg, transparent, var(--color-accent-light, #9999f7) 48%, transparent);
+  background: linear-gradient(90deg, transparent, var(--color-accent-hover, #9999f7) 48%, transparent);
   transform: scaleX(0);
   animation: brand-rule-reveal 650ms 880ms var(--interaction-ease) both;
 }
@@ -102,7 +102,7 @@
   position: relative;
   top: -2px;
   left: calc(50% - 2px);
-  background: var(--color-accent-light, #9999f7);
+  background: var(--color-accent-hover, #9999f7);
   transform: rotate(45deg);
 }
 .entrance-center p {
@@ -119,7 +119,10 @@
   position: absolute;
   bottom: 32px;
   right: 32px;
-  padding: 9px 16px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 18px;
   border: 1px solid var(--color-border-strong);
   border-radius: 30px;
   color: var(--color-text-2);
@@ -137,7 +140,7 @@
   right: 0;
   bottom: -13px;
   height: 1px;
-  background: var(--color-accent-light, #9999f7);
+  background: var(--color-accent-hover, #9999f7);
   transform: scaleX(.2);
   opacity: .48;
   animation: route-rule-breathe 1800ms ease-in-out infinite;
@@ -222,10 +225,10 @@
   .project-card:hover .project-constellation,
   .blueprint-example:hover .example-blueprint-art > svg { opacity: .6; translate: -6px -3px; }
   .capability-card:hover { border-color: var(--color-accent-border); }
-  .ui-button--secondary:hover:not(:disabled) { translate: 0 -1px; }
+  .ui-button--secondary:hover:not(:disabled) { transform: translateY(-1px); }
 }
-.ui-button--secondary { transition: translate 180ms var(--interaction-ease), background 180ms, border-color 180ms; }
-.ui-button:active:not(:disabled), .workspace-selector-card:active { translate: 0 0; }
+.ui-button--secondary { transition: transform 180ms var(--interaction-ease), background 180ms, border-color 180ms; }
+.ui-button:active:not(:disabled), .workspace-selector-card:active { transform: translateY(0); }
 a.brand-lockup:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 6px; border-radius: 4px; }
 .workspace-selector-card:focus-visible .workspace-selector-open,
 .project-card:focus-within .project-constellation { color: var(--color-accent); opacity: 1; }

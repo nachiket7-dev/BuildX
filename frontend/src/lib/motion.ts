@@ -66,11 +66,10 @@ export const tabPill: Variants = {
 
 /** Timeline event node slide-in — used in RefinementChat timeline feed */
 export const timelineNodeSlide: Variants = {
-  hidden: { opacity: 0, x: -16, filter: 'blur(3px)' },
+  hidden: { opacity: 0, x: -12 },
   show: {
     opacity: 1,
     x: 0,
-    filter: 'blur(0px)',
     transition: { ...SPRING_GENTLE },
   },
 };
@@ -169,12 +168,11 @@ export const modalPanel: Variants = {
 // ─── Floating Command Dock ────────────────────────────────────────────────────
 
 export const commandDock: Variants = {
-  hidden: { opacity: 0, y: 24, scale: 0.96, filter: 'blur(6px)' },
+  hidden: { opacity: 0, y: 18, scale: 0.98 },
   show: {
     opacity: 1,
     y: 0,
     scale: 1,
-    filter: 'blur(0px)',
-    transition: { ...SPRING_GENTLE, delay: 0.1 },
+    transition: { ...SPRING_GENTLE, delay: 0.08 },
   },
 };

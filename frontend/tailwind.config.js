@@ -14,7 +14,7 @@ export default {
       fontFamily: {
         sans: ["Inter", "system-ui", "sans-serif"],
         mono: ['"JetBrains Mono"', '"Fira Code"', "monospace"],
-        display: ["Inter", "system-ui", "sans-serif"],
+        display: ['"Plus Jakarta Sans"', "Inter", "system-ui", "sans-serif"],
       },
       colors: {
         surface: {
@@ -96,11 +96,11 @@ export default {
         },
         breathe: {
           "0%, 100%": {
-            boxShadow: "0 0 20px rgba(20,184,166,0.15)",
+            boxShadow: "0 0 20px rgba(124,124,244,0.18)",
             transform: "scale(1)",
           },
           "50%": {
-            boxShadow: "0 0 45px rgba(20,184,166,0.35)",
+            boxShadow: "0 0 45px rgba(124,124,244,0.38)",
             transform: "scale(1.05)",
           },
         },

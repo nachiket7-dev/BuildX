@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 
 interface ScrollRevealProps {
   children: React.ReactNode;
@@ -18,6 +18,8 @@ export function ScrollReveal({
   className = '',
   distance = 30,
 }: ScrollRevealProps) {
+  const reduceMotion = useReducedMotion();
+
   const getOffset = () => {
     switch (direction) {
       case 'up':
@@ -33,11 +35,15 @@ export function ScrollReveal({
 
   const offset = getOffset();
 
+  if (reduceMotion) {
+    return <div className={className}>{children}</div>;
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, ...offset }}
       whileInView={{ opacity: 1, x: 0, y: 0 }}
-      viewport={{ once: true, amount: 0.1 }}
+      viewport={{ once: true, amount: 0.05 }}
       transition={{
         duration,
         delay,
