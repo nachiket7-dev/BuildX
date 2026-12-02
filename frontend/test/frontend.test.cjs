@@ -359,3 +359,890 @@ test('owned terminal history acknowledges an interrupted POST by request key, wi
  client.acknowledge('workspace:test','00000000-0000-4000-8000-000000000001',pending.key);
  assert.equal(client.pending('workspace:test'),null);
 });
+test('live preview engine resolves Next.js entries, themes, aliases, JSON imports and CSS', () => {
+  const {
+    normalizePreviewFiles,
+    resolveEntryFile,
+    detectPreviewLightTheme,
+    buildLivePreviewSrcDoc,
+  } = require('../src/components/preview/BuildXLiveEngine.tsx');
+  const darkFiles = normalizePreviewFiles({
+    'frontend/src/app/page.tsx': "import '../app/globals.css';\nimport meta from '@/data/meta.json';\nexport default function Home() { return <div className='bg-slate-900 text-white'>{meta.title}</div>; }",
+    'frontend/src/app/globals.css': 'body { color: #f8fafc; }',
+    'frontend/src/data/meta.json': '{"title":"BuildX Live"}',
+  });
+  assert.equal(resolveEntryFile(darkFiles), 'src/app/page.tsx');
+  assert.equal(detectPreviewLightTheme(darkFiles), false);
+  const lightFiles = normalizePreviewFiles({
+    'frontend/src/App.tsx': "export default function App() { return <div className='bg-white text-slate-900'>Hi</div>; }",
+  });
+  assert.equal(detectPreviewLightTheme(lightFiles), true);
+
+  const srcDoc = buildLivePreviewSrcDoc(darkFiles, 'Test App', false, false);
+  assert.match(srcDoc, /body \{ color: #f8fafc; \}/);
+  assert.match(srcDoc, /BuildX Live/);
+});
+test('readSSEStream preserves event names, CRLF framing and multi-line data across chunks', async () => {
+  const { readSSEStream } = require('../src/lib/api.ts');
+  const chunks = [
+    'event: ag',
+    'ent_routing\r\n',
+    'data: {"line":1,\r\n',
+    'data: "ok":true}\r\n\r\nevent: log\r\ndata: alpha\r\ndata: beta\r\n\r\n',
+  ];
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      controller.close();
+    },
+  });
+  const events = [];
+  for await (const evt of readSSEStream(new Response(stream))) {
+    events.push(evt);
+  }
+  assert.equal(events.length, 2);
+  assert.equal(events[0].event, 'agent_routing');
+  assert.deepEqual(events[0].data, { line: 1, ok: true });
+  assert.equal(events[1].event, 'log');
+  assert.equal(events[1].data, 'alpha\nbeta');
+});
+
+test('ModelSelectorPill renders active model, configured indicator, and compact variant', () => {
+  const { ModelProvider } = require('../src/hooks/useModel.tsx');
+  const { ModelSelectorPill } = require('../src/components/ModelSelectorPill.tsx');
+
+  const prevStorage = globalThis.localStorage;
+  try {
+    globalThis.localStorage = memoryStorage();
+    const fullMarkup = renderToStaticMarkup(
+      React.createElement(ModelProvider, null, React.createElement(ModelSelectorPill)),
+    );
+    assert.match(fullMarkup, /model-selector-pill/);
+    assert.match(fullMarkup, /aria-label="Select AI model \(current: Auto\)"/);
+    assert.match(fullMarkup, /Auto/);
+    assert.match(fullMarkup, /Task routing/);
+    assert.match(fullMarkup, /data-configured="pending"/);
+
+    globalThis.localStorage.setItem('buildx_selected_model', 'gemma-4-31b-it');
+    const compactMarkup = renderToStaticMarkup(
+      React.createElement(
+        ModelProvider,
+        null,
+        React.createElement(ModelSelectorPill, { compact: true, disabled: true }),
+      ),
+    );
+    assert.match(compactMarkup, /model-selector-pill--compact/);
+    assert.match(compactMarkup, /Gemma 4 31B/);
+    assert.doesNotMatch(compactMarkup, /model-selector-pill__meta/);
+    assert.match(compactMarkup, /disabled=""/);
+  } finally {
+    globalThis.localStorage = prevStorage;
+  }
+});
+
+test('shouldShowEntrancePreloader restricts preloader to initial root visits', () => {
+  const { shouldShowEntrancePreloader } = require('../src/App.tsx');
+  assert.equal(shouldShowEntrancePreloader('/', false), true);
+  assert.equal(shouldShowEntrancePreloader('/', true), false);
+  assert.equal(shouldShowEntrancePreloader('/create', false), false);
+  assert.equal(shouldShowEntrancePreloader('/gallery', false), false);
+  assert.equal(shouldShowEntrancePreloader('/login', false), false);
+  assert.equal(shouldShowEntrancePreloader('/agent/demo-id', false), false);
+});
+
+test('getCommandPaletteCatalog includes models across global and agent scopes', () => {
+  const { getCommandPaletteCatalog, MODEL_ITEMS } = require('../src/components/CommandPalette.tsx');
+  const globalCatalog = getCommandPaletteCatalog({
+    scope: 'global',
+    actions: [],
+    fileItems: [],
+  });
+  assert.equal(globalCatalog.length, MODEL_ITEMS.length);
+  assert.ok(
+    globalCatalog.some(
+      (item) => item.category === 'model' && item.action.type === 'model' && item.action.modelKey === 'gemini-4-hydrogen',
+    ),
+  );
+});
+
+test('Sidebar separates menu trigger from row button and GalleryPage uses Dropdown filter', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { MemoryRouter } = require('react-router-dom');
+  const { QueryClient, QueryClientProvider } = require('@tanstack/react-query');
+  const { AuthContext } = require('../src/hooks/useAuth.ts');
+  const { Sidebar } = require('../src/components/Sidebar.tsx');
+  const { GalleryPage } = require('../src/components/GalleryPage.tsx');
+
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const sampleProject = {
+    id: 'bp-1',
+    idea: 'Invoice portal',
+    appName: 'InvoiceDesk',
+    description: 'Clean billing dashboard',
+    complexity: 'Medium',
+    createdAt: '2026-11-26T00:00:00Z',
+    views: 12,
+    endpointsCount: 3,
+    schemaCount: 2,
+    screensCount: 2,
+    isPublic: true,
+  };
+  queryClient.setQueryData(['blueprints', 'list', 'mine', 'user-1'], [sampleProject]);
+  queryClient.setQueryData(['blueprints', 'list', 'public', 'public'], [sampleProject]);
+
+  const fakeAuth = {
+    user: { id: 'user-1', name: 'Test User', email: 'test@example.com' },
+    token: 'tok',
+    isLoading: false,
+    sessionError: null,
+    retrySession: () => {},
+    authReady: true,
+    login: async () => {},
+    signup: async () => {},
+    loginWithGithub: async () => {},
+    linkGithub: async () => {},
+    logout: () => {},
+    error: null,
+    clearError: () => {},
+  };
+
+  const prevWindow = globalThis.window;
+  let sidebarMarkup = '';
+  let galleryMarkup = '';
+  try {
+    globalThis.window = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      scrollTo: () => {},
+      location: { pathname: '/gallery', search: '' },
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    };
+    sidebarMarkup = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/blueprint/bp-1'] },
+        React.createElement(
+          AuthContext.Provider,
+          { value: fakeAuth },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(Sidebar, { isOpen: true, onToggle: () => {} }),
+          ),
+        ),
+      ),
+    );
+    galleryMarkup = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/gallery'] },
+        React.createElement(
+          AuthContext.Provider,
+          { value: fakeAuth },
+          React.createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            React.createElement(GalleryPage),
+          ),
+        ),
+      ),
+    );
+  } finally {
+    globalThis.window = prevWindow;
+  }
+  assert.match(sidebarMarkup, /sidebar-item-row/);
+  assert.match(sidebarMarkup, /Project options for InvoiceDesk/);
+  assert.doesNotMatch(sidebarMarkup, /<button[^>]*>(?:(?!<\/button>).)*<button/);
+  assert.match(galleryMarkup, /gallery-complexity-trigger/);
+  assert.doesNotMatch(galleryMarkup, /<select/);
+
+  const tokensCss = fs.readFileSync(path.resolve(__dirname, '../src/design-tokens.css'), 'utf8');
+  const studioCss = fs.readFileSync(path.resolve(__dirname, '../src/studio.css'), 'utf8');
+  const productCss = fs.readFileSync(path.resolve(__dirname, '../src/product.css'), 'utf8');
+  assert.match(tokensCss, /--color-text-3:\s*#9494A3/i);
+  assert.doesNotMatch(studioCss, /width:\s*108%/);
+  assert.match(productCss, /\.workspace-diff-actions kbd[\s\S]*display:\s*inline-block/);
+});
+
+test('UI audit fixes: primitives, error states, routes, synthesizer, and CSS tokens stay intact', () => {
+  const path = require('node:path');
+  const { Avatar, AvatarGroup } = require('../src/components/ui/Avatar.tsx');
+  const { ErrorBanner } = require('../src/components/ErrorBanner.tsx');
+  const { SchemaUISynthesizer } = require('../src/components/preview/SchemaUISynthesizer.tsx');
+
+  const textareaMarkup = renderToStaticMarkup(
+    React.createElement(Textarea, { 'aria-label': 'Project notes' }),
+  );
+  assert.match(textareaMarkup, /min-h-\[80px\]/);
+  assert.doesNotMatch(textareaMarkup, /\bmin-h-20\b/);
+
+  const avatarGroupMarkup = renderToStaticMarkup(
+    React.createElement(
+      AvatarGroup,
+      { max: 2 },
+      React.createElement(Avatar, { fallback: 'A' }),
+      React.createElement(Avatar, { fallback: 'B' }),
+      React.createElement(Avatar, { fallback: 'C' }),
+    ),
+  );
+  assert.match(avatarGroupMarkup, /\+1/);
+  assert.match(avatarGroupMarkup, /aria-label="1 more"/);
+  assert.match(avatarGroupMarkup, /z-index:2/);
+  assert.doesNotMatch(avatarGroupMarkup, /z-\[\{index\}\]/);
+
+  const errorMarkup = renderToStaticMarkup(
+    React.createElement(ErrorBanner, {
+      message: 'Generation timed out',
+      onDismiss: () => {},
+      onRetry: () => {},
+    }),
+  );
+  assert.match(errorMarkup, /role="alert"/);
+  assert.match(errorMarkup, /aria-label="Dismiss error"/);
+  assert.match(errorMarkup, /Retry/);
+
+  const sampleBlueprint = {
+    appName: 'LedgerFlow',
+    schema: [
+      {
+        table: 'invoices',
+        columns: [
+          { name: 'id', type: 'uuid' },
+          { name: 'title', type: 'text' },
+          { name: 'is_paid', type: 'boolean' },
+          { name: 'status', type: 'text' },
+        ],
+      },
+    ],
+    screens: [
+      { name: 'New Invoice', components: 'Form for invoices' },
+      { name: 'Invoice Details', components: 'Inspector detail' },
+      { name: 'Sign In', components: 'Auth login' },
+    ],
+  };
+  const formMarkup = renderToStaticMarkup(
+    React.createElement(SchemaUISynthesizer, {
+      blueprint: sampleBlueprint,
+      activeScreenId: 'New Invoice',
+    }),
+  );
+  assert.match(formMarkup, /role="switch"/);
+  assert.match(formMarkup, /Interactive schema preview/);
+  assert.match(formMarkup, /<button[^>]*type="button"[^>]*>Save<\/button>/);
+
+  const detailMarkup = renderToStaticMarkup(
+    React.createElement(SchemaUISynthesizer, {
+      blueprint: sampleBlueprint,
+      activeScreenId: 'Invoice Details',
+    }),
+  );
+  assert.match(detailMarkup, /bg-surface-1/);
+  assert.doesNotMatch(detailMarkup, /bg-\[#0c0c10\]/);
+
+  const authMarkup = renderToStaticMarkup(
+    React.createElement(SchemaUISynthesizer, {
+      blueprint: sampleBlueprint,
+      activeScreenId: 'Sign In',
+    }),
+  );
+  assert.match(authMarkup, /<button[^>]*type="button"[^>]*>Sign up<\/button>/);
+
+  const srcDir = path.resolve(__dirname, '../src');
+  const indexCss = fs.readFileSync(path.join(srcDir, 'index.css'), 'utf8');
+  const appPanelsCss = fs.readFileSync(path.join(srcDir, 'app-panels.css'), 'utf8');
+  const productCss = fs.readFileSync(path.join(srcDir, 'product.css'), 'utf8');
+  const agentRunSrc = fs.readFileSync(path.join(srcDir, 'components/AgentRunHistory.tsx'), 'utf8');
+  const desktopSrc = fs.readFileSync(path.join(srcDir, 'components/DesktopDownload.tsx'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(srcDir, 'App.tsx'), 'utf8');
+  const agentPageSrc = fs.readFileSync(path.join(srcDir, 'components/AgentPage.tsx'), 'utf8');
+
+  assert.doesNotMatch(indexCss, /\.cm-merge-[ab]\s*[{.,#[]/);
+  assert.doesNotMatch(agentPageSrc, /\.cm-merge-[ab]/);
+  assert.match(indexCss, /\.cm-insertedLine\b/);
+  assert.doesNotMatch(indexCss, /var\(--border\)/);
+  assert.match(appPanelsCss, /\.method-get\b/);
+  assert.match(appPanelsCss, /\.method-post\b/);
+  assert.match(appPanelsCss, /\.method-delete\b/);
+  assert.match(productCss, /\.workflow-section,\s*\n?\.faq-section\s*\{[\s\S]*max-width:\s*none/);
+
+  assert.match(agentRunSrc, /ui\/Button/);
+  assert.doesNotMatch(agentRunSrc, /<button\b/);
+  assert.match(desktopSrc, /className="skeleton h-36 rounded-xl"/);
+  assert.match(desktopSrc, /border-default bg-surface-1/);
+  assert.match(appSrc, /path="\*"[\s\S]*Page not found/);
+});
+
+test('UI elevation upgrades: interactive tabs, studio layers, streaming progress, and agent UX', () => {
+  const path = require('node:path');
+  const { MemoryRouter } = require('react-router-dom');
+  const { TabBar } = require('../src/components/TabBar.tsx');
+  const { StreamingSections } = require('../src/components/StreamingSections.tsx');
+  const { StreamingView } = require('../src/components/StreamingView.tsx');
+  const { StudioBlueprint } = require('../src/components/StudioBlueprint.tsx');
+  const { FAQSection } = require('../src/components/FAQSection.tsx');
+  const { LandingHero } = require('../src/components/landing/LandingHero.tsx');
+  const { QueryClient, QueryClientProvider } = require('@tanstack/react-query');
+
+  const tabMarkup = renderToStaticMarkup(
+    React.createElement(TabBar, {
+      activeTab: 'schema',
+      onChange: () => {},
+      counts: { schema: 5, api: 12 },
+    }),
+  );
+  assert.match(tabMarkup, /blueprint-tab-count/);
+  assert.match(tabMarkup, />5</);
+  assert.match(tabMarkup, />12</);
+
+  const chipMarkup = renderToStaticMarkup(
+    React.createElement(StreamingSections, {
+      partial: { appName: 'Relay', schema: [] },
+    }),
+  );
+  assert.match(chipMarkup, /streaming-chip--ready/);
+  assert.match(chipMarkup, /streaming-chip__dot/);
+  assert.doesNotMatch(chipMarkup, /[✓○]/);
+
+  const streamingMarkup = renderToStaticMarkup(
+    React.createElement(StreamingView, {
+      progress: 48,
+      partialBlueprint: { appName: 'Relay', schema: [{ table: 'users', columns: [{ name: 'id', type: 'uuid' }] }] },
+      agentEvents: [],
+    }),
+  );
+  assert.match(streamingMarkup, /role="progressbar"/);
+  assert.match(streamingMarkup, /aria-valuenow="48"/);
+  assert.match(streamingMarkup, /48%/);
+
+  const mongoStudio = renderToStaticMarkup(
+    React.createElement(StudioBlueprint, {
+      stack: { framework: 'fastify', db: 'mongo', auth: 'jwt' },
+    }),
+  );
+  assert.match(mongoStudio, /\/api\/v1\/projects/);
+  assert.match(mongoStudio, /objectId/);
+
+  const faqMarkup = renderToStaticMarkup(React.createElement(FAQSection));
+  assert.match(faqMarkup, /<svg/);
+
+  const heroMarkup = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      { initialEntries: ['/'] },
+      React.createElement(
+        QueryClientProvider,
+        { client: new QueryClient() },
+        React.createElement(LandingHero, { ready: true }),
+      ),
+    ),
+  );
+  assert.match(heroMarkup, /landing-hero__aurora/);
+
+  const agentConvMarkup = renderToStaticMarkup(
+    React.createElement(AgentRunStatus, {
+      stage: 'PLANNING',
+      elapsedMs: 12000,
+      steps: [],
+      plan: '',
+    }),
+  );
+  assert.match(agentConvMarkup, /agent-stage-dots/);
+
+  const replyMarkup = renderToStaticMarkup(
+    React.createElement(AgentMessage, {
+      message: { role: 'assistant', content: 'Updated your validation rules.' },
+    }),
+  );
+  assert.match(replyMarkup, /Copy message/);
+
+  const srcDir = path.resolve(__dirname, '../src');
+  const toastSrc = fs.readFileSync(path.join(srcDir, 'hooks/useToast.tsx'), 'utf8');
+  const agentPageSrc = fs.readFileSync(path.join(srcDir, 'components/AgentPage.tsx'), 'utf8');
+  assert.match(toastSrc, /AnimatePresence/);
+  assert.match(toastSrc, /toast__timer/);
+  assert.match(agentPageSrc, /agent-starter-prompts/);
+  assert.match(agentPageSrc, /Select a file to inspect/);
+});
+
+test('API flow Mermaid diagrams sanitize escaped newlines, semicolons, long routes, and fallback cleanly', () => {
+  const path = require('node:path');
+  const { cleanMermaidChart, generateAPIFlow } = require('../src/lib/diagrams.ts');
+  const { DiagramsPanel } = require('../src/components/DiagramsPanel.tsx');
+
+  const escaped = '"sequenceDiagram\\n  participant User\\n  participant API\\n  User->>API: Load; data"';
+  const cleaned = cleanMermaidChart(escaped);
+  assert.match(cleaned, /^sequenceDiagram\n/);
+  assert.doesNotMatch(cleaned, /\\n/);
+  assert.doesNotMatch(cleaned, /Load; data/);
+
+  const longFlow = generateAPIFlow([
+    {
+      method: 'POST',
+      path: '/api/organizations/[organizationId]/projects/[projectId]/collaborators/permissions',
+      description: 'Update team roles; validate permissions and audit trail entries cleanly',
+      auth: true,
+    },
+  ]);
+  assert.match(longFlow, /autonumber/);
+  assert.match(longFlow, /rect rgba\(124, 124, 244, 0\.06\)/);
+  assert.doesNotMatch(longFlow, /;/);
+
+  const emptyFlow = generateAPIFlow([]);
+  assert.match(emptyFlow, /GET \/api\/health/);
+
+  const diagramsPanelSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/components/DiagramsPanel.tsx'),
+    'utf8',
+  );
+  assert.match(diagramsPanelSrc, /fallbackChart/);
+  assert.match(diagramsPanelSrc, /noteBkgColor/);
+  assert.match(diagramsPanelSrc, /mermaid-scroll overflow-x-auto/);
+  assert.doesNotMatch(diagramsPanelSrc, /mermaid-\$\{id\}-\$\{Date\.now\(\)\}/);
+});
+
+test('UI transformation upgrade: motion primitives, schema relations, power panels, and Split Cortex IDE', () => {
+  const path = require('node:path');
+  const { MemoryRouter } = require('react-router-dom');
+  const { BorderBeam } = require('../src/components/ui/BorderBeam.tsx');
+  const { TextShimmer } = require('../src/components/ui/TextShimmer.tsx');
+  const { AnimatedBeam } = require('../src/components/ui/AnimatedBeam.tsx');
+  const { classifyColumnRole, deriveForeignKeys } = require('../src/lib/schemaRelations.ts');
+  const {
+    SchemaPanel,
+    ApiPanel,
+    UiPanel,
+    ArchPanel,
+    EffortPanel,
+    synthesizeSchemaPayload,
+  } = require('../src/components/BlueprintPanels.tsx');
+  const { TabBar } = require('../src/components/TabBar.tsx');
+  const { WorkspaceFileTree } = require('../src/components/WorkspaceFileTree.tsx');
+  const { AuthContext } = require('../src/hooks/useAuth.ts');
+  const { VFSProvider } = require('../src/context/VFSContext.tsx');
+  const { LivePreview } = require('../src/components/LivePreview.tsx');
+  const { AgentMessage, AgentRunStatus } = require('../src/components/AgentConversation.tsx');
+
+  // 1. Obsidian Motion Primitives
+  const beamHtml = renderToStaticMarkup(React.createElement(BorderBeam, { size: 320, duration: 8 }));
+  assert.match(beamHtml, /bx-border-beam/);
+  assert.match(beamHtml, /--beam-size:320px/);
+  assert.match(beamHtml, /aria-hidden="true"/);
+
+  const shimmerHtml = renderToStaticMarkup(
+    React.createElement(TextShimmer, { active: true }, 'Generating routes'),
+  );
+  assert.match(shimmerHtml, /bx-text-shimmer--active/);
+  assert.match(shimmerHtml, /Generating routes/);
+
+  const animatedBeamHtml = renderToStaticMarkup(
+    React.createElement(AnimatedBeam, {
+      edges: [{ id: 'a-b', d: 'M 0 0 C 50 0, 50 50, 100 50' }],
+    }),
+  );
+  assert.match(animatedBeamHtml, /bx-animated-beam__pulse/);
+
+  // 2. Relational schema role & FK derivation
+  assert.deepEqual(
+    classifyColumnRole({ name: 'id', type: 'uuid PRIMARY KEY' }),
+    { isPk: true, isFk: false, isUnique: false },
+  );
+  assert.deepEqual(
+    classifyColumnRole({ name: 'team_id', type: 'uuid REFERENCES teams(id)' }),
+    { isPk: false, isFk: true, isUnique: false },
+  );
+  const rels = deriveForeignKeys([
+    { table: 'teams', columns: [{ name: 'id', type: 'uuid PRIMARY KEY' }] },
+    { table: 'projects', columns: [{ name: 'id', type: 'uuid PRIMARY KEY' }, { name: 'team_id', type: 'uuid' }] },
+  ]);
+  assert.deepEqual(rels, [
+    { fromTable: 'projects', fromColumn: 'team_id', toTable: 'teams' },
+  ]);
+
+  // 3. Blueprint Panels & Schema-Driven API Sandbox
+  const bp = {
+    appName: 'OrbitFlow',
+    description: 'Team telemetry and project delivery workbench.',
+    targetUsers: 'Engineering managers',
+    complexity: 'Medium',
+    features: { core: ['Live boards'], authentication: ['SSO'], admin: ['Audit log'], optional: [] },
+    schema: [
+      { table: 'workspaces', columns: [{ name: 'id', type: 'uuid PRIMARY KEY' }, { name: 'slug', type: 'text UNIQUE NOT NULL' }] },
+      { table: 'tasks', columns: [{ name: 'id', type: 'uuid PRIMARY KEY' }, { name: 'workspace_id', type: 'uuid REFERENCES workspaces(id)' }, { name: 'status', type: 'text NOT NULL' }] },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/tasks', description: 'List tasks', auth: true },
+      { method: 'POST', path: '/api/tasks', description: 'Create task', auth: true },
+    ],
+    screens: [
+      { name: 'Tasks Overview', icon: '📊', components: 'KPI Header, Kanban Columns' },
+    ],
+    architecture: {
+      frontend: 'React + Vite',
+      backend: 'Fastify API',
+      database: 'PostgreSQL',
+      auth: 'JWT + RBAC',
+      hosting: 'Fly.io',
+      flow: 'Client -> Auth -> Fastify -> PostgreSQL',
+    },
+    effort: { time: '4 weeks', complexity: 'Medium', cost: '$16k', team: '2 engineers' },
+  };
+
+  const mockTaskPayload = synthesizeSchemaPayload(bp, 'GET', '/api/tasks', 'response', '200');
+  assert.equal(mockTaskPayload.resource, 'tasks');
+  assert.ok(Array.isArray(mockTaskPayload.items));
+  assert.doesNotMatch(JSON.stringify(mockTaskPayload), /Leather Jacket/i);
+
+  const mockUnauthorized = synthesizeSchemaPayload(bp, 'POST', '/api/tasks', 'response', '401');
+  assert.equal(mockUnauthorized.error, 'unauthorized');
+
+  const schemaHtml = renderToStaticMarkup(React.createElement(SchemaPanel, { blueprint: bp }));
+  assert.match(schemaHtml, /Interactive ER/);
+  assert.match(schemaHtml, /bx-schema-badge--pk/);
+  assert.match(schemaHtml, /bx-schema-badge--fk/);
+  assert.match(schemaHtml, /→ workspaces\.id/);
+
+  const apiHtml = renderToStaticMarkup(React.createElement(ApiPanel, { blueprint: bp }));
+  assert.match(apiHtml, /Schema-aware sandbox/);
+  assert.match(apiHtml, /api-method-pills/);
+  assert.doesNotMatch(apiHtml, /<select\b/);
+  assert.match(apiHtml, /cURL \/ fetch/);
+
+  const uiHtml = renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp }));
+  assert.match(uiHtml, /ui-mini-wireframe/);
+  assert.match(uiHtml, /Interactive preview/);
+
+  const archHtml = renderToStaticMarkup(React.createElement(ArchPanel, { blueprint: bp }));
+  assert.match(archHtml, /architecture-layers--infra/);
+  assert.match(archHtml, /Topology Canvas/);
+
+  const effortHtml = renderToStaticMarkup(React.createElement(EffortPanel, { blueprint: bp }));
+  assert.match(effortHtml, /effort-bar-track/);
+  assert.match(effortHtml, /effort-scope-counts/);
+  assert.match(effortHtml, /PostgreSQL/);
+  const pctMatches = [...effortHtml.matchAll(/<strong>(\d+)%<\/strong>/g)].map((m) => Number(m[1]));
+  assert.equal(pctMatches.reduce((a, b) => a + b, 0), 100);
+
+  const tabHtml = renderToStaticMarkup(
+    React.createElement(TabBar, {
+      activeTab: 'schema',
+      onChange: () => {},
+      counts: { features: 1, schema: 2, api: 2, ui: 1 },
+    }),
+  );
+  assert.match(tabHtml, /blueprint-tab-schema/);
+  assert.match(tabHtml, /<svg/);
+
+  // 4. Cortex Workspace FileTree Telemetry, LivePreview Chrome, & Markdown Chat
+  const treeHtml = renderToStaticMarkup(
+    React.createElement(WorkspaceFileTree, {
+      files: {
+        'src/App.tsx': 'export function App() { return null; }',
+        'src/api.ts': 'export const ok = true;',
+      },
+      activeFilePath: 'src/App.tsx',
+      dirtyPaths: { 'src/api.ts': true },
+      stagedPaths: { 'src/App.tsx': true },
+      errorPath: 'src/App.tsx',
+      onSelectFile: () => {},
+    }),
+  );
+  assert.match(treeHtml, /Staged Changes/);
+  assert.match(treeHtml, /aria-label="Staged diff"/);
+  assert.match(treeHtml, /aria-label="Runtime error"/);
+  assert.match(treeHtml, /aria-label="Unsaved changes"/);
+
+  const mockAuthValue = {
+    user: { id: 'u1', name: 'Test User', email: 'test@example.com' },
+    token: 'test-token',
+    isLoading: false,
+    sessionError: null,
+    retrySession: () => {},
+    authReady: true,
+    login: async () => {},
+    signup: async () => {},
+    loginWithGithub: async () => {},
+    linkGithub: async () => {},
+    logout: () => {},
+    error: null,
+    clearError: () => {},
+  };
+
+  const previewHtml = renderToStaticMarkup(
+    React.createElement(
+      AuthContext.Provider,
+      { value: mockAuthValue },
+      React.createElement(
+        VFSProvider,
+        null,
+        React.createElement(LivePreview, {
+          files: { 'src/App.tsx': 'export default function App() { return <div>Hi</div>; }' },
+          appName: 'OrbitFlow',
+          blueprint: bp,
+        }),
+      ),
+    ),
+  );
+  assert.match(previewHtml, /Preview · (?:<\/?span[^>]*>|\s)*App Workspace/);
+  assert.doesNotMatch(previewHtml, /LEFT_SIDEBAR_DASHBOARD/);
+  assert.match(previewHtml, /Toggle preview console/);
+  assert.match(previewHtml, /Expand preview fullscreen/);
+
+  const msgHtml = renderToStaticMarkup(
+    React.createElement(AgentMessage, {
+      onSelectFile: () => {},
+      message: {
+        role: 'assistant',
+        content: 'Updated `src/App.tsx`:\n```tsx\nconst x = 1;\n```',
+        telemetry: { patches: [{ filePath: 'src/App.tsx', modelUsed: 'kimi-k3' }] },
+      },
+    }),
+  );
+  assert.match(msgHtml, /agent-code-block/);
+  assert.match(msgHtml, /agent-inline-file/);
+  assert.match(msgHtml, /agent-patch-chip/);
+
+  const statusHtml = renderToStaticMarkup(
+    React.createElement(AgentRunStatus, {
+      stage: 'DIFF_GENERATION',
+      elapsedMs: 5000,
+      steps: ['Read workspace'],
+      plan: 'Step 1',
+    }),
+  );
+  assert.match(statusHtml, /agent-stage-stepper/);
+  assert.match(statusHtml, /Patch/);
+  assert.match(statusHtml, /Verify/);
+
+  // 5. Verify Split IDE, Blueprint Context Drawer & React 18 safety in sources
+  const srcRoot = path.resolve(__dirname, '../src');
+  const agentPageSrc = fs.readFileSync(path.join(srcRoot, 'components/AgentPage.tsx'), 'utf8');
+  assert.match(agentPageSrc, /from 'react-resizable-panels'/);
+  assert.match(agentPageSrc, /value:\s*'split'/);
+  assert.match(agentPageSrc, /buildx:open-palette/);
+  assert.match(agentPageSrc, /agent-status-bar--unified/);
+  assert.match(agentPageSrc, /bx-vaul-drawer/);
+
+  const navSrc = fs.readFileSync(path.join(srcRoot, 'components/NavOverlay.tsx'), 'utf8');
+  assert.match(navSrc, /from "vaul"/);
+  assert.match(navSrc, /bx-vaul-body/);
+
+  const indexHtmlSrc = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
+  assert.match(indexHtmlSrc, /Plus\+Jakarta\+Sans/);
+
+  // Confirm Header renders Command palette button safely under MemoryRouter
+  const { Header } = require('../src/components/Header.tsx');
+  const headerHtml = renderToStaticMarkup(
+    React.createElement(
+      AuthContext.Provider,
+      { value: mockAuthValue },
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/create'] },
+        React.createElement(Header, {
+          projectTitle: 'OrbitFlow',
+          onOpenCommandPalette: () => {},
+        }),
+      ),
+    ),
+  );
+  assert.match(headerHtml, /OrbitFlow/);
+  assert.match(headerHtml, /⌘K/);
+});
+
+test('Material Icon Theme resolves files, named folders, and renders in Cortex IDE', () => {
+  const path = require('node:path');
+  const { resolveMaterialIcon } = require('../src/lib/resolveMaterialIcon.ts');
+  const { FileTypeIcon } = require('../src/components/ui/FileTypeIcon.tsx');
+  const { WorkspaceFileTree } = require('../src/components/WorkspaceFileTree.tsx');
+  const { getCommandPaletteFileIcon } = require('../src/components/CommandPalette.tsx');
+  const { AgentMessage } = require('../src/components/AgentConversation.tsx');
+  const publicIconsDir = path.resolve(__dirname, '../public/material-icons');
+
+  const cases = [
+    ['src/App.tsx', {}, 'react_ts.svg'],
+    ['src/App.test.tsx', {}, 'test-jsx.svg'],
+    ['src/types.d.ts', {}, 'typescript-def.svg'],
+    ['package.json', {}, 'nodejs.svg'],
+    ['schema.prisma', {}, 'prisma.svg'],
+    ['db.sql', {}, 'database.svg'],
+    ['.env.production', {}, 'tune.svg'],
+    ['Dockerfile', {}, 'docker.svg'],
+    ['src', { isFolder: true, isOpen: false }, 'folder-src.svg'],
+    ['src', { isFolder: true, isOpen: true }, 'folder-src-open.svg'],
+    ['components', { isFolder: true, isOpen: true }, 'folder-components-open.svg'],
+  ];
+
+  for (const [name, opts, expectedFile] of cases) {
+    const resolved = resolveMaterialIcon(name, opts);
+    assert.equal(resolved.src, `/material-icons/${expectedFile}`);
+    assert.ok(fs.existsSync(path.join(publicIconsDir, expectedFile)), `Missing SVG ${expectedFile}`);
+  }
+
+  const iconHtml = renderToStaticMarkup(
+    React.createElement(FileTypeIcon, { name: 'App.tsx', size: 15 }),
+  );
+  assert.match(iconHtml, /src="\/material-icons\/react_ts\.svg"/);
+  assert.match(iconHtml, /data-material-icon="react_ts"/);
+
+  const treeHtml = renderToStaticMarkup(
+    React.createElement(WorkspaceFileTree, {
+      files: {
+        'src/components/Hero.tsx': 'export const Hero = () => null;',
+        'prisma/schema.prisma': 'datasource db { provider = "postgresql" }',
+      },
+      activeFilePath: 'src/components/Hero.tsx',
+      onSelectFile: () => {},
+    }),
+  );
+  assert.match(treeHtml, /\/material-icons\/folder-src-open\.svg/);
+  assert.match(treeHtml, /\/material-icons\/folder-components-open\.svg/);
+  assert.match(treeHtml, /\/material-icons\/react_ts\.svg/);
+  assert.match(treeHtml, /\/material-icons\/prisma\.svg/);
+
+  const msgHtml = renderToStaticMarkup(
+    React.createElement(AgentMessage, {
+      onSelectFile: () => {},
+      message: {
+        role: 'assistant',
+        content: 'Updated `src/App.tsx`.',
+        telemetry: { patches: [{ filePath: 'package.json', modelUsed: 'kimi-k3' }] },
+      },
+    }),
+  );
+  assert.match(msgHtml, /\/material-icons\/react_ts\.svg/);
+  assert.match(msgHtml, /\/material-icons\/nodejs\.svg/);
+
+  const paletteIconHtml = renderToStaticMarkup(getCommandPaletteFileIcon('vite.config.ts'));
+  assert.match(paletteIconHtml, /\/material-icons\/vite\.svg/);
+
+  const agentSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/AgentPage.tsx'), 'utf8');
+  assert.match(agentSrc, /<FileTypeIcon name=\{fileName\} size=\{13\} \/>/);
+});
+
+test('VFSContext and streaming hooks align on backend SSE payloads and JSON error messages', () => {
+  const path = require('node:path');
+  const codegenSrc = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useCodeGeneration.ts'), 'utf8');
+  const vfsSrc = fs.readFileSync(path.resolve(__dirname, '../src/context/VFSContext.tsx'), 'utf8');
+  const streamBpSrc = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useStreamBlueprint.ts'), 'utf8');
+
+  // useCodeGeneration must handle actual engine SSE field names and avoid duplicate staging
+  assert.match(codegenSrc, /data\.author\s*\|\|\s*data\.label/);
+  assert.match(codegenSrc, /data\.modelUsed\s*\|\|\s*data\.model/);
+  assert.match(codegenSrc, /data\.step\s*\|\|\s*data\.content/);
+  assert.match(codegenSrc, /Array\.isArray\(data\.plan\)/);
+  assert.match(codegenSrc, /data\.status\s*\|\|/);
+  assert.match(codegenSrc, /stagedInStream\.has\(path\)/);
+  assert.match(codegenSrc, /data\.error\s*\|\|\s*data\.message/);
+
+  // VFSContext should extract JSON error details cleanly without leftover diagnostic logs
+  assert.doesNotMatch(vfsSrc, /\[VFSContext:DIAG\]/);
+  assert.match(vfsSrc, /parsedMessage\s*=\s*parsed\.error\s*\|\|\s*parsed\.message/);
+  assert.doesNotMatch(vfsSrc, /activeFileContent:/);
+
+  // useStreamBlueprint should surface status events and handle { error, message } error payloads
+  assert.match(streamBpSrc, /data\.error\s*\|\|\s*data\.message/);
+  assert.match(streamBpSrc, /case 'status':\s*\{/);
+});
+
+test('Live Preview Tier 1 & 2: tailwind config, mock API router, offline runtime, HMR, console & shims', async () => {
+  const vm = require('node:vm');
+  const path = require('node:path');
+  const {
+    extractTailwindExtend,
+    buildLivePreviewSrcDoc,
+    normalizePreviewFiles,
+  } = require('../src/components/preview/BuildXLiveEngine.tsx');
+  const {
+    buildMockDbSeed,
+    buildMockApiRouterScript,
+  } = require('../src/components/preview/previewMockRouter.ts');
+
+  // 1. extractTailwindExtend extracts custom theme.extend from tailwind.config.js
+  const extendJson = extractTailwindExtend({
+    'tailwind.config.js': `module.exports = { theme: { extend: { colors: { primary: '#ff5500' }, fontFamily: { display: ['Inter'] } } } }`,
+  });
+  const extendParsed = JSON.parse(extendJson);
+  assert.equal(extendParsed.colors.primary, '#ff5500');
+  assert.deepEqual(extendParsed.fontFamily.display, ['Inter']);
+
+  // 2. buildMockDbSeed + buildMockApiRouterScript CRUD round-trip
+  const blueprint = {
+    appName: 'CRM',
+    schema: [
+      {
+        name: 'users',
+        columns: [
+          { name: 'id', type: 'number' },
+          { name: 'name', type: 'string' },
+          { name: 'email', type: 'string' },
+        ],
+      },
+    ],
+    endpoints: [{ method: 'GET', path: '/api/users' }],
+  };
+  const seedScript = buildMockDbSeed(blueprint);
+  const routerScript = buildMockApiRouterScript(blueprint);
+
+  const postedMessages = [];
+  const sandbox = {
+    window: {
+      parent: { postMessage: (msg) => postedMessages.push(msg) },
+      fetch: async () => new Response('{}', { status: 200 }),
+    },
+    Response,
+    Request,
+    Date,
+    JSON,
+    Object,
+    Array,
+    Math,
+  };
+  sandbox.window.window = sandbox.window;
+  vm.createContext(sandbox);
+  vm.runInContext(seedScript, sandbox);
+  vm.runInContext(routerScript, sandbox);
+
+  assert.ok(Array.isArray(sandbox.window.__BUILDX_MOCK_DB__.users));
+  assert.equal(sandbox.window.__BUILDX_MOCK_DB__.users.length, 6);
+
+  const getRes = await sandbox.window.fetch('/api/users');
+  assert.equal(getRes.status, 200);
+  const initialUsers = await getRes.json();
+  assert.equal(initialUsers.length, 6);
+
+  const postRes = await sandbox.window.fetch('/api/users', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Ada Lovelace', email: 'ada@example.com' }),
+  });
+  assert.equal(postRes.status, 201);
+  const created = await postRes.json();
+  assert.equal(created.name, 'Ada Lovelace');
+
+  const getAfterPost = await (await sandbox.window.fetch('/api/users')).json();
+  assert.equal(getAfterPost.length, 7);
+  assert.ok(postedMessages.some((m) => m.type === 'BUILDX_PREVIEW_CONSOLE' && m.entry.kind === 'net'));
+
+  // 3. buildLivePreviewSrcDoc includes HMR handler, console intercept, zod shim, offline runtime fallback
+  const files = normalizePreviewFiles({
+    'frontend/src/App.tsx': 'export default function App() { return <div>Hello</div>; }',
+  });
+  const srcDoc = buildLivePreviewSrcDoc(files, 'CRM', false, { blueprint, runtimeOrigin: 'http://localhost:5173' });
+  assert.match(srcDoc, /BUILDX_UPDATE_FILES/);
+  assert.match(srcDoc, /BUILDX_PREVIEW_CONSOLE/);
+  assert.match(srcDoc, /'zod':\s*zodShim/);
+  assert.match(srcDoc, /'recharts':\s*rechartsShim/);
+  assert.match(srcDoc, /http:\/\/localhost:5173\/preview-runtime\/react\.production\.min\.js/);
+  assert.match(srcDoc, /onerror="this\.onerror=null;this\.src='https:\/\/unpkg\.com\/react@18\.2\.0/);
+
+  // 4. VFSContext.tsx handles deletion tombstones
+  const vfsSrc = fs.readFileSync(path.resolve(__dirname, '../src/context/VFSContext.tsx'), 'utf8');
+  assert.match(vfsSrc, /if\s*\(incoming\s*===\s*''\)\s*\{\s*delete overlaid\[p\];/);
+});

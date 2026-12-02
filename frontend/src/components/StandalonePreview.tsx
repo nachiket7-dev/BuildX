@@ -31,24 +31,38 @@ export default function StandalonePreview() {
     return () => controller.abort();
   }, [id, token]);
   return (
-    <main
-      style={{
-        height: "100dvh",
-        display: "flex",
-        flexDirection: "column",
-        background: "var(--bg-primary, #0b0b0d)",
-      }}
-    >
-      <header style={{ padding: "12px 20px" }}>
-        {snapshot
-          ? `${snapshot.appName} · Saved frontend preview · ${snapshot.revision.slice(0, 8)}`
-          : "Loading saved preview…"}
+    <main className="h-[100dvh] flex flex-col bg-surface-0 text-white">
+      <header className="flex items-center justify-between gap-3 px-5 py-3 border-b border-default bg-bg-surface/95 backdrop-blur-xl shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden />
+          <span className="font-mono text-xs text-zinc-200 truncate">
+            {snapshot
+              ? `${snapshot.appName} · Saved frontend preview · ${snapshot.revision.slice(0, 8)}`
+              : "Loading saved preview…"}
+          </span>
+        </div>
+        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md border border-default bg-surface-2 text-[10.5px] font-mono text-zinc-400 shrink-0">
+          BuildX Preview
+        </span>
       </header>
       {error ? (
-        <p role="alert">{error}</p>
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-xl border border-red-500/25 bg-red-500/10 p-5 text-center space-y-3" role="alert">
+            <p className="text-sm text-red-300 font-sans">{error}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="ui-button ui-button--secondary ui-button--sm"
+            >
+              Reload preview
+            </button>
+          </div>
+        </div>
       ) : (
         snapshot && (
-          <BuildXLiveEngine files={snapshot.files} appName={snapshot.appName} />
+          <div className="flex-1 min-h-0 flex flex-col">
+            <BuildXLiveEngine files={snapshot.files} appName={snapshot.appName} />
+          </div>
         )
       )}
     </main>

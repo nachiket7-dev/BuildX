@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react';
-import { Search, ChevronDown, MoreVertical, Plus, Filter, ArrowUpRight, ArrowDownRight, Eye, Edit, Trash, FileText, Layout } from '../ui/icons';
+import { useState, useMemo, useEffect } from 'react';
+import { Search, ChevronDown, Plus, Filter, ArrowUpRight, ArrowDownRight, Eye, Edit, Trash, FileText, Layout } from '../ui/icons';
 import type { Blueprint, UiScreen, SchemaTable, SchemaColumn, ApiEndpoint } from '../../lib/types';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -68,20 +68,23 @@ function classifyScreen(screen: UiScreen): ScreenKind {
   if (/settings?|config|preference|notification/.test(text)) return 'settings';
   if (/detail|view|inspect|profile|account|info/.test(text)) return 'detail';
   if (/form|create|edit|add|new|input|submit|compose|write/.test(text)) return 'form';
+  if (/card|gallery|collection|store|shop|portfolio/.test(text)) return 'catalog';
   if (/list|table|grid|browse|catalog|menu|search|explore|discover|index|feed/.test(text)) return 'list';
-  if (/card|gallery|collection|store|shop|catalog|portfolio/.test(text)) return 'catalog';
   return 'generic';
 }
 
 /** Fuzzy-match a screen name to the closest schema table */
 function matchScreenToTable(screenName: string, tables: SchemaTable[]): SchemaTable | null {
   const sn = screenName.toLowerCase().replace(/[^a-z0-9]/g, '');
-  // Direct match
-  for (const t of tables) {
-    const tn = t.table.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (sn.includes(tn) || tn.includes(sn)) return t;
-    // Singular/plural matching
-    if (sn.includes(tn.replace(/s$/, '')) || tn.replace(/s$/, '').includes(sn.replace(/s$/, ''))) return t;
+  if (sn) {
+    for (const t of tables) {
+      const tn = t.table.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!tn) continue;
+      if (sn.includes(tn) || tn.includes(sn)) return t;
+      const snSing = sn.replace(/s$/, '');
+      const tnSing = tn.replace(/s$/, '');
+      if ((tnSing && sn.includes(tnSing)) || (snSing && tnSing.includes(snSing))) return t;
+    }
   }
   // Fallback: pick the first non-user table
   return tables.find(t => !t.table.toLowerCase().includes('user') && !t.table.toLowerCase().includes('session')) || tables[0] || null;
@@ -206,9 +209,9 @@ function DashboardView({ tables, appName, endpoints }: { tables: SchemaTable[]; 
               Recent {recentTable.table.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
             </h3>
             <div className="flex items-center gap-2">
-              <button className="p-1.5 rounded-lg bg-white/5 border border-white/5 text-zinc-400 hover:text-white transition-colors">
+              <span className="p-1.5 rounded-lg bg-white/5 border border-white/5 text-zinc-400" aria-hidden="true">
                 <Filter size={12} />
-              </button>
+              </span>
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -251,14 +254,14 @@ function DashboardView({ tables, appName, endpoints }: { tables: SchemaTable[]; 
               <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/[0.03] transition-colors">
                 <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
                   ep.method === 'GET' ? 'bg-emerald-500/15 text-emerald-400' :
-                  ep.method === 'POST' ? 'bg-indigo-500/15 text-indigo-400' :
+                  ep.method === 'POST' ? 'bg-accent-muted text-accent-hover' :
                   ep.method === 'PUT' || ep.method === 'PATCH' ? 'bg-amber-500/15 text-amber-400' :
                   'bg-red-500/15 text-red-400'
                 }`}>
                   {ep.method}
                 </span>
                 <code className="text-[11px] text-zinc-300 font-mono">{ep.path}</code>
-                <span className="text-[10px] text-zinc-500 ml-auto truncate max-w-[200px]">{ep.description}</span>
+                <span className="text-[11px] text-zinc-400 ml-auto truncate max-w-[200px]">{ep.description}</span>
               </div>
             ))}
           </div>
@@ -271,47 +274,78 @@ function DashboardView({ tables, appName, endpoints }: { tables: SchemaTable[]; 
 /** Data table / List view */
 function ListView({ table, screenName }: { table: SchemaTable; screenName: string }) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortColumn, setSortColumn] = useState<string | null>(null);
+  const [sortAsc, setSortAsc] = useState(true);
+  const [page, setPage] = useState(1);
   const displayCols = table.columns.slice(0, 7);
+  const query = searchQuery.trim().toLowerCase();
+  const baseRows = Array.from({ length: 8 })
+    .map((_, ri) =>
+      displayCols.map((col) => ({ col, val: mockValueForColumn(col, ri) })),
+    )
+    .filter((cells) => !query || cells.some((c) => c.val.toLowerCase().includes(query)));
+  const rows = sortColumn
+    ? [...baseRows].sort((a, b) => {
+        const av = a.find((c) => c.col.name === sortColumn)?.val ?? '';
+        const bv = b.find((c) => c.col.name === sortColumn)?.val ?? '';
+        return sortAsc ? av.localeCompare(bv) : bv.localeCompare(av);
+      })
+    : baseRows;
 
   return (
     <div className="space-y-4">
       {/* Header bar */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-bold text-white">
           {screenName}
         </h2>
         <div className="flex items-center gap-2">
           <div className="relative">
-            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500" />
+            <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" aria-hidden />
             <input
               type="text"
+              aria-label={`Search ${table.table.replace(/_/g, ' ')}`}
               placeholder={`Search ${table.table.replace(/_/g, ' ')}...`}
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              className="pl-7 pr-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-200 placeholder-zinc-500 outline-none focus:border-indigo-500/50 w-48"
+              className="pl-7 pr-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-200 placeholder-zinc-400 outline-none focus:border-accent/60 w-48"
             />
           </div>
-          <button className="p-1.5 rounded-lg bg-white/5 border border-white/5 text-zinc-400 hover:text-white transition-colors">
-            <Filter size={12} />
-          </button>
-          <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 text-xs font-semibold hover:bg-indigo-500/30 transition-colors">
-            <Plus size={12} />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear filter"
+              className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-zinc-300 hover:text-white transition-colors"
+            >
+              <Filter size={12} />
+            </button>
+          )}
+          <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-muted border border-accent/30 text-accent-hover text-xs font-semibold select-none">
+            <Plus size={12} aria-hidden />
             <span>Add New</span>
-          </button>
+          </span>
         </div>
       </div>
 
       {/* Data table */}
       <div className="bg-white/[0.02] border border-white/[0.08] rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto custom-scrollbar">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-white/[0.08]">
                 {displayCols.map(col => (
                   <th key={col.name} className="px-4 py-3 text-left font-semibold text-zinc-400 uppercase tracking-wider text-[10px]">
-                    <button className="flex items-center gap-1 hover:text-zinc-200 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (sortColumn === col.name) setSortAsc((p) => !p);
+                        else { setSortColumn(col.name); setSortAsc(true); }
+                      }}
+                      className="flex items-center gap-1 hover:text-zinc-200 transition-colors"
+                    >
                       {col.name.replace(/_/g, ' ')}
-                      <ChevronDown size={10} />
+                      <ChevronDown size={10} className={sortColumn === col.name && !sortAsc ? 'rotate-180' : ''} />
                     </button>
                   </th>
                 ))}
@@ -319,23 +353,22 @@ function ListView({ table, screenName }: { table: SchemaTable; screenName: strin
               </tr>
             </thead>
             <tbody>
-              {Array.from({ length: 8 }).map((_, ri) => (
+              {rows.map((cells, ri) => (
                 <tr key={ri} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors group">
-                  {displayCols.map(col => {
-                    const val = mockValueForColumn(col, ri);
+                  {cells.map(({ col, val }) => {
                     const isStatus = /status|state/.test(col.name.toLowerCase());
                     const isId = col.name === 'id' || col.name.endsWith('_id');
                     return (
-                      <td key={col.name} className={`px-4 py-3 ${isId ? 'text-zinc-500 font-mono text-[10px]' : 'text-zinc-300'}`}>
+                      <td key={col.name} className={`px-4 py-3 ${isId ? 'text-zinc-400 font-mono text-[11px]' : 'text-zinc-300'}`}>
                         {isStatus ? <StatusPill value={val} /> : val}
                       </td>
                     );
                   })}
                   <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                      <button className="p-1 rounded hover:bg-white/10 text-zinc-400 hover:text-white transition-colors"><Eye size={12} /></button>
-                      <button className="p-1 rounded hover:bg-white/10 text-zinc-400 hover:text-white transition-colors"><Edit size={12} /></button>
-                      <button className="p-1 rounded hover:bg-white/10 text-zinc-400 hover:text-red-400 transition-colors"><Trash size={12} /></button>
+                    <div className="flex items-center justify-end gap-1.5 text-zinc-400" aria-hidden>
+                      <Eye size={12} />
+                      <Edit size={12} />
+                      <Trash size={12} />
                     </div>
                   </td>
                 </tr>
@@ -344,14 +377,36 @@ function ListView({ table, screenName }: { table: SchemaTable; screenName: strin
           </table>
         </div>
         {/* Pagination */}
-        <div className="px-4 py-3 border-t border-white/[0.06] flex items-center justify-between text-[10px] text-zinc-500 font-mono">
-          <span>Showing 1-8 of 24 records</span>
+        <div className="px-4 py-3 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-zinc-400 font-mono">
+          <span>Showing {rows.length} of 24 records</span>
           <div className="flex items-center gap-1">
-            <button className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 transition-colors">Prev</button>
-            <button className="px-2 py-1 rounded bg-indigo-500/20 text-indigo-300 font-semibold">1</button>
-            <button className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 transition-colors">2</button>
-            <button className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 transition-colors">3</button>
-            <button className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-400 transition-colors">Next</button>
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"
+            >
+              Prev
+            </button>
+            {[1, 2, 3].map((pNum) => (
+              <button
+                key={pNum}
+                type="button"
+                aria-current={page === pNum ? 'page' : undefined}
+                onClick={() => setPage(pNum)}
+                className={`px-2 py-1 rounded font-semibold transition-colors ${
+                  page === pNum ? 'bg-accent-muted text-accent-hover' : 'bg-white/5 hover:bg-white/10 text-zinc-300'
+                }`}
+              >
+                {pNum}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setPage((p) => Math.min(3, p + 1))}
+              className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 text-zinc-300 transition-colors"
+            >
+              Next
+            </button>
           </div>
         </div>
       </div>
@@ -359,15 +414,45 @@ function ListView({ table, screenName }: { table: SchemaTable; screenName: strin
   );
 }
 
+/** Interactive boolean toggle for FormView schema previews */
+function FormBooleanField({ id, label }: { id: string; label: string }) {
+  const [enabled, setEnabled] = useState(true);
+  return (
+    <div className="flex items-center justify-between">
+      <label htmlFor={id} className="text-xs font-semibold text-zinc-300">
+        {label}
+      </label>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label={`Toggle ${label}`}
+        onClick={() => setEnabled((prev) => !prev)}
+        className={`w-10 h-5 rounded-full border relative transition-colors ${
+          enabled ? 'bg-accent/30 border-accent/60' : 'bg-white/10 border-white/15'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 w-4 h-4 rounded-full transition-transform ${
+            enabled ? 'right-0.5 bg-accent-hover' : 'left-0.5 bg-zinc-400'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
+
 /** Form / Create / Edit view */
 function FormView({ table, screenName }: { table: SchemaTable; screenName: string }) {
+  const [formNotice, setFormNotice] = useState<string | null>(null);
   const editableCols = table.columns.filter(c => c.name !== 'id' && !c.name.endsWith('_at'));
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
       <div>
         <h2 className="text-lg font-bold text-white">{screenName}</h2>
-        <p className="text-xs text-zinc-500 mt-1">
+        <p className="text-xs text-zinc-400 mt-1">
           Fill in the details for {table.table.replace(/_/g, ' ')}
         </p>
       </div>
@@ -377,29 +462,26 @@ function FormView({ table, screenName }: { table: SchemaTable; screenName: strin
           const n = col.name.toLowerCase();
           const t = (col.type || '').toLowerCase();
           const label = col.name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+          const fieldId = `form-${table.table}-${col.name}`;
 
           // Boolean -> toggle
           if (t.includes('bool')) {
-            return (
-              <div key={col.name} className="flex items-center justify-between">
-                <label className="text-xs font-semibold text-zinc-300">{label}</label>
-                <button className="w-10 h-5 rounded-full bg-emerald-500/30 border border-emerald-500/40 relative transition-colors">
-                  <span className="absolute right-0.5 top-0.5 w-4 h-4 rounded-full bg-emerald-400 transition-transform" />
-                </button>
-              </div>
-            );
+            return <FormBooleanField key={col.name} id={fieldId} label={label} />;
           }
 
           // Status/state -> select
           if (n.includes('status') || n.includes('state') || n.includes('type') || n.includes('role') || n.includes('category')) {
             return (
               <div key={col.name}>
-                <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
+                <label htmlFor={fieldId} className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
                 <div className="relative">
-                  <select className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 outline-none appearance-none focus:border-indigo-500/50">
+                  <select
+                    id={fieldId}
+                    className="w-full bg-surface-0 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 outline-none appearance-none focus:border-accent/60"
+                  >
                     {STATUS_KEYS.map(s => <option key={s} value={s}>{s}</option>)}
                   </select>
-                  <ChevronDown size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" />
+                  <ChevronDown size={12} className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden />
                 </div>
               </div>
             );
@@ -409,11 +491,12 @@ function FormView({ table, screenName }: { table: SchemaTable; screenName: strin
           if (n.includes('description') || n.includes('bio') || n.includes('content') || n.includes('body') || n.includes('notes')) {
             return (
               <div key={col.name}>
-                <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
+                <label htmlFor={fieldId} className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
                 <textarea
+                  id={fieldId}
                   placeholder={`Enter ${label.toLowerCase()}...`}
                   rows={3}
-                  className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-500 outline-none resize-none focus:border-indigo-500/50"
+                  className="w-full bg-surface-0 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-400 outline-none resize-none focus:border-accent/60"
                 />
               </div>
             );
@@ -430,24 +513,38 @@ function FormView({ table, screenName }: { table: SchemaTable; screenName: strin
 
           return (
             <div key={col.name}>
-              <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
+              <label htmlFor={fieldId} className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">{label}</label>
               <input
+                id={fieldId}
                 type={inputType}
                 placeholder={`Enter ${label.toLowerCase()}...`}
-                className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-500 outline-none focus:border-indigo-500/50"
+                className="w-full bg-surface-0 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-400 outline-none focus:border-accent/60"
               />
             </div>
           );
         })}
 
         {/* Action buttons */}
-        <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/[0.06]">
-          <button className="px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-zinc-400 hover:text-white transition-colors">
-            Cancel
-          </button>
-          <button className="px-4 py-2 rounded-xl bg-indigo-500/20 border border-indigo-500/30 text-xs text-indigo-300 font-semibold hover:bg-indigo-500/30 transition-colors">
-            Save
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-white/[0.06]">
+          <span className="text-[11px] font-mono text-zinc-400" role="status">
+            {formNotice ?? 'Interactive schema preview'}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setFormNotice('Changes discarded in preview')}
+              className="px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-zinc-300 hover:text-white transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormNotice('Validated schema preview payload')}
+              className="px-4 py-2 rounded-xl bg-accent/20 border border-accent/40 text-xs text-accent-hover font-semibold hover:bg-accent/30 transition-colors"
+            >
+              Save
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -460,28 +557,30 @@ function DetailView({ table, screenName }: { table: SchemaTable; screenName: str
     <div className="max-w-3xl mx-auto space-y-5">
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-bold text-white">{screenName}</h2>
-        <div className="flex items-center gap-2">
-          <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 border border-white/10 text-xs text-zinc-400 hover:text-white transition-colors">
-            <Edit size={12} />
-            Edit
-          </button>
-          <button className="p-1.5 rounded-lg bg-white/5 border border-white/5 text-zinc-400 hover:text-white transition-colors">
-            <MoreVertical size={12} />
-          </button>
-        </div>
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-[11px] font-mono text-zinc-400">
+          Record inspector
+        </span>
       </div>
 
       {/* Header card */}
       <div className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-5">
         <div className="flex items-center gap-4 mb-5">
-          <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-indigo-500/30 to-purple-500/30 border border-indigo-500/20 flex items-center justify-center text-2xl font-bold text-indigo-300">
+          <div className="w-14 h-14 rounded-2xl bg-accent-muted border border-accent/25 flex items-center justify-center text-2xl font-bold text-accent-hover">
             {screenName.charAt(0)}
           </div>
           <div>
-            <h3 className="text-base font-bold text-white">{mockValueForColumn(table.columns.find(c => c.name.toLowerCase().includes('name') || c.name.toLowerCase().includes('title')) || table.columns[1] || table.columns[0], 0)}</h3>
+            <h3 className="text-base font-bold text-white">
+              {(() => {
+                const titleCol =
+                  table.columns.find((c) => c.name.toLowerCase().includes('name') || c.name.toLowerCase().includes('title')) ||
+                  table.columns[1] ||
+                  table.columns[0];
+                return titleCol ? mockValueForColumn(titleCol, 0) : screenName;
+              })()}
+            </h3>
             <div className="flex items-center gap-2 mt-1">
               <StatusPill value="Active" />
-              <span className="text-[10px] font-mono text-zinc-500">
+              <span className="text-[10px] font-mono text-zinc-400">
                 {table.table.toUpperCase()}-#1001
               </span>
             </div>
@@ -491,8 +590,8 @@ function DetailView({ table, screenName }: { table: SchemaTable; screenName: str
         {/* Key-Value pairs */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-px bg-white/[0.04] rounded-xl overflow-hidden border border-white/[0.06]">
           {table.columns.slice(0, 8).map((col) => (
-            <div key={col.name} className="bg-[#0c0c10] px-4 py-3 flex items-start justify-between gap-3">
-              <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider whitespace-nowrap">
+            <div key={col.name} className="bg-surface-1 px-4 py-3 flex items-start justify-between gap-3">
+              <span className="text-[10px] font-semibold text-zinc-400 uppercase tracking-wider whitespace-nowrap">
                 {col.name.replace(/_/g, ' ')}
               </span>
               <span className="text-xs text-zinc-200 font-mono text-right">
@@ -510,6 +609,9 @@ function DetailView({ table, screenName }: { table: SchemaTable; screenName: str
 
 /** Auth / Login view (generic) */
 function AuthView({ appName, accent }: { appName: string; accent: string }) {
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
   return (
     <div className="flex items-center justify-center min-h-[60vh]">
       <div className="w-full max-w-sm">
@@ -520,26 +622,57 @@ function AuthView({ appName, accent }: { appName: string; accent: string }) {
           >
             {appName.charAt(0)}
           </div>
-          <h2 className="text-xl font-bold text-white">Welcome back</h2>
-          <p className="text-xs text-zinc-500 mt-1">Sign in to {appName}</p>
+          <h2 className="text-xl font-bold text-white">
+            {authMode === 'signin' ? 'Welcome back' : `Join ${appName}`}
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1">
+            {authMode === 'signin' ? `Sign in to ${appName}` : `Create your ${appName} workspace account`}
+          </p>
         </div>
         <div className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-6 space-y-4">
           <div>
-            <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">Email</label>
-            <input type="email" placeholder="you@example.com" className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-500 outline-none focus:border-indigo-500/50" />
+            <label htmlFor="preview-auth-email" className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">Email</label>
+            <input
+              id="preview-auth-email"
+              type="email"
+              placeholder="you@example.com"
+              className="w-full bg-surface-0 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-400 outline-none focus:border-accent/60"
+            />
           </div>
           <div>
-            <label className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">Password</label>
-            <input type="password" placeholder="••••••••" className="w-full bg-black/30 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-500 outline-none focus:border-indigo-500/50" />
+            <label htmlFor="preview-auth-password" className="block text-[10px] font-semibold text-zinc-400 uppercase tracking-wider mb-1.5">Password</label>
+            <input
+              id="preview-auth-password"
+              type="password"
+              placeholder="••••••••"
+              className="w-full bg-surface-0 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 placeholder-zinc-400 outline-none focus:border-accent/60"
+            />
           </div>
           <button
+            type="button"
+            onClick={() => setAuthNotice(authMode === 'signin' ? 'Preview sign-in ready' : 'Preview account created')}
             className="w-full py-2.5 rounded-xl text-white text-xs font-semibold transition-opacity hover:opacity-90"
             style={{ background: `linear-gradient(135deg, ${accent}, ${accent}cc)` }}
           >
-            Sign In
+            {authMode === 'signin' ? 'Sign In' : 'Create Account'}
           </button>
-          <p className="text-center text-[10px] text-zinc-500">
-            Don't have an account? <span className="text-indigo-400 cursor-pointer hover:underline">Sign up</span>
+          {authNotice && (
+            <p className="text-center text-[11px] font-mono text-zinc-300" role="status">
+              {authNotice}
+            </p>
+          )}
+          <p className="text-center text-[11px] text-zinc-400">
+            {authMode === 'signin' ? "Don't have an account? " : 'Already have an account? '}
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode((prev) => (prev === 'signin' ? 'signup' : 'signin'));
+                setAuthNotice(null);
+              }}
+              className="text-accent-hover hover:underline font-medium"
+            >
+              {authMode === 'signin' ? 'Sign up' : 'Sign in'}
+            </button>
           </p>
         </div>
       </div>
@@ -565,16 +698,36 @@ function SettingsView({ screenName }: { screenName: string }) {
           </div>
           <div className="divide-y divide-white/[0.04]">
             {section.items.map(item => (
-              <div key={item} className="px-5 py-3.5 flex items-center justify-between hover:bg-white/[0.02] transition-colors">
-                <span className="text-xs text-zinc-300">{item}</span>
-                <button className="w-9 h-5 rounded-full bg-white/10 border border-white/10 relative transition-colors">
-                  <span className="absolute left-0.5 top-0.5 w-4 h-4 rounded-full bg-zinc-400 transition-transform" />
-                </button>
-              </div>
+              <SettingsRow key={item} label={item} />
             ))}
           </div>
         </div>
       ))}
+    </div>
+  );
+}
+
+function SettingsRow({ label }: { label: string }) {
+  const [enabled, setEnabled] = useState(true);
+  return (
+    <div className="px-5 py-3.5 flex items-center justify-between hover:bg-white/[0.02] transition-colors">
+      <span className="text-xs text-zinc-300">{label}</span>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label={`Toggle ${label}`}
+        onClick={() => setEnabled((prev) => !prev)}
+        className={`w-9 h-5 rounded-full border relative transition-colors ${
+          enabled ? 'bg-accent/30 border-accent/60' : 'bg-white/10 border-white/15'
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+            enabled ? 'left-4 bg-accent-hover' : 'left-0.5 bg-zinc-400'
+          }`}
+        />
+      </button>
     </div>
   );
 }
@@ -592,13 +745,13 @@ function GenericView({ screen, table }: { screen: UiScreen; table: SchemaTable |
           {items.map((item, i) => (
             <div
               key={i}
-              className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-all group cursor-pointer"
+              className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-all group"
             >
-              <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/20 flex items-center justify-center text-indigo-400 mb-3 group-hover:scale-110 transition-transform">
-                <FileText size={15} className="text-indigo-400" />
+              <div className="w-9 h-9 rounded-xl bg-accent-muted border border-accent/25 flex items-center justify-center text-accent-hover mb-3">
+                <FileText size={15} className="text-accent-hover" aria-hidden />
               </div>
               <h4 className="text-xs font-semibold text-white mb-1">{item}</h4>
-              <p className="text-[10px] text-zinc-500 leading-relaxed">
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
                 Interactive component for {screen.name.toLowerCase()}
               </p>
             </div>
@@ -609,10 +762,10 @@ function GenericView({ screen, table }: { screen: UiScreen; table: SchemaTable |
       ) : (
         <div className="bg-white/[0.02] border border-white/[0.08] rounded-2xl p-8 text-center">
           <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-zinc-400">
-            <FileText size={22} />
+            <FileText size={22} aria-hidden />
           </div>
           <h3 className="text-sm font-semibold text-white mb-1">{screen.name}</h3>
-          <p className="text-xs text-zinc-500">{screen.components || 'Screen content'}</p>
+          <p className="text-xs text-zinc-400">{screen.components || 'Screen content'}</p>
         </div>
       )}
     </div>
@@ -641,6 +794,10 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
 
   const [selectedScreen, setSelectedScreen] = useState<string>(activeScreen?.name || '');
 
+  useEffect(() => {
+    setSelectedScreen(activeScreen?.name || '');
+  }, [activeScreen?.name]);
+
   // Resolve which screen to render
   const currentScreen = useMemo(() => {
     return screens.find(s => s.name === selectedScreen) || activeScreen || screens[0] || null;
@@ -653,11 +810,11 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
     return (
       <div className="flex items-center justify-center h-full text-center p-8">
         <div>
-          <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-zinc-500">
-            <Layout size={28} />
+          <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3 text-zinc-400">
+            <Layout size={28} aria-hidden />
           </div>
           <h3 className="text-sm font-semibold text-white mb-1">No Schema Data</h3>
-          <p className="text-xs text-zinc-500 max-w-xs">
+          <p className="text-xs text-zinc-400 max-w-xs">
             This blueprint doesn't have screen or schema definitions yet. Generate code with the AI agent to see a live preview.
           </p>
         </div>
@@ -666,9 +823,9 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
   }
 
   return (
-    <div className="min-h-full bg-[#0A0A0B] text-zinc-100 flex flex-col">
+    <div className="min-h-full bg-surface-0 text-zinc-100 flex flex-col">
       {/* Top navigation bar with screen tabs */}
-      <header className="sticky top-0 z-20 bg-[#111113]/95 backdrop-blur-xl border-b border-white/[0.08] px-4 py-2.5 shrink-0">
+      <header className="sticky top-0 z-20 bg-bg-surface/95 backdrop-blur-xl border-b border-white/[0.08] px-4 py-2.5 shrink-0">
         <div className="flex items-center justify-between gap-4">
           {/* Brand */}
           <div className="flex items-center gap-2.5 shrink-0">
@@ -682,9 +839,12 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
           </div>
 
           {/* Screen pills */}
-          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none px-2">
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto custom-scrollbar px-2" role="tablist" aria-label="Application screens">
             {screens.map(screen => (
               <button
+                type="button"
+                role="tab"
+                aria-selected={currentScreen?.name === screen.name}
                 key={screen.name}
                 onClick={() => setSelectedScreen(screen.name)}
                 className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-all ${
@@ -693,7 +853,7 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5 border border-transparent'
                 }`}
               >
-                <FileText size={12} className={currentScreen?.name === screen.name ? 'text-white' : 'text-zinc-400'} />
+                <FileText size={12} className={currentScreen?.name === screen.name ? 'text-white' : 'text-zinc-400'} aria-hidden />
                 <span>{screen.name}</span>
               </button>
             ))}
@@ -706,20 +866,23 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
         {currentScreen && screenKind === 'dashboard' && (
           <DashboardView tables={tables} appName={appName} endpoints={endpoints} />
         )}
-        {currentScreen && screenKind === 'list' && matchedTable && (
-          <ListView table={matchedTable} screenName={currentScreen.name} />
+        {currentScreen && (screenKind === 'list' || screenKind === 'catalog') && (
+          matchedTable
+            ? <ListView table={matchedTable} screenName={currentScreen.name} />
+            : <GenericView screen={currentScreen} table={null} />
         )}
-        {currentScreen && screenKind === 'catalog' && matchedTable && (
-          <ListView table={matchedTable} screenName={currentScreen.name} />
-        )}
-        {currentScreen && screenKind === 'form' && matchedTable && (
-          <FormView table={matchedTable} screenName={currentScreen.name} />
+        {currentScreen && screenKind === 'form' && (
+          matchedTable
+            ? <FormView table={matchedTable} screenName={currentScreen.name} />
+            : <GenericView screen={currentScreen} table={null} />
         )}
         {currentScreen && screenKind === 'auth' && (
           <AuthView appName={appName} accent={accent} />
         )}
-        {currentScreen && screenKind === 'detail' && matchedTable && (
-          <DetailView table={matchedTable} screenName={currentScreen.name} />
+        {currentScreen && screenKind === 'detail' && (
+          matchedTable
+            ? <DetailView table={matchedTable} screenName={currentScreen.name} />
+            : <GenericView screen={currentScreen} table={null} />
         )}
         {currentScreen && screenKind === 'settings' && (
           <SettingsView screenName={currentScreen.name} />

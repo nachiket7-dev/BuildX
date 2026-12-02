@@ -137,7 +137,10 @@ let failNextSave = true;
 const server = await createServer({
   root: frontendRoot,
   configFile: path.join(frontendRoot, "vite.config.ts"),
-  define: queuedQA ? {"import.meta.env.VITE_AGENT_QUEUE_ENABLED": JSON.stringify("true")} : {},
+  define: {
+    "import.meta.env.VITE_API_URL": JSON.stringify(""),
+    ...(queuedQA ? {"import.meta.env.VITE_AGENT_QUEUE_ENABLED": JSON.stringify("true")} : {}),
+  },
   server: { port: queuedQA ? 5192 : 5190, strictPort: true },
   plugins: [
     {
