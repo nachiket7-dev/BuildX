@@ -25,7 +25,7 @@ import {
 } from '../lib/db';
 import { sendSSE, endSSE } from '../lib/stream';
 import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
-import { generateAgentExportFiles } from '../lib/agentExports';
+import { generateAgentExportFiles, generateBlueprintJsonFile, type BlueprintExportMeta } from '../lib/agentExports';
 import { generateSpecDocFiles } from '../lib/specExports';
 import { refineBlueprint } from '../lib/refine';
 import { coerceBlueprintInput, appendIntakeToIdea } from '../lib/normalizeBlueprint';
@@ -109,6 +109,15 @@ function attachModelMeta(blueprint: Blueprint, model?: string): Blueprint {
   // The pipeline records the provider/model that actually completed the first
   // stage. Preserve it instead of relabeling the result with the request key.
   return blueprint.modelUsed ? blueprint : model ? { ...blueprint, modelUsed: model } : blueprint;
+}
+
+function createBuildxExportMeta(id?: string): BlueprintExportMeta | undefined {
+  if (!id) return undefined;
+  const baseUrl = (process.env.BUILDX_APP_URL || 'https://my-buildx.vercel.app').replace(/\/+$/, '');
+  return {
+    buildxId: id,
+    buildxUrl: `${baseUrl}/blueprint/${id}`,
+  };
 }
 
 function validateOptionalModel(res: Response, model?: string): boolean {
@@ -453,7 +462,7 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
         result.parsedBlueprint,
         res,
         savedFiles.length ? Object.fromEntries(savedFiles.map(f => [f.path, f.content])) : undefined,
-        { mode },
+        { mode, meta: createBuildxExportMeta(id) },
       );
       return;
     }
@@ -661,9 +670,15 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     const baseTreeSha = commitData.tree.sha;
 
     // 4. Generate monorepo files dictionary (always include agent-ready & spec docs unless overridden)
+    const buildxMeta = createBuildxExportMeta(typeof blueprintId === 'string' && blueprintId ? blueprintId : undefined);
     const files = exportFiles
-      ? { ...generateAgentExportFiles(blueprint), ...generateSpecDocFiles(blueprint), ...exportFiles }
-      : generateMonorepoFiles(blueprint);
+      ? {
+          ...generateAgentExportFiles(blueprint, buildxMeta),
+          ...generateSpecDocFiles(blueprint),
+          ...exportFiles,
+          ...(buildxMeta ? { 'blueprint.json': generateBlueprintJsonFile(blueprint, buildxMeta) } : {}),
+        }
+      : generateMonorepoFiles(blueprint, buildxMeta);
 
     // 5. Create a new Git Tree with all files
     const treeEntries = Object.entries(files).map(([filepath, content]) => ({

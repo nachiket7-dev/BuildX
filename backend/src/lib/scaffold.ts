@@ -4,7 +4,7 @@ import archiver from 'archiver';
 import { Response } from 'express';
 import type { Blueprint } from './types';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
-import { generateAgentExportFiles } from './agentExports';
+import { generateAgentExportFiles, generateBlueprintJsonFile, type BlueprintExportMeta } from './agentExports';
 import { generateSpecDocFiles } from './specExports';
 
 // ─── Helpers ───────────────────────────────────────────────
@@ -1974,17 +1974,22 @@ export function streamScaffoldZip(
   bp: Blueprint,
   res: Response,
   savedFiles?: Record<string, string>,
-  options?: { mode?: 'full' | 'agent' },
+  options?: { mode?: 'full' | 'agent'; meta?: BlueprintExportMeta },
 ): void {
   const mode = options?.mode === 'agent' ? 'agent' : 'full';
   const slug = toKebabCase(bp.appName).replace(/[^a-z0-9-]/g, '') || 'project';
   const filename = mode === 'agent' ? `${slug}-agent-kit.zip` : `${slug}-scaffold.zip`;
   const filesMap =
     mode === 'agent'
-      ? generateAgentExportFiles(bp)
+      ? generateAgentExportFiles(bp, options?.meta)
       : savedFiles
-        ? { ...generateAgentExportFiles(bp), ...generateSpecDocFiles(bp), ...savedFiles }
-        : generateMonorepoFiles(bp);
+        ? {
+            ...generateAgentExportFiles(bp, options?.meta),
+            ...generateSpecDocFiles(bp),
+            ...savedFiles,
+            ...(options?.meta ? { 'blueprint.json': generateBlueprintJsonFile(bp, options.meta) } : {}),
+          }
+        : generateMonorepoFiles(bp, options?.meta);
 
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -1998,7 +2003,7 @@ export function streamScaffoldZip(
   void archive.finalize();
 }
 
-export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
+export function generateMonorepoFiles(bp: Blueprint, meta?: BlueprintExportMeta): Record<string, string> {
   const files: Record<string, string> = {};
   const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
 
@@ -2007,7 +2012,7 @@ export function generateMonorepoFiles(bp: Blueprint): Record<string, string> {
   files['docker-compose.yml'] = generateDockerCompose(bp);
   files['README.md'] = generateReadme(bp);
   files['.gitignore'] = generateGitignore();
-  Object.assign(files, generateAgentExportFiles(bp), generateSpecDocFiles(bp));
+  Object.assign(files, generateAgentExportFiles(bp, meta), generateSpecDocFiles(bp));
 
   // ─── Backend ───────────────────────────────────────────
   files['backend/package.json'] = generateBackendPackageJson(bp);

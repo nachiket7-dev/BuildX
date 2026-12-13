@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { applySearchReplaceStrict, parseDiffBlocks } from '../lib/codegen/diffParser';
 import {
   isPlausibleSourceCode,
@@ -7,8 +8,8 @@ import {
   isPlausibleBackendApp,
 } from '../lib/codegen/skeletonizer';
 import { extractJSON } from '../lib/jsonExtract';
-import { coerceBlueprintInput, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
-import { generateMonorepoFiles } from '../lib/scaffold';
+import { applyBlueprintFallbacks, coerceBlueprintInput, deriveScreenPath, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
+import { generateMonorepoFiles, streamScaffoldZip } from '../lib/scaffold';
 import {
   completeWithPipelineFallback,
   isModelCoolingDown,
@@ -436,11 +437,16 @@ test('Task 2: agent exports deterministically generate AGENTS.md, tasks.md, and 
   assert.ok(agentFiles['AGENTS.md'].includes('TaskFlow'));
   assert.ok(agentFiles['AGENTS.md'].includes('/api/tasks'));
   assert.ok(agentFiles['AGENTS.md'].includes('Row Level Security'));
+  assert.ok(agentFiles['AGENTS.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
   assert.ok(agentFiles['tasks.md'].includes('- [ ] **T-1: Add tasks table**'));
+  assert.ok(agentFiles['tasks.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
+  assert.ok(agentFiles['tasks.md'].includes('npm run typecheck && npm test'));
   assert.ok(agentFiles['.cursor/rules/project.mdc'].includes('TaskFlow'));
+  assert.ok(agentFiles['blueprint.json']);
   assert.doesNotMatch(JSON.stringify(agentFiles), /sk-[a-zA-Z0-9]{10,}|gho_[a-zA-Z0-9]{10,}|JWT_SECRET=/);
 
   const monorepo = generateMonorepoFiles(bp);
+  assert.equal(monorepo['blueprint.json'], agentFiles['blueprint.json']);
   assert.equal(monorepo['AGENTS.md'], agentFiles['AGENTS.md']);
   assert.equal(monorepo['tasks.md'], agentFiles['tasks.md']);
   assert.equal(monorepo['.cursor/rules/project.mdc'], agentFiles['.cursor/rules/project.mdc']);
@@ -603,4 +609,167 @@ test('Task 8: specExports deterministically generate Prisma schema and Postman v
   const monorepo = generateMonorepoFiles(bp);
   assert.equal(monorepo['prisma/schema.prisma'], docs['prisma/schema.prisma']);
   assert.equal(monorepo['docs/postman_collection.json'], docs['docs/postman_collection.json']);
+});
+
+test('Component 6: generateBlueprintJsonFile emits canonical Build Coach spec with stack, screen paths, and sourceBuildx', async () => {
+  const { generateAgentExportFiles, generateBlueprintJsonFile } = await import('../lib/agentExports');
+
+  const bp = coerceBlueprintInput({
+    appName: 'CoachShop',
+    description: 'Neighborhood retail portal',
+    targetUsers: 'Shoppers and staff',
+    complexity: 'Medium',
+    features: { authentication: ['Sign in'], core: ['Browse items'], admin: ['Manage stock'], optional: [] },
+    schema: [{ table: 'products', columns: [{ name: 'id', type: 'UUID PRIMARY KEY' }] }],
+    endpoints: [{ method: 'GET', path: 'api/products', description: 'List products', auth: false }],
+    screens: [
+      { name: 'Home', icon: 'home', components: 'Featured products' },
+      { name: 'Sign In', icon: 'lock', components: 'Auth form' },
+      { name: 'Dashboard', icon: 'grid', components: 'Metrics' },
+      { name: 'Order History', path: 'orders/history', icon: 'list', components: 'Orders table' },
+    ],
+    architecture: {
+      frontend: 'Next.js 14 App Router',
+      backend: 'Fastify + Node.js',
+      database: 'MongoDB Atlas',
+      auth: 'Clerk',
+      hosting: 'Vercel',
+      flow: 'Next.js -> Fastify -> Mongo',
+    },
+    code: {
+      frontend: 'export default function App() { return null; }',
+      backend: 'export const server = {};',
+      sql: '// large code should not bloat blueprint.json',
+      files: { 'frontend/src/app/page.tsx': 'export default function Page() {}' },
+    },
+    diagrams: { er: 'erDiagram', arch: 'flowchart TD', apiFlow: 'sequenceDiagram' },
+    githubUrl: 'https://github.com/acme/coach-shop',
+  }, { skipScaffoldRegen: true });
+
+  // Normalized blueprint preserves explicit screen.path without injecting paths on omitted screens
+  assert.equal(bp.screens[0].path, undefined);
+  assert.equal(bp.screens[3].path, '/orders/history');
+
+  const rawJson = generateBlueprintJsonFile(bp, {
+    buildxId: 'bp_123456',
+    buildxUrl: 'https://my-buildx.vercel.app/blueprint/bp_123456',
+  });
+
+  // Does not mutate caller's screens array
+  assert.equal(bp.screens[0].path, undefined);
+
+  const parsed = JSON.parse(rawJson) as Record<string, any>;
+  assert.equal(parsed.appName, 'CoachShop');
+  assert.deepEqual(parsed.stack, { framework: 'fastify', db: 'mongo', auth: 'clerk' });
+  assert.equal(parsed.code, undefined);
+  assert.equal(parsed.diagrams, undefined);
+  assert.equal(parsed.endpoints[0].path, '/api/products');
+  assert.deepEqual(
+    parsed.screens.map((s: { name: string; path: string }) => [s.name, s.path]),
+    [
+      ['Home', '/'],
+      ['Sign In', '/login'],
+      ['Dashboard', '/dashboard'],
+      ['Order History', '/orders/history'],
+    ]
+  );
+  assert.deepEqual(parsed.sourceBuildx, {
+    id: 'bp_123456',
+    url: 'https://my-buildx.vercel.app/blueprint/bp_123456',
+    githubUrl: 'https://github.com/acme/coach-shop',
+  });
+
+  // Fallback stack inference for Next.js + Supabase + NextAuth when stack is absent
+  const nextJson = JSON.parse(
+    generateBlueprintJsonFile({
+      ...bp,
+      stack: undefined,
+      githubUrl: undefined,
+      architecture: {
+        frontend: 'Next.js App Router',
+        backend: 'Next.js API Routes',
+        database: 'Supabase PostgreSQL',
+        auth: 'NextAuth.js',
+        hosting: 'Vercel',
+        flow: 'App Router',
+      },
+    })
+  ) as Record<string, any>;
+  assert.deepEqual(nextJson.stack, { framework: 'next', db: 'supabase', auth: 'nextauth' });
+  assert.equal(nextJson.sourceBuildx, undefined);
+
+  // Agent exports, monorepo files, and fallback tasks.md all embed blueprint.json & CLI verification guidance
+  const meta = { buildxId: 'bp_123456', buildxUrl: 'https://my-buildx.vercel.app/blueprint/bp_123456' };
+  const agentFiles = generateAgentExportFiles(bp, meta);
+  const monorepo = generateMonorepoFiles(bp, meta);
+  assert.equal(agentFiles['blueprint.json'], rawJson);
+  assert.equal(monorepo['blueprint.json'], rawJson);
+  assert.ok(agentFiles['tasks.md'].includes('npm run typecheck && npm test'));
+  assert.ok(agentFiles['tasks.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
+  assert.ok(agentFiles['AGENTS.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
+
+  // streamScaffoldZip embeds blueprint.json in both mode='agent' and mode='full' (including savedFiles)
+  const collectZip = (mode: 'agent' | 'full', savedFiles?: Record<string, string>) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const stream = new PassThrough() as unknown as PassThrough & { setHeader: (k: string, v: string) => void };
+      const chunks: Buffer[] = [];
+      stream.setHeader = () => {};
+      stream.on('data', (c: Buffer) => chunks.push(c));
+      stream.on('end', () => resolve(Buffer.concat(chunks)));
+      stream.on('error', reject);
+      streamScaffoldZip(bp, stream as unknown as any, savedFiles, { mode, meta });
+    });
+
+  const agentZip = await collectZip('agent');
+  assert.ok(agentZip.includes(Buffer.from('blueprint.json')));
+  assert.ok(agentZip.includes(Buffer.from('AGENTS.md')));
+
+  const fullZip = await collectZip('full', {
+    'blueprint.json': '{"stale":true}',
+    'frontend/src/App.tsx': 'export default function App() { return null; }',
+  });
+  assert.ok(fullZip.includes(Buffer.from('blueprint.json')));
+  assert.ok(fullZip.includes(Buffer.from('frontend/src/App.tsx')));
+});
+
+test('Component 6: applyBlueprintFallbacks and coerceBlueprintInput sanitize malformed effort.cost and derive screen paths', () => {
+  assert.equal(deriveScreenPath('Home'), '/');
+  assert.equal(deriveScreenPath('Landing Page'), '/');
+  assert.equal(deriveScreenPath('Login'), '/login');
+  assert.equal(deriveScreenPath('Sign In'), '/login');
+  assert.equal(deriveScreenPath('Dashboard'), '/dashboard');
+  assert.equal(deriveScreenPath('UserProfile'), '/user-profile');
+
+  const base = {
+    appName: 'BudgetCheck',
+    description: 'Effort sanitization test',
+    targetUsers: 'Analysts',
+    schema: [{ table: 'items', columns: [{ name: 'id', type: 'UUID' }] }],
+    endpoints: [{ method: 'GET', path: '/api/items', description: 'List items', auth: false }],
+    screens: [{ name: 'Items', icon: 'layout', components: 'List' }],
+  };
+
+  const withCommaCost = applyBlueprintFallbacks({
+    ...base,
+    effort: { time: '2 weeks', complexity: 'Medium', cost: ',000', team: '2 devs' },
+  }, { skipScaffoldRegen: true });
+  assert.equal(withCommaCost.effort.cost, 'Estimate on request');
+
+  const coercedComma = coerceBlueprintInput({
+    ...base,
+    effort: { time: '2 weeks', complexity: 'Medium', cost: ' ,000 - $12,000', team: '2 devs' },
+  }, { skipScaffoldRegen: true });
+  assert.equal(coercedComma.effort.cost, 'Estimate on request');
+
+  const coercedDollarComma = coerceBlueprintInput({
+    ...base,
+    effort: { time: '2 weeks', complexity: 'Medium', cost: '$,000', team: '2 devs' },
+  }, { skipScaffoldRegen: true });
+  assert.equal(coercedDollarComma.effort.cost, 'Estimate on request');
+
+  const validCost = coerceBlueprintInput({
+    ...base,
+    effort: { time: '2 weeks', complexity: 'Medium', cost: '$8,000', team: '2 devs' },
+  }, { skipScaffoldRegen: true });
+  assert.equal(validCost.effort.cost, '$8,000');
 });

@@ -1,4 +1,96 @@
 import type { Blueprint } from './types';
+import { deriveScreenPath, normalizeScreenPath } from './normalizeBlueprint';
+
+export interface BlueprintExportMeta {
+  buildxId?: string;
+  buildxUrl?: string;
+}
+
+type CanonicalStack = {
+  framework: 'next' | 'express' | 'fastify';
+  db: 'postgres' | 'supabase' | 'mongo';
+  auth: 'jwt' | 'clerk' | 'nextauth';
+};
+
+function resolveCanonicalStack(bp: Blueprint): CanonicalStack {
+  const backend = (bp.architecture?.backend || '').toLowerCase();
+  const frontend = (bp.architecture?.frontend || '').toLowerCase();
+  const database = (bp.architecture?.database || '').toLowerCase();
+  const authText = (bp.architecture?.auth || '').toLowerCase();
+
+  const framework: CanonicalStack['framework'] =
+    bp.stack?.framework === 'next' || bp.stack?.framework === 'express' || bp.stack?.framework === 'fastify'
+      ? bp.stack.framework
+      : backend.includes('fastify')
+        ? 'fastify'
+        : backend.includes('express')
+          ? 'express'
+          : backend.includes('next') || frontend.includes('next')
+            ? 'next'
+            : 'express';
+
+  const db: CanonicalStack['db'] =
+    bp.stack?.db === 'postgres' || bp.stack?.db === 'supabase' || bp.stack?.db === 'mongo'
+      ? bp.stack.db
+      : database.includes('supabase')
+        ? 'supabase'
+        : database.includes('mongo')
+          ? 'mongo'
+          : 'postgres';
+
+  const auth: CanonicalStack['auth'] =
+    bp.stack?.auth === 'jwt' || bp.stack?.auth === 'clerk' || bp.stack?.auth === 'nextauth'
+      ? bp.stack.auth
+      : authText.includes('clerk')
+        ? 'clerk'
+        : authText.includes('nextauth') || authText.includes('next-auth') || authText.includes('auth.js')
+          ? 'nextauth'
+          : 'jwt';
+
+  return { framework, db, auth };
+}
+
+/** Generate a compact, canonical Build Coach-compatible blueprint.json without starter code or diagrams. */
+export function generateBlueprintJsonFile(bp: Blueprint, meta?: BlueprintExportMeta): string {
+  const sourceBuildx: Record<string, string> = {};
+  if (meta?.buildxId?.trim()) sourceBuildx.id = meta.buildxId.trim();
+  if (meta?.buildxUrl?.trim()) sourceBuildx.url = meta.buildxUrl.trim();
+  if (bp.githubUrl?.trim()) sourceBuildx.githubUrl = bp.githubUrl.trim();
+
+  const payload = {
+    appName: bp.appName,
+    description: bp.description,
+    targetUsers: bp.targetUsers,
+    complexity: bp.complexity,
+    stack: resolveCanonicalStack(bp),
+    architecture: bp.architecture,
+    features: {
+      authentication: bp.features?.authentication ?? [],
+      core: bp.features?.core ?? [],
+      admin: bp.features?.admin ?? [],
+      optional: bp.features?.optional ?? [],
+    },
+    schema: bp.schema ?? [],
+    endpoints: (bp.endpoints ?? []).map((ep) => ({
+      ...ep,
+      path: ep.path.startsWith('/') ? ep.path : `/${ep.path}`,
+    })),
+    screens: (bp.screens ?? []).map((screen) => ({
+      ...screen,
+      path: normalizeScreenPath(screen.path) ?? deriveScreenPath(screen.name),
+    })),
+    ...(bp.userStories?.length ? { userStories: bp.userStories } : {}),
+    ...(bp.tasks?.length ? { tasks: bp.tasks } : {}),
+    ...(bp.assumptions?.length ? { assumptions: bp.assumptions } : {}),
+    ...(bp.openQuestions?.length ? { openQuestions: bp.openQuestions } : {}),
+    ...(bp.productArchetype ? { productArchetype: bp.productArchetype } : {}),
+    ...(bp.layoutParadigm ? { layoutParadigm: bp.layoutParadigm } : {}),
+    ...(bp.primaryLandingScreenId ? { primaryLandingScreenId: bp.primaryLandingScreenId } : {}),
+    ...(Object.keys(sourceBuildx).length > 0 ? { sourceBuildx } : {}),
+  };
+
+  return JSON.stringify(payload, null, 2) + '\n';
+}
 
 function slugify(value: string): string {
   return value
@@ -75,6 +167,7 @@ export function generateAgentsMd(bp: Blueprint): string {
 - \`npm run typecheck\` — Run TypeScript typechecking across backend and frontend
 - \`npm run build\` — Compile backend and build production frontend bundle
 - \`npm test\` — Run backend and frontend test suites
+- \`npx build-coach check . --blueprint ./blueprint.json\` — Optional verification check alongside \`npm run typecheck && npm test\`
 
 ## Repository Structure & Conventions
 - \`frontend/\`: ${isNext ? 'Next.js App Router (`src/app/`) and view components (`src/components/screens/`)' : 'Vite React app (`src/App.tsx`, `src/pages/`) and typed API client (`src/lib/api.ts`)'}
@@ -94,7 +187,7 @@ ${screenSummary}
 ## Do / Don't Rules for Coding Agents
 ### DO
 - Read target files before modifying them and keep diffs minimal and verifiable.
-- Run \`npm run typecheck\` and \`npm test\` after each change and fix failures before finishing.
+- Run \`npm run typecheck && npm test\` after each change and fix failures before finishing (optionally run \`npx build-coach check . --blueprint ./blueprint.json\` before marking tasks complete).
 - Keep all database credentials, JWT/auth secrets, and service role keys exclusively in server-side \`backend/.env\` (never expose via \`VITE_*\` or \`NEXT_PUBLIC_*\`).
 ${isSupabase ? '- Enforce Row Level Security (`ALTER TABLE ... ENABLE ROW LEVEL SECURITY`) on every user-owned table.\n' : ''}- Check \`tasks.md\` and update checkboxes cleanly only when checks pass.
 
@@ -119,6 +212,10 @@ export function generateTasksMd(bp: Blueprint): string {
       sections.set(phase, bucket);
     }
 
+    const verificationItem =
+      '- [ ] **Verify changes: Run `npm run typecheck && npm test` (optionally run `npx build-coach check . --blueprint ./blueprint.json`) before marking tasks complete**';
+    const hasVerificationPhase = [...sections.keys()].some((phase) => /^verification$/i.test(phase));
+
     const body = [...sections.entries()]
       .map(([phase, list]) => {
         const items = list
@@ -135,9 +232,12 @@ export function generateTasksMd(bp: Blueprint): string {
             return `- [ ] **${t.id}: ${t.title}**${suffix}${desc}`;
           })
           .join('\n');
-        return `## ${phase}\n${items}`;
+        const extra = /^verification$/i.test(phase) ? `\n${verificationItem}` : '';
+        return `## ${phase}\n${items}${extra}`;
       })
       .join('\n\n');
+
+    const verificationSection = hasVerificationPhase ? '' : `\n\n## Verification\n${verificationItem}`;
 
     const storiesSection = bp.userStories?.length
       ? `\n\n## Acceptance Criteria Reference\n${bp.userStories
@@ -150,7 +250,7 @@ export function generateTasksMd(bp: Blueprint): string {
           .join('\n')}`
       : '';
 
-    return `${header}${body}${storiesSection}\n`;
+    return `${header}${body}${verificationSection}${storiesSection}\n`;
   }
 
   // Deterministic fallback for older blueprints without explicit tasks[]
@@ -176,7 +276,7 @@ export function generateTasksMd(bp: Blueprint): string {
   }
 
   lines.push('\n## Verification');
-  lines.push('- [ ] **T-QA-1: Run `npm run typecheck`, `npm run build`, and `npm test`**');
+  lines.push('- [ ] **T-QA-1: Run `npm run typecheck && npm test` and `npm run build` (optionally run `npx build-coach check . --blueprint ./blueprint.json` before marking tasks complete)**');
 
   return `${header}${lines.join('\n')}\n`;
 }
@@ -208,8 +308,9 @@ alwaysApply: true
 }
 
 /** Build the complete agent-ready export file map for ZIP, GitHub, and agent-kit downloads. */
-export function generateAgentExportFiles(bp: Blueprint): Record<string, string> {
+export function generateAgentExportFiles(bp: Blueprint, meta?: BlueprintExportMeta): Record<string, string> {
   return {
+    'blueprint.json': generateBlueprintJsonFile(bp, meta),
     'AGENTS.md': generateAgentsMd(bp),
     'tasks.md': generateTasksMd(bp),
     '.cursor/rules/project.mdc': generateCursorRules(bp),
