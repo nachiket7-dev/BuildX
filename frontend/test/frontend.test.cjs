@@ -1563,3 +1563,204 @@ test('Task 8: Open Graph social preview metadata and Phone Studio read-only blue
   assert.match(agentPageSrc, /agent-workspace--phone/);
   assert.match(agentPageSrc, /Read-only mobile blueprint view \+ agent chat/);
 });
+
+test('Component 6: blueprintExport helpers, Build Coach verify flow, Prisma schema, and Effort cost sanitization', () => {
+  const nodePath = require('node:path');
+  const {
+    deriveScreenPath,
+    inferStackFromArchitecture,
+    buildCanonicalBlueprintJson,
+    getBuildCoachStudioUrl,
+    sanitizeEffortCostDisplay,
+    verifyBlueprintInBuildCoach,
+  } = require('../src/lib/blueprintExport.ts');
+  const { buildPrismaSchema, EffortPanel } = require('../src/components/BlueprintPanels.tsx');
+
+  assert.equal(deriveScreenPath('Home'), '/');
+  assert.equal(deriveScreenPath('Landing Page'), '/');
+  assert.equal(deriveScreenPath('Sign In'), '/login');
+  assert.equal(deriveScreenPath('UserProfile'), '/user-profile');
+
+  const sampleBp = {
+    appName: 'CoachShop',
+    description: 'Order tracking storefront',
+    targetUsers: 'Merchants',
+    complexity: 'Medium',
+    architecture: {
+      frontend: 'Next.js 14 App Router',
+      backend: 'Fastify API',
+      database: 'Supabase PostgreSQL',
+      auth: 'Clerk',
+      hosting: 'Vercel',
+      flow: 'Next -> Fastify -> Supabase',
+    },
+    features: {
+      authentication: ['Clerk SSO'],
+      core: ['Catalog'],
+      admin: [],
+      optional: [],
+    },
+    schema: [
+      {
+        table: 'orders',
+        columns: [
+          { name: 'id', type: 'UUID' },
+          { name: 'customer_id', type: 'UUID' },
+          { name: 'total_cents', type: 'INTEGER' },
+        ],
+      },
+      {
+        table: 'skus',
+        columns: [
+          { name: 'sku_code', type: 'TEXT', note: 'PK' },
+          { name: 'id', type: 'TEXT' },
+        ],
+      },
+    ],
+    endpoints: [
+      { method: 'GET', path: 'api/orders', description: 'List orders', auth: true },
+    ],
+    screens: [
+      { name: 'Home', icon: 'home', components: 'Storefront' },
+      { name: 'Order History', path: 'orders/history/', icon: 'list', components: 'Orders table' },
+    ],
+    code: { frontend: 'ignored', backend: 'ignored', sql: 'ignored' },
+    diagrams: { er: 'erDiagram' },
+    effort: { time: '3 weeks', complexity: 'Medium', cost: ',000', team: '2 devs' },
+    githubUrl: 'https://github.com/acme/coach-shop',
+  };
+
+  assert.deepEqual(inferStackFromArchitecture(sampleBp), {
+    framework: 'fastify',
+    db: 'supabase',
+    auth: 'clerk',
+  });
+
+  const jsonStr = buildCanonicalBlueprintJson(sampleBp, {
+    buildxId: 'bp_999',
+    buildxUrl: 'https://buildx.test/blueprint/bp_999',
+  });
+  const parsed = JSON.parse(jsonStr);
+  assert.equal(parsed.code, undefined);
+  assert.equal(parsed.diagrams, undefined);
+  assert.equal(parsed.effort, undefined);
+  assert.equal(parsed.endpoints[0].path, '/api/orders');
+  assert.deepEqual(
+    parsed.screens.map((s) => [s.name, s.path]),
+    [
+      ['Home', '/'],
+      ['Order History', '/orders/history'],
+    ],
+  );
+  assert.deepEqual(parsed.sourceBuildx, {
+    id: 'bp_999',
+    url: 'https://buildx.test/blueprint/bp_999',
+    githubUrl: 'https://github.com/acme/coach-shop',
+  });
+  assert.equal(sampleBp.screens[0].path, undefined);
+
+  assert.equal(
+    getBuildCoachStudioUrl({ buildxId: 'bp 123', isPublic: true, baseUrl: 'https://coach.dev///' }),
+    'https://coach.dev/new?buildxId=bp%20123&theme=night',
+  );
+  assert.equal(
+    getBuildCoachStudioUrl({ buildxId: 'bp_123', isPublic: false, baseUrl: 'https://coach.dev/' }),
+    'https://coach.dev/new?theme=night',
+  );
+  assert.equal(getBuildCoachStudioUrl({}), 'http://localhost:5173/new?theme=night');
+
+  assert.equal(sanitizeEffortCostDisplay(undefined), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay(''), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay(',000'), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay(' ,000 - $12,000'), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay('$,000'), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay('$ ,000'), 'Estimate on request');
+  assert.equal(sanitizeEffortCostDisplay(' $8,000 '), '$8,000');
+
+  const effortMarkup = renderToStaticMarkup(React.createElement(EffortPanel, { blueprint: sampleBp }));
+  assert.match(effortMarkup, /Estimate on request/);
+  assert.doesNotMatch(effortMarkup, />,\s*000</);
+
+  const prisma = buildPrismaSchema(sampleBp.schema, false);
+  assert.match(prisma, /id\s+String @default\(uuid\(\)\) @id/);
+  assert.match(prisma, /customerId\s+String\? @default\(uuid\(\)\)/);
+  assert.doesNotMatch(prisma, /@default\(uuid\(\)\)\?/);
+  assert.match(prisma, /totalCents\s+Int\?/);
+  assert.match(prisma, /skuCode\s+String @id @default\(autoincrement\(\)\)/);
+  assert.match(prisma, /model Skus[\s\S]*id\s+String\?/);
+
+  const mongoPrisma = buildPrismaSchema([{ table: 'items', columns: [{ name: 'id', type: 'UUID' }] }], true);
+  assert.match(mongoPrisma, /id\s+String @id @default\(auto\(\)\) @map\("_id"\) @db\.ObjectId/);
+
+  const prevWindow = globalThis.window;
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    const opened = [];
+    const copied = [];
+    const toasts = [];
+    globalThis.window = {
+      location: { origin: 'https://buildx.test' },
+      open: (url, target, features) => opened.push({ url, target, features }),
+    };
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: (text) => {
+            copied.push(text);
+            return Promise.resolve();
+          },
+        },
+      },
+    });
+
+    verifyBlueprintInBuildCoach({
+      blueprint: sampleBp,
+      blueprintId: 'bp_pub',
+      isPublic: true,
+      onToast: (msg, variant) => toasts.push({ msg, variant }),
+    });
+    assert.equal(copied.length, 0);
+    assert.equal(toasts.length, 0);
+    assert.deepEqual(opened[0], {
+      url: 'http://localhost:5173/new?buildxId=bp_pub&theme=night',
+      target: '_blank',
+      features: 'noopener,noreferrer',
+    });
+
+    verifyBlueprintInBuildCoach({
+      blueprint: sampleBp,
+      blueprintId: 'bp_priv',
+      isPublic: false,
+      onToast: (msg, variant) => toasts.push({ msg, variant }),
+    });
+    assert.equal(copied.length, 1);
+    assert.equal(JSON.parse(copied[0]).sourceBuildx.id, 'bp_priv');
+    assert.equal(toasts[0].msg, 'Blueprint JSON copied — paste into Build Coach Studio');
+    assert.deepEqual(opened[1], {
+      url: 'http://localhost:5173/new?theme=night',
+      target: '_blank',
+      features: 'noopener,noreferrer',
+    });
+  } finally {
+    globalThis.window = prevWindow;
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator);
+    else delete globalThis.navigator;
+  }
+
+  const outputSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintOutput.tsx'),
+    'utf8',
+  );
+  assert.match(outputSource, /Verify in Build Coach/);
+  assert.match(outputSource, /Copy Blueprint JSON/);
+  assert.match(outputSource, /Download blueprint\.json/);
+
+  const agentPageSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'AgentPage.tsx'),
+    'utf8',
+  );
+  assert.match(agentPageSource, /Verify in Build Coach/);
+  assert.match(agentPageSource, /Copy JSON/);
+  assert.match(agentPageSource, /Download blueprint\.json/);
+});

@@ -24,7 +24,12 @@ import { useModel, type ModelId } from '../hooks/useModel';
 import { useToast } from '../hooks/useToast';
 import { fetchBlueprint, fetchMyBlueprints } from '../lib/api';
 import { methodClass } from '../lib/utils';
-import type { Blueprint } from '../lib/types';
+import type { SavedBlueprint } from '../lib/types';
+import {
+  copyBlueprintJson,
+  downloadBlueprintJsonFile,
+  verifyBlueprintInBuildCoach,
+} from '../lib/blueprintExport';
 import { LivePreview } from './LivePreview';
 import { WorkspaceFileTree } from './WorkspaceFileTree';
 import { useCodeGeneration } from '../hooks/useCodeGeneration';
@@ -50,7 +55,10 @@ import {
   Search,
   FlaskConical,
   Columns,
+  Copy,
+  FileJson,
   Layers,
+  ShieldCheck,
   X,
 } from './ui/icons';
 
@@ -144,7 +152,7 @@ export function AgentPage() {
   const [workspaceError, setWorkspaceError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [appName, setAppName] = useState<string>('');
-  const [blueprint, setBlueprint] = useState<Blueprint | null>(null);
+  const [blueprint, setBlueprint] = useState<SavedBlueprint | null>(null);
   const files = vfs.fileList;
   const [loadingWorkspace, setLoadingWorkspace] = useState(true);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
@@ -1660,19 +1668,57 @@ export function AgentPage() {
             aria-describedby={undefined}
           >
             <div className="bx-vaul-handle" aria-hidden="true" />
-            <div className="bx-vaul-header">
+            <div className="bx-vaul-header flex-wrap gap-3">
               <Drawer.Title className="bx-vaul-title">
                 {appName || blueprint?.appName || 'Blueprint'} · Schema &amp; API Context
               </Drawer.Title>
-              <Drawer.Close asChild>
-                <button
-                  type="button"
-                  className="ui-icon-button"
-                  aria-label="Close blueprint context drawer"
-                >
-                  <X size={18} />
-                </button>
-              </Drawer.Close>
+              <div className="flex flex-wrap items-center gap-2">
+                {blueprint && (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<Copy size={14} />}
+                      onClick={() => void copyBlueprintJson(blueprint, id, toast)}
+                    >
+                      Copy JSON
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon={<FileJson size={14} />}
+                      onClick={() => downloadBlueprintJsonFile(blueprint, id, toast)}
+                    >
+                      Download blueprint.json
+                    </Button>
+                    <Button
+                      variant="success"
+                      size="sm"
+                      icon={<ShieldCheck size={14} />}
+                      aria-label="Verify in Build Coach"
+                      onClick={() =>
+                        verifyBlueprintInBuildCoach({
+                          blueprint,
+                          blueprintId: id,
+                          isPublic: Boolean(blueprint.isPublic),
+                          onToast: toast,
+                        })
+                      }
+                    >
+                      Verify in Build Coach
+                    </Button>
+                  </>
+                )}
+                <Drawer.Close asChild>
+                  <button
+                    type="button"
+                    className="ui-icon-button"
+                    aria-label="Close blueprint context drawer"
+                  >
+                    <X size={18} />
+                  </button>
+                </Drawer.Close>
+              </div>
             </div>
             <div className="bx-vaul-body space-y-5">
               {blueprint?.description && (

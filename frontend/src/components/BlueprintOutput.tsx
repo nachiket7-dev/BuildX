@@ -8,7 +8,9 @@ import {
   ChevronDown,
   Clock,
   Code2,
+  Copy,
   Download,
+  FileJson,
   GitBranch,
   Globe,
   Github,
@@ -16,8 +18,14 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Terminal,
 } from "./ui/icons";
+import {
+  copyBlueprintJson,
+  downloadBlueprintJsonFile,
+  verifyBlueprintInBuildCoach,
+} from "../lib/blueprintExport";
 import type { Blueprint, TabId, PartialBlueprint } from "../lib/types";
 import { TabBar } from "./TabBar";
 import { Dropdown, type DropdownItem } from "./ui/Dropdown";
@@ -595,6 +603,21 @@ export function BlueprintOutput({
                 {publicState ? "Public" : "Private"}
               </button>
             )}
+            <button
+              type="button"
+              className="bp-action bp-action--mint"
+              onClick={() =>
+                verifyBlueprintInBuildCoach({
+                  blueprint,
+                  blueprintId,
+                  isPublic: publicState,
+                  onToast: toast,
+                })
+              }
+              aria-label="Verify in Build Coach"
+            >
+              <ShieldCheck size={15} /> Verify in Build Coach
+            </button>
             <Dropdown
               trigger={
                 <button type="button" className="bp-action bp-action--ghost">
@@ -611,6 +634,19 @@ export function BlueprintOutput({
                     icon: <Download size={15} />,
                     onClick: handleDownload,
                     disabled: downloading,
+                  },
+                  {
+                    label: "Copy Blueprint JSON",
+                    icon: <Copy size={15} />,
+                    onClick: () => {
+                      void copyBlueprintJson(blueprint, blueprintId, toast);
+                    },
+                  },
+                  {
+                    label: "Download blueprint.json",
+                    icon: <FileJson size={15} />,
+                    onClick: () =>
+                      downloadBlueprintJsonFile(blueprint, blueprintId, toast),
                   },
                   {
                     label: "Export for AI agent",
