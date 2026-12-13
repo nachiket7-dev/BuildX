@@ -121,6 +121,43 @@ export function deriveLandingScreenId(
   return firstNonAuth?.name || allScreens[0]?.name;
 }
 
+/** Normalize an explicit screen route path (ensuring a leading slash and no trailing slash). */
+export function normalizeScreenPath(rawPath: unknown): string | undefined {
+  if (typeof rawPath !== 'string') return undefined;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return undefined;
+  const normalized = `/${trimmed.replace(/^\/+/, '')}`;
+  return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized;
+}
+
+/** Derive a canonical route slug fallback from a screen name. */
+export function deriveScreenPath(name: string): string {
+  const raw = String(name || '').trim();
+  if (!raw || /^(home|home\s*page|landing|landing\s*page|index)$/i.test(raw)) {
+    return '/';
+  }
+  if (/^(login|log\s*in|sign\s*in|signin|auth|authentication)(\s*[/&]\s*(signup|sign\s*up|register))?$/i.test(raw)) {
+    return '/login';
+  }
+  const slug = raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `/${slug}` : '/';
+}
+
+/** Sanitize malformed effort.cost strings (e.g. ",000") to a clean fallback. */
+export function sanitizeEffortCost(rawCost: unknown): string {
+  if (rawCost === null || rawCost === undefined) return 'Estimate on request';
+  if (typeof rawCost !== 'string' && typeof rawCost !== 'number') return 'Estimate on request';
+  const trimmed = String(rawCost).trim();
+  if (!trimmed || /^[,\s]+\d+/.test(trimmed) || /^\$\s*,+\s*\d+/.test(trimmed)) {
+    return 'Estimate on request';
+  }
+  return trimmed;
+}
+
 function unescapeString(str: string): string {
   return str
     .replace(/\\n/g, '\n')
@@ -381,11 +418,15 @@ export function applyBlueprintFallbacks(
     ? partial.uiScreens
     : [];
 
-  const normalizedScreens: Blueprint['screens'] = rawScreens.map((screen: any) => ({
-    name: String(screen.name ?? screen.title ?? screen.label ?? 'Screen'),
-    icon: String(screen.icon ?? 'layout'),
-    components: String(screen.components ?? ''),
-  }));
+  const normalizedScreens: Blueprint['screens'] = rawScreens.map((screen: any) => {
+    const path = normalizeScreenPath(screen?.path);
+    return {
+      name: String(screen?.name ?? screen?.title ?? screen?.label ?? 'Screen'),
+      ...(path ? { path } : {}),
+      icon: String(screen?.icon ?? 'layout'),
+      components: String(screen?.components ?? ''),
+    };
+  });
 
   const layoutParadigm = deriveLayoutParadigm(partial);
   const productArchetype = deriveProductArchetype(partial, layoutParadigm);
@@ -444,7 +485,7 @@ export function applyBlueprintFallbacks(
     effort: {
       time: effortTime,
       complexity: String(effort.complexity ?? 'Medium'),
-      cost: String(effort.cost ?? 'Contact for estimate'),
+      cost: sanitizeEffortCost(effort.cost),
       team: String(effort.team ?? '2-3 developers'),
     },
     // Carry forward any agent-generated diagrams

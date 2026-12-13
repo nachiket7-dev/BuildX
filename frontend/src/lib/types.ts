@@ -20,6 +20,7 @@ export interface ApiEndpoint {
 
 export interface UiScreen {
   name: string;
+  path?: string;
   icon: string;
   components: string;
 }

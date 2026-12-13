@@ -53,6 +53,7 @@ export interface ApiEndpoint {
 
 export interface UiScreen {
   name: string;
+  path?: string;
   icon: string;
   components: string;
 }
@@ -200,6 +201,7 @@ export const BlueprintSchema = z.object({
   screens: z.array(
     z.object({
       name: z.string(),
+      path: z.string().optional(),
       icon: z.string(),
       components: z.string(),
     })
