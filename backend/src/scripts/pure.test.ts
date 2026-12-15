@@ -33,7 +33,7 @@ test('NVIDIA, Gemini 4, Z.ai, OpenRouter, and custom model keys resolve cleanly'
   assert.equal(resolveModelId('kimi-k3'), 'moonshotai/kimi-k3');
   assert.equal(resolveModelId('gemini-4-hydrogen'), 'gemini-4-hydrogen');
   assert.equal(resolveModelId('glm-4.7-flash'), 'glm-4.7-flash');
-  assert.equal(resolveModelId('flint-v1-free'), 'recursive/flint-v1.0:free');
+  assert.equal(resolveModelId('flint-v1-free'), 'recursive/flint-v1.1:free');
   assert.equal(resolveModelId('custom:qwen3.5-27b'), 'qwen3.5-27b');
   assert.equal(resolveModelId('qwen-3.5-397b'), 'qwen/qwen3.5-397b-a17b');
   assert.equal(getFriendlyModelName('glm-5.3'), 'GLM 5.3');

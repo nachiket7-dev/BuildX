@@ -42,11 +42,11 @@ test('specialists are opt-in, task-specific, and preserve explicit model selecti
   );
   assert.equal(
     agentRouting('blueprint', 0, undefined, { ...env, AGENT_ALLOW_PROTOTYPE_MODELS: 'true', NVIDIA_API_KEY: 'nvapi-test' }).author,
-    'kimi-k3',
+    'nemotron-3-ultra-550b',
   );
   assert.equal(
     agentRouting('codegen', 0, undefined, { ...env, AGENT_ALLOW_PROTOTYPE_MODELS: 'true', NVIDIA_API_KEY: 'nvapi-test' }).author,
-    'deepseek-v4.1-flash',
+    'nemotron-3.5-super-vl',
   );
 });
 

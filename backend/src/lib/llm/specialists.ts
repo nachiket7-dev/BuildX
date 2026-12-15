@@ -1,6 +1,6 @@
 /** Candidates span verified $0 OpenRouter specialists plus prototype NIM tiers when opted in. */
 export const SPECIALIST_MODELS: Record<string, { provider: string; modelId: string }> = {
-  'flint-v1-free':          { provider: 'openrouter', modelId: 'recursive/flint-v1.0:free' },
+  'flint-v1-free':          { provider: 'openrouter', modelId: 'recursive/flint-v1.1:free' },
   'north-mini-code-free':   { provider: 'openrouter', modelId: 'cohere/north-mini-code:free' },
   'gemma-4-31b-free':       { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
   'ernie-5.5-flash-free':   { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
@@ -87,15 +87,15 @@ export function agentRouting(
   } else if (enabled) {
     if (kind === 'blueprint') {
       author = prototype
-        ? env.NVIDIA_API_KEY ? 'kimi-k3' : 'nemotron-super-free'
+        ? env.NVIDIA_API_KEY ? 'nemotron-3-ultra-550b' : 'nemotron-super-free'
         : 'gemini-4-hydrogen';
     } else if (prototype && env.NVIDIA_API_KEY) {
-      author = kind === 'edit' && fileCount <= 3 ? 'glm-5.3-flash' : 'deepseek-v4.1-flash';
+      author = kind === 'edit' && fileCount <= 3 ? 'qwen-4-35b' : 'nemotron-3.5-super-vl';
     } else {
       author = selectDefaultAuthor(env, true, kind === 'edit' && fileCount <= 3 ? 'north-mini-code-free' : 'flint-v1-free');
     }
   } else if (prototype && env.NVIDIA_API_KEY) {
-    author = kind === 'blueprint' ? 'kimi-k3' : 'deepseek-v4.1-flash';
+    author = kind === 'blueprint' ? 'nemotron-3-ultra-550b' : kind === 'edit' && fileCount <= 3 ? 'qwen-4-35b' : 'nemotron-3.5-super-vl';
   } else {
     author = selectDefaultAuthor(env, false, 'flint-v1-free');
   }
@@ -114,12 +114,12 @@ export function agentRouting(
       : alternate;
 
   const reviewer =
-    enabled && prototype && author !== 'nemotron-super-free' && author !== 'nemotron-3.5-super-vl'
+    enabled && prototype && author !== 'nemotron-super-free' && author !== 'nemotron-3.5-lightning'
       ? env.NVIDIA_API_KEY
-        ? 'nemotron-3.5-super-vl'
+        ? 'nemotron-3.5-lightning'
         : 'nemotron-super-free'
-      : prototype && env.NVIDIA_API_KEY && author !== 'nemotron-3.5-super-vl'
-        ? 'nemotron-3.5-super-vl'
+      : prototype && env.NVIDIA_API_KEY && author !== 'nemotron-3.5-lightning'
+        ? 'nemotron-3.5-lightning'
         : defaultReviewer;
 
   const architect =
