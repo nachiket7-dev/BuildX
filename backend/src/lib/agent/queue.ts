@@ -45,7 +45,31 @@ export class AgentQueue {
   ALTER TABLE agent_jobs ADD COLUMN IF NOT EXISTS progress JSONB;
   CREATE INDEX IF NOT EXISTS agent_jobs_due ON agent_jobs(next_attempt_at,created_at) WHERE status='queued';
   CREATE TABLE IF NOT EXISTS agent_workers(id TEXT PRIMARY KEY,last_seen TIMESTAMPTZ NOT NULL);
-  CREATE TABLE IF NOT EXISTS agent_admissions(owner_id TEXT PRIMARY KEY,window_start TIMESTAMPTZ NOT NULL,count INTEGER NOT NULL);`);
+  CREATE TABLE IF NOT EXISTS agent_admissions(owner_id TEXT PRIMARY KEY,window_start TIMESTAMPTZ NOT NULL,count INTEGER NOT NULL);
+  DO $$
+  BEGIN
+    ALTER TABLE agent_jobs ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE agent_workers ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE agent_admissions ENABLE ROW LEVEL SECURITY;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+      EXECUTE 'REVOKE ALL ON agent_jobs, agent_workers, agent_admissions FROM anon';
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'
+    ) AND EXISTS (
+      SELECT 1 FROM pg_proc JOIN pg_namespace ON pg_proc.pronamespace = pg_namespace.oid WHERE pg_namespace.nspname = 'auth' AND pg_proc.proname = 'uid'
+    ) THEN
+      EXECUTE 'REVOKE ALL ON agent_jobs, agent_workers, agent_admissions FROM authenticated';
+      EXECUTE 'GRANT SELECT ON agent_jobs, agent_admissions TO authenticated';
+      DROP POLICY IF EXISTS "Users view own agent jobs" ON agent_jobs;
+      CREATE POLICY "Users view own agent jobs" ON agent_jobs FOR SELECT TO authenticated USING (auth.uid()::text = owner_id);
+      DROP POLICY IF EXISTS "Users view own agent admissions" ON agent_admissions;
+      CREATE POLICY "Users view own agent admissions" ON agent_admissions FOR SELECT TO authenticated USING (auth.uid()::text = owner_id);
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+      EXECUTE 'GRANT ALL ON agent_jobs, agent_workers, agent_admissions TO service_role';
+    END IF;
+  END $$;`);
   await client.query('COMMIT');
   }catch(error){await client.query('ROLLBACK');throw error;}finally{client.release();}
  }

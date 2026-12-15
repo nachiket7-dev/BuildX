@@ -47,7 +47,27 @@ async function database() {
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, blueprint_id TEXT NOT NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), payload JSONB NOT NULL,
       cancel_requested BOOLEAN NOT NULL DEFAULT false
-    ); CREATE INDEX IF NOT EXISTS agent_runs_owner ON agent_runs(user_id, blueprint_id, updated_at DESC);`,
+    ); CREATE INDEX IF NOT EXISTS agent_runs_owner ON agent_runs(user_id, blueprint_id, updated_at DESC);
+    DO $$
+    BEGIN
+      ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        EXECUTE 'REVOKE ALL ON agent_runs FROM anon';
+      END IF;
+      IF EXISTS (
+        SELECT 1 FROM pg_roles WHERE rolname = 'authenticated'
+      ) AND EXISTS (
+        SELECT 1 FROM pg_proc JOIN pg_namespace ON pg_proc.pronamespace = pg_namespace.oid WHERE pg_namespace.nspname = 'auth' AND pg_proc.proname = 'uid'
+      ) THEN
+        EXECUTE 'REVOKE ALL ON agent_runs FROM authenticated';
+        EXECUTE 'GRANT SELECT, INSERT, UPDATE, DELETE ON agent_runs TO authenticated';
+        DROP POLICY IF EXISTS "Users own agent runs" ON agent_runs;
+        CREATE POLICY "Users own agent runs" ON agent_runs FOR ALL TO authenticated USING (auth.uid()::text = user_id) WITH CHECK (auth.uid()::text = user_id);
+      END IF;
+      IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+        EXECUTE 'GRANT ALL ON agent_runs TO service_role';
+      END IF;
+    END $$;`,
       )
       .then(() => {})
       .catch((error) => {

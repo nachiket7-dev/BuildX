@@ -364,6 +364,63 @@ async function initDatabase(): Promise<void> {
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
               EXECUTE 'GRANT ALL ON blueprints, chat_messages, model_usage, blueprint_files, blueprint_versions TO service_role';
             END IF;
+
+            -- Lock down internal agent/cooldown tables if already created in public schema
+            IF to_regclass('public.llm_model_cooldowns') IS NOT NULL THEN
+              ALTER TABLE public.llm_model_cooldowns ENABLE ROW LEVEL SECURITY;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                EXECUTE 'REVOKE ALL ON public.llm_model_cooldowns FROM anon';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                EXECUTE 'REVOKE ALL ON public.llm_model_cooldowns FROM authenticated';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                EXECUTE 'GRANT ALL ON public.llm_model_cooldowns TO service_role';
+              END IF;
+            END IF;
+
+            IF to_regclass('public.agent_runs') IS NOT NULL THEN
+              ALTER TABLE public.agent_runs ENABLE ROW LEVEL SECURITY;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                EXECUTE 'REVOKE ALL ON public.agent_runs FROM anon';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                EXECUTE 'GRANT ALL ON public.agent_runs TO service_role';
+              END IF;
+            END IF;
+
+            IF to_regclass('public.agent_jobs') IS NOT NULL THEN
+              ALTER TABLE public.agent_jobs ENABLE ROW LEVEL SECURITY;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                EXECUTE 'REVOKE ALL ON public.agent_jobs FROM anon';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                EXECUTE 'GRANT ALL ON public.agent_jobs TO service_role';
+              END IF;
+            END IF;
+
+            IF to_regclass('public.agent_workers') IS NOT NULL THEN
+              ALTER TABLE public.agent_workers ENABLE ROW LEVEL SECURITY;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                EXECUTE 'REVOKE ALL ON public.agent_workers FROM anon';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+                EXECUTE 'REVOKE ALL ON public.agent_workers FROM authenticated';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                EXECUTE 'GRANT ALL ON public.agent_workers TO service_role';
+              END IF;
+            END IF;
+
+            IF to_regclass('public.agent_admissions') IS NOT NULL THEN
+              ALTER TABLE public.agent_admissions ENABLE ROW LEVEL SECURITY;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+                EXECUTE 'REVOKE ALL ON public.agent_admissions FROM anon';
+              END IF;
+              IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+                EXECUTE 'GRANT ALL ON public.agent_admissions TO service_role';
+              END IF;
+            END IF;
           END $$;
         `);
       dbMode = 'postgresql';

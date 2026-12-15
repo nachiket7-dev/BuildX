@@ -773,3 +773,31 @@ test('Component 6: applyBlueprintFallbacks and coerceBlueprintInput sanitize mal
   }, { skipScaffoldRegen: true });
   assert.equal(validCost.effort.cost, '$8,000');
 });
+
+test('All Postgres public tables enforce Supabase RLS and revoke anon access', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dbSrc = fs.readFileSync(path.resolve(__dirname, '../../src/lib/db.ts'), 'utf8');
+  const storeSrc = fs.readFileSync(path.resolve(__dirname, '../../src/lib/agent/store.ts'), 'utf8');
+  const queueSrc = fs.readFileSync(path.resolve(__dirname, '../../src/lib/agent/queue.ts'), 'utf8');
+
+  for (const tbl of [
+    'users',
+    'blueprints',
+    'chat_messages',
+    'model_usage',
+    'blueprint_files',
+    'blueprint_versions',
+    'llm_model_cooldowns',
+    'agent_runs',
+    'agent_jobs',
+    'agent_workers',
+    'agent_admissions',
+  ]) {
+    const combined = `${dbSrc}\n${storeSrc}\n${queueSrc}`;
+    assert.match(combined, new RegExp(`ALTER TABLE (?:public\\.)?${tbl} ENABLE ROW LEVEL SECURITY`), `${tbl} missing RLS`);
+  }
+  assert.match(storeSrc, /REVOKE ALL ON agent_runs FROM anon/);
+  assert.match(queueSrc, /REVOKE ALL ON agent_jobs, agent_workers, agent_admissions FROM anon/);
+  assert.match(dbSrc, /REVOKE ALL ON public\.llm_model_cooldowns FROM anon/);
+});
