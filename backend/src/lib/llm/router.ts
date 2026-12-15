@@ -153,9 +153,9 @@ export const PIPELINE_ROUTES: Record<PipelineStage, PipelineRoute> = {
   },
   AUTO_FIX: {
     primary: 'gemini-4-hydrogen',
-    fallback: 'flint-v1-free',
-    alternates: ['glm-4.7-flash', 'gemma-4-31b-it', 'openrouter-free'],
-    emergency: 'gemini-3.5-flash-lite',
+    fallback: 'gemini-3.5-flash-lite',
+    alternates: ['gpt-oss-120b', 'openrouter-free', 'glm-4.7-flash', 'flint-v1-free', 'gemma-4-31b-it'],
+    emergency: 'gemini-3.5-flash',
   },
   REFINEMENT: {
     primary: 'gemini-4-hydrogen',

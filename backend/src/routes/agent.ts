@@ -117,11 +117,13 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
     let activeStage = 'PLANNING';
     let activeModel = model && model !== 'pipeline' ? model : 'auto';
     let polling = false;
+    let consecutiveHeartbeatFailures = 0;
     heartbeat = setInterval(async () => {
       if (polling || run.status !== 'running') return;
       polling = true;
       try {
-        if (await touchRun(run.id)) controller.abort();
+        if (await touchRun(run.id)) controller.abort(new Error('Run cancelled by user'));
+        consecutiveHeartbeatFailures = 0;
         run.updatedAt = new Date().toISOString();
         write(res, 'pipeline_heartbeat', {
           runId: run.id,
@@ -130,7 +132,13 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
           elapsedMs: Date.now() - startedAt,
           activeModel,
         });
-      } catch { controller.abort(new Error('Run persistence unavailable')); }
+      } catch (hbErr: any) {
+        consecutiveHeartbeatFailures += 1;
+        console.warn(`[Agent] Run heartbeat persistence failed (${consecutiveHeartbeatFailures}/5):`, hbErr?.message || hbErr);
+        if (consecutiveHeartbeatFailures >= 5) {
+          controller.abort(new Error('Run persistence unavailable'));
+        }
+      }
       finally { polling = false; }
     }, 1000);
     // A browser disconnect detaches the transport. Explicit cancel stops the run.
@@ -189,7 +197,16 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
         reservedUsage = null;
       }
       run.status = controller.signal.aborted ? 'cancelled' : 'failed';
-      run.error = controller.signal.aborted ? 'Run cancelled or timed out. Saved workspace was not modified.' : error.message;
+      const abortReason = controller.signal.reason instanceof Error
+        ? controller.signal.reason.message
+        : typeof controller.signal.reason === 'string'
+          ? controller.signal.reason
+          : '';
+      run.error = controller.signal.aborted
+        ? (abortReason
+            ? `${abortReason}. Saved workspace was not modified.`
+            : 'Run cancelled or timed out. Saved workspace was not modified.')
+        : error.message;
       emit('error', { error: run.error, message: run.error, runId: run.id });
     } finally {
       clearTimeout(deadline);

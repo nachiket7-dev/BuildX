@@ -2,7 +2,7 @@ import { ChatProvider } from './chatProvider';
 
 export class GeminiProvider extends ChatProvider {
   constructor(model: string) {
-    super(model, ['GEMINI_API_KEY'], 'https://generativelanguage.googleapis.com/v1beta/openai/', 120000);
+    super(model, ['GEMINI_API_KEY'], 'https://generativelanguage.googleapis.com/v1beta/openai/', 45000);
     // Gemini 4 treats legacy sampling controls as unsupported in OpenAI-compat mode
     // and supports `xhigh` thinking_level via reasoning_effort.
     const isGemini4 = /^gemini-4-/i.test(model);

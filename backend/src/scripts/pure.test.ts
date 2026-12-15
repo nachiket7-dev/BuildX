@@ -801,3 +801,11 @@ test('All Postgres public tables enforce Supabase RLS and revoke anon access', (
   assert.match(queueSrc, /REVOKE ALL ON agent_jobs, agent_workers, agent_admissions FROM anon/);
   assert.match(dbSrc, /REVOKE ALL ON public\.llm_model_cooldowns FROM anon/);
 });
+
+test('AUTO_FIX pipeline prioritizes fast verified fallbacks and GeminiProvider bounds per-attempt timeout', async () => {
+  const { GeminiProvider } = await import('../lib/llm/gemini');
+  const provider = new GeminiProvider('gemini-4-hydrogen') as unknown as { timeout: number };
+  assert.equal(provider.timeout, 45000);
+  assert.equal(PIPELINE_ROUTES.AUTO_FIX.fallback, 'gemini-3.5-flash-lite');
+  assert.ok(PIPELINE_ROUTES.AUTO_FIX.alternates?.includes('openrouter-free'));
+});
