@@ -1764,3 +1764,73 @@ test('Component 6: blueprintExport helpers, Build Coach verify flow, Prisma sche
   assert.match(agentPageSource, /Copy JSON/);
   assert.match(agentPageSource, /Download blueprint\.json/);
 });
+
+test('Agent chat upgrades, model health fixes, and UI bug-fix regressions hold', () => {
+  const nodePath = require('node:path');
+  const { AgentMessage, AgentRunStatus, formatAgentModelName } = require('../src/components/AgentConversation.tsx');
+  const { BlueprintArtifact } = require('../src/components/landing/BlueprintArtifact.tsx');
+
+  // 1. Upgraded markdown + file:line link + code block copy + model naming
+  assert.equal(formatAgentModelName('qwen-4-35b'), 'Qwen 4 35B');
+  assert.equal(formatAgentModelName('nemotron-3.5-lightning'), 'Nemotron 3.5 Lightning');
+  assert.equal(formatAgentModelName('flint-v1-free'), 'Flint v1.1');
+  assert.equal(formatAgentModelName('auto'), 'Auto');
+
+  const richMsg = renderToStaticMarkup(
+    React.createElement(AgentMessage, {
+      onSelectFile: () => {},
+      message: {
+        role: 'assistant',
+        model: 'qwen-4-35b',
+        content: '### Changes Applied\n1. Inspect `src/App.tsx:42`\n> Preserved existing state\n```ts\nexport const ok = true;\n```',
+      },
+    }),
+  );
+  assert.match(richMsg, /agent-prose-heading--h3/);
+  assert.match(richMsg, /agent-prose-bullet--ordered/);
+  assert.match(richMsg, /agent-prose-quote/);
+  assert.match(richMsg, /agent-inline-file/);
+  assert.match(richMsg, /src\/App\.tsx:42/);
+  assert.match(richMsg, /Copy code snippet/);
+  assert.match(richMsg, /Qwen 4 35B/);
+
+  const activeStatusHtml = renderToStaticMarkup(
+    React.createElement(AgentRunStatus, {
+      stage: 'DIFF_GENERATION',
+      elapsedMs: 4200,
+      model: 'qwen-4-35b',
+      steps: ['Reading src/App.tsx', 'Applying patch to src/App.tsx'],
+      plan: 'Update layout',
+    }),
+  );
+  assert.match(activeStatusHtml, /agent-current-step/);
+  assert.match(activeStatusHtml, /Applying patch to src\/App\.tsx/);
+  assert.match(activeStatusHtml, /Qwen 4 35B/);
+
+  // 2. Interactive landing artifact code switcher buttons
+  const artifactCodeHtml = renderToStaticMarkup(
+    React.createElement(BlueprintArtifact, { view: 'code' }),
+  );
+  assert.match(artifactCodeHtml, /role="tablist" aria-label="Sample generated files"/);
+  assert.match(artifactCodeHtml, /role="tab" aria-selected="true"/);
+
+  // 3. Verify AgentPage chat upgrades, CommandPalette empty ArrowUp guard, useModel groq check, and CSS fixes
+  const srcDir = nodePath.resolve(__dirname, '../src');
+  const agentPageSrc = fs.readFileSync(nodePath.join(srcDir, 'components/AgentPage.tsx'), 'utf8');
+  assert.match(agentPageSrc, /agent-staged-banner/);
+  assert.match(agentPageSrc, /agent-error-banner/);
+  assert.match(agentPageSrc, /agent-jump-bottom/);
+  assert.match(agentPageSrc, /agent-context-file-chip/);
+
+  const paletteSrc = fs.readFileSync(nodePath.join(srcDir, 'components/CommandPalette.tsx'), 'utf8');
+  assert.match(paletteSrc, /case 'ArrowUp':[\s\S]*if \(!flatItems\.length\) return;/);
+
+  const useModelSrc = fs.readFileSync(nodePath.join(srcDir, 'hooks/useModel.tsx'), 'utf8');
+  assert.match(useModelSrc, /providerHealth\?\.groq\?\.configured/);
+  assert.match(useModelSrc, /Flint v1\.1/);
+
+  const productCss = fs.readFileSync(nodePath.join(srcDir, 'product.css'), 'utf8');
+  assert.match(productCss, /\.landing-output-rail > span:first-child/);
+  const indexCss = fs.readFileSync(nodePath.join(srcDir, 'index.css'), 'utf8');
+  assert.match(indexCss, /\.sidebar-item\s*\{[\s\S]*padding:\s*0\.5rem 2\.15rem 0\.5rem 0\.75rem/);
+});
