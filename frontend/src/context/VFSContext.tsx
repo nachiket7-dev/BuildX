@@ -518,6 +518,11 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   callbacks?.onPipelineStage?.({ stage: 'PLANNING', state: 'active', detail: payload.author });
                 } else if (event === 'agent_model_attempt') {
                   if (payload?.modelUsed) {
+                    if (payload.stage === 'INDEPENDENT_REVIEW') {
+                      callbacks?.onPipelineStage?.({ stage: 'SCHEMA_VERIFIER', state: 'active', detail: payload.modelUsed });
+                    } else if (payload.stage === 'ARCHITECT_CONSULTATION') {
+                      callbacks?.onPipelineStage?.({ stage: 'PLANNING', state: 'active', detail: payload.modelUsed });
+                    }
                     callbacks?.onTelemetry?.({
                       stage: payload.stage === 'IMPLEMENTATION' ? 'PLANNER' : payload.stage,
                       modelUsed: payload.modelUsed,
@@ -526,6 +531,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     });
                   }
                 } else if (event === 'validation') {
+                  callbacks?.onPipelineStage?.({ stage: 'SCHEMA_VERIFIER', state: payload?.status || 'active', detail: payload?.kind || 'checks' });
                   callbacks?.onThinking?.(
                     payload?.status === 'passed'
                       ? `Check passed (${payload.kind})`
@@ -534,8 +540,12 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                         : `Check ${payload?.status || 'completed'} (${payload?.kind || 'check'})`,
                   );
                 } else if (event === 'agent_plan') {
+                  callbacks?.onPipelineStage?.({ stage: 'PLANNING', state: 'active', detail: 'Plan updated' });
                   callbacks?.onPlan?.(payload.plan || []);
                 } else if (event === 'file_patch' || event === 'agent_patch') {
+                  if (payload.filePath) {
+                    callbacks?.onPipelineStage?.({ stage: 'DIFF_GENERATION', state: 'active', detail: payload.filePath });
+                  }
                   callbacks?.onPatch?.(payload);
                   if (payload.filePath && payload.content) {
                     const orig = latestFiles.current[payload.filePath] || '';
@@ -546,6 +556,9 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     }
                   }
                 } else if (event === 'staged_diff') {
+                  if (payload.path) {
+                    callbacks?.onPipelineStage?.({ stage: 'DIFF_GENERATION', state: 'active', detail: payload.path });
+                  }
                   callbacks?.onStagedDiff?.(payload);
                   if (payload.path && typeof payload.modified === 'string') {
                     stageFileDiff(payload.path, payload.modified, payload.original ?? latestFiles.current[payload.path] ?? '');

@@ -164,18 +164,19 @@ export function AgentRunHistory({
       )}
       {runs.map((run) => (
         <article
-          className="agent-message agent-message--assistant"
+          className="agent-history-card"
           key={run.id}
         >
-          <div className="agent-message-author">
-            {run.status === 'queued' && run.nextAttemptAt ? 'Waiting for AI capacity' : run.status} · {new Date(run.updatedAt).toLocaleString()}
+          <div className="agent-history-card__meta">
+            <span>{run.status === 'queued' && run.nextAttemptAt ? 'Waiting for AI capacity' : run.status}</span>
+            <time>{new Date(run.updatedAt).toLocaleString()}</time>
           </div>
           {run.status === 'queued' && run.nextAttemptAt && (
             <p className="mt-1 text-xs text-zinc-400">
               Retry scheduled for {new Date(run.nextAttemptAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}. You can leave this page and reconnect later.
             </p>
           )}
-          <p className="agent-message-content">{run.prompt.slice(0, 160)}</p>
+          <p className="agent-history-card__prompt">{run.prompt.slice(0, 160)}</p>
           {run.error && !(run.status === 'queued' && run.nextAttemptAt) && (
             <p className="mt-1.5 text-xs text-red-300" role="alert">{run.error}</p>
           )}

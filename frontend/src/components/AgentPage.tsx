@@ -41,6 +41,7 @@ import { Kbd } from './ui/Kbd';
 import { FileTypeIcon } from './ui/FileTypeIcon';
 import { ModelSelectorPill } from './ModelSelectorPill';
 import {
+  ArrowDown,
   Cpu,
   FileCode,
   Send,
@@ -59,7 +60,10 @@ import {
   FileJson,
   Layers,
   ShieldCheck,
+  Sparkles,
+  AlertTriangle,
   X,
+  Zap,
 } from './ui/icons';
 
 function computeLineStats(original: string, modified: string): { added: number; removed: number } {
@@ -269,8 +273,9 @@ export function AgentPage() {
     });
   }, [selectedFile]);
 
-  // Auto-add tab when selecting a file
-  const selectFileAndOpenTab = useCallback((file: VfsFile | string) => {
+  // Auto-add tab when selecting a file (optionally jump to line)
+  const pendingLineJumpRef = useRef<number | null>(null);
+  const selectFileAndOpenTab = useCallback((file: VfsFile | string, line?: number) => {
     const rawPath = typeof file === 'string' ? file : file.path;
     const resolved = resolveStudioPath(rawPath) || rawPath;
     setSelectedFilePath(resolved);
@@ -278,6 +283,21 @@ export function AgentPage() {
     setActiveTab((prev) => (prev === 'preview' ? 'editor' : prev));
     setSurface('code');
     openFileTab(resolved);
+    if (line && line > 0) {
+      pendingLineJumpRef.current = line;
+      setTimeout(() => {
+        const view = editorViewRef.current;
+        if (!view || pendingLineJumpRef.current !== line) return;
+        pendingLineJumpRef.current = null;
+        const clamped = Math.min(Math.max(line, 1), view.state.doc.lines);
+        const lineObj = view.state.doc.line(clamped);
+        view.dispatch({
+          selection: { anchor: lineObj.from, head: lineObj.to },
+          scrollIntoView: true,
+        });
+        view.focus();
+      }, 90);
+    }
   }, [openFileTab, resolveStudioPath]);
 
   // Subagent Telemetry State
@@ -402,10 +422,20 @@ export function AgentPage() {
   const [activePipelineStage, setActivePipelineStage] = useState<string>('INGESTION');
   const codegen = useCodeGeneration();
 
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
+  // Auto-grow chat composer textarea smoothly with text content
+  useEffect(() => {
+    const el = chatInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(160, Math.max(40, el.scrollHeight))}px`;
+  }, [prompt, isPhoneLayout, phoneSurface, surface]);
+
   // ── Global Cmd+K + Header palette event listener ──────────────────────────
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsPaletteOpen((prev) => !prev);
       }
@@ -591,6 +621,7 @@ export function AgentPage() {
         top: chatScrollRef.current.scrollHeight,
         behavior: 'auto',
       });
+      setShowScrollToBottom(false);
     } else {
       messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
@@ -608,9 +639,16 @@ export function AgentPage() {
     if (e) e.preventDefault();
     const userMessage = (overridePrompt ?? prompt).trim();
     if (!userMessage || isThinking || isSendingRef.current || vfs.isAgentExecuting || !id || !token) return;
+    if (Object.keys(vfs.stagedDiffs).length > 0) {
+      toast('Review or discard staged changes before starting another request.', 'info');
+      const firstStaged = Object.values(vfs.stagedDiffs)[0];
+      if (firstStaged?.filePath) selectFileAndOpenTab(firstStaged.filePath);
+      return;
+    }
 
     isSendingRef.current = true;
     followConversation.current = true;
+    setShowScrollToBottom(false);
     runTelemetry.current = {};
     setPlan('');
     setPipelineHeartbeat(null);
@@ -897,8 +935,23 @@ export function AgentPage() {
     toast('Proposed AI changes discarded', 'info');
   }, [activeDiff, vfs, toast]);
 
+  const handleDiscardAllDiffs = useCallback(() => {
+    vfs.clearAllDiffs();
+    toast('Proposed AI changes discarded', 'info');
+  }, [vfs, toast]);
+
+  const insertSelectedFileContext = useCallback(() => {
+    if (!selectedFile) return;
+    const tokenText = `@${selectedFile.path}`;
+    setPrompt((prev) => {
+      if (prev.includes(tokenText)) return prev;
+      return prev.trim() ? `${prev.trimEnd()} ${tokenText} ` : `${tokenText} `;
+    });
+    chatInputRef.current?.focus();
+  }, [selectedFile]);
+
   useEffect(() => {
-    if (!activeDiff) return;
+    if (!activeDiff || isPaletteOpen || blueprintDrawerOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
@@ -910,7 +963,7 @@ export function AgentPage() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeDiff, handleAcceptDiff, handleRejectDiff]);
+  }, [activeDiff, isPaletteOpen, blueprintDrawerOpen, handleAcceptDiff, handleRejectDiff]);
 
   const visibleFiles = files.filter(f => f.path !== 'preview.html');
   const previewFiles = useMemo(() => {
@@ -1105,6 +1158,17 @@ export function AgentPage() {
             ]}
             onCreateEditor={(view) => {
               editorViewRef.current = view;
+              const pendingLine = pendingLineJumpRef.current;
+              if (pendingLine && pendingLine > 0) {
+                pendingLineJumpRef.current = null;
+                const clamped = Math.min(Math.max(pendingLine, 1), view.state.doc.lines);
+                const lineObj = view.state.doc.line(clamped);
+                view.dispatch({
+                  selection: { anchor: lineObj.from, head: lineObj.to },
+                  scrollIntoView: true,
+                });
+                view.focus();
+              }
             }}
             onChange={(val) => {
               const path = selectedFile.path;
@@ -1203,57 +1267,204 @@ export function AgentPage() {
   const agentPanelContent = (
     <aside className="workspace-agent shrink-0 h-full overflow-hidden border-l border-white/10 z-10 flex flex-col min-h-0">
       <div className="agent-chat-header">
-        <div><Cpu size={15} /><strong>Cortex agent</strong></div>
+        <div>
+          <span
+            className={`agent-chat-live-dot ${isThinking ? 'is-working' : 'is-ready'}`}
+            aria-hidden="true"
+          />
+          <strong>Cortex agent</strong>
+        </div>
         <div className="agent-chat-header-controls">
           <ModelSelectorPill compact disabled={isThinking} align="right" />
           <span className="agent-chat-status">{isThinking ? 'Working' : 'Ready'}</span>
         </div>
       </div>
-      <div ref={chatScrollRef} className="agent-conversation" onScroll={(event) => { const el = event.currentTarget; followConversation.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64; }} aria-label="Conversation">
-        {id && <AgentRunHistory blueprintId={id} onResume={(runId, text) => void handleSend(undefined, text, runId)} />}
-        {messages.length === 0 && !isThinking && (
-          <div className="agent-chat-empty">
-            <span><Cpu size={22} /></span>
-            <h2>Build on your idea.</h2>
-            <p>Ask for a feature, a fix, or a second look at your code.</p>
-            <div className="agent-starter-prompts" role="group" aria-label="Suggested prompts">
-              {starterPrompts.map((suggestion) => (
-                <button
-                  key={suggestion}
-                  type="button"
-                  onClick={() => {
-                    setPrompt(suggestion);
-                    chatInputRef.current?.focus();
-                  }}
-                >
-                  {suggestion}
-                </button>
-              ))}
+
+      <div className="agent-conversation-shell">
+        <div
+          ref={chatScrollRef}
+          className="agent-conversation"
+          onScroll={(event) => {
+            const el = event.currentTarget;
+            const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+            followConversation.current = distanceFromBottom < 64;
+            setShowScrollToBottom(distanceFromBottom > 96);
+          }}
+          aria-label="Conversation"
+        >
+          {id && <AgentRunHistory blueprintId={id} onResume={(runId, text) => void handleSend(undefined, text, runId)} />}
+          {messages.length === 0 && !isThinking && (
+            <div className="agent-chat-empty">
+              <span><Sparkles size={20} /></span>
+              <h2>Build on your idea.</h2>
+              <p>Ask for a feature, debug an issue, or refine the active component.</p>
+              <div className="agent-starter-prompts" role="group" aria-label="Suggested prompts">
+                {starterPrompts.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onClick={() => {
+                      setPrompt(suggestion);
+                      chatInputRef.current?.focus();
+                    }}
+                  >
+                    <span className="truncate">{suggestion}</span>
+                    <ChevronRight size={12} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
+          {messages.map((message, index) => (
+            <AgentMessage
+              key={index}
+              message={message}
+              onSelectFile={selectFileAndOpenTab}
+            />
+          ))}
+          {isThinking && <AgentRunStatus stage={activePipelineStage} elapsedMs={pipelineHeartbeat?.elapsedMs} model={pipelineHeartbeat?.activeModel} steps={liveThinkingSteps} plan={plan} />}
+          {!isThinking && plan && <details className="agent-run-details agent-latest-plan"><summary><ChevronRight size={12} /> Latest plan</summary><pre>{plan}</pre></details>}
+          <div ref={messagesEndRef} />
+        </div>
+
+        {showScrollToBottom && (
+          <button
+            type="button"
+            className="agent-jump-bottom"
+            onClick={() => {
+              followConversation.current = true;
+              scrollToBottom();
+            }}
+            aria-label="Jump to latest message"
+          >
+            <ArrowDown size={12} aria-hidden="true" />
+            <span>Latest</span>
+          </button>
         )}
-        {messages.map((message, index) => (
-          <AgentMessage
-            key={index}
-            message={message}
-            onSelectFile={selectFileAndOpenTab}
-          />
-        ))}
-        {isThinking && <AgentRunStatus stage={activePipelineStage} elapsedMs={pipelineHeartbeat?.elapsedMs} model={pipelineHeartbeat?.activeModel} steps={liveThinkingSteps} plan={plan} />}
-        {!isThinking && plan && <details className="agent-run-details agent-latest-plan"><summary><ChevronRight size={12} /> Latest plan</summary><pre>{plan}</pre></details>}
-        <div ref={messagesEndRef} />
       </div>
+
+      {stagedDiffEntries.length > 0 && !isThinking && (
+        <div className="agent-staged-banner" role="region" aria-label="Staged AI changes awaiting review">
+          <div className="agent-staged-banner__info">
+            <GitCompare size={13} aria-hidden="true" />
+            <span>
+              <strong>{stagedDiffEntries.length}</strong> staged file{stagedDiffEntries.length > 1 ? 's' : ''} ready to review
+            </span>
+          </div>
+          <div className="agent-staged-banner__actions">
+            <button
+              type="button"
+              className="agent-staged-banner__btn"
+              onClick={() => {
+                const next = stagedDiffEntries[0];
+                if (next?.filePath) selectFileAndOpenTab(next.filePath);
+              }}
+            >
+              Review
+            </button>
+            <button
+              type="button"
+              className="agent-staged-banner__btn is-accept"
+              onClick={() => void handleAcceptAllDiffs()}
+            >
+              Accept all
+            </button>
+            <button
+              type="button"
+              className="agent-staged-banner__btn is-discard"
+              onClick={handleDiscardAllDiffs}
+            >
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
+
+      {vfs.runtimeError && stagedDiffEntries.length === 0 && !isThinking && (
+        <div className="agent-error-banner" role="status">
+          <div className="agent-error-banner__text">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span className="truncate">
+              Preview error{vfs.runtimeError.path ? ` in ${vfs.runtimeError.path.split('/').pop()}` : ''}: {vfs.runtimeError.message}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="agent-error-banner__fix"
+            onClick={() => {
+              const ctx = vfs.runtimeError!;
+              const autoFixPrompt = `Fix runtime preview error: ${ctx.message}${ctx.path ? ` in file ${ctx.path}` : ''}${ctx.line ? ` at line ${ctx.line}` : ''}`;
+              void sendMessage(undefined, autoFixPrompt);
+            }}
+          >
+            <Zap size={11} aria-hidden="true" />
+            <span>Fix</span>
+          </button>
+        </div>
+      )}
+
       <form onSubmit={handleSend} className="agent-chat-compose">
         <div className="agent-chat-input">
-          <textarea id="cortex-agent-prompt" name="prompt" ref={chatInputRef} rows={2} value={prompt} onChange={event => setPrompt(event.target.value)} aria-label="Message the project agent" placeholder={isThinking ? 'Working on your request…' : 'Ask for a change…'} disabled={isThinking}
-            onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void handleSend(event); } }} />
+          <textarea
+            id="cortex-agent-prompt"
+            name="prompt"
+            ref={chatInputRef}
+            rows={1}
+            value={prompt}
+            onChange={(event) => setPrompt(event.target.value)}
+            aria-label="Message the project agent"
+            placeholder={
+              isThinking
+                ? 'Working on your request…'
+                : stagedDiffEntries.length > 0
+                  ? 'Review or discard staged changes first…'
+                  : 'Ask agent or type @file…'
+            }
+            disabled={isThinking}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void handleSend(event);
+              }
+            }}
+          />
           {isThinking ? (
-            <button type="button" aria-label="Stop request" onClick={() => vfs.cancelAgentStream()}>Stop</button>
+            <button
+              type="button"
+              className="agent-chat-stop-btn"
+              aria-label="Stop request"
+              onClick={() => vfs.cancelAgentStream()}
+            >
+              <XCircle size={13} aria-hidden="true" />
+              <span>Stop</span>
+            </button>
           ) : (
-            <button type="submit" aria-label="Send message" disabled={!prompt.trim()}><Send size={15} /></button>
+            <button
+              type="submit"
+              aria-label="Send message"
+              disabled={!prompt.trim() || stagedDiffEntries.length > 0}
+              title={stagedDiffEntries.length > 0 ? 'Accept or discard staged changes first' : 'Send message (Enter)'}
+            >
+              <Send size={15} />
+            </button>
           )}
         </div>
-        <div className="agent-compose-hint"><span>Enter to send · Shift + Enter for a new line</span></div>
+        <div className="agent-compose-hint">
+          {selectedFile ? (
+            <button
+              type="button"
+              className="agent-context-file-chip"
+              onClick={insertSelectedFileContext}
+              title={`Insert @${selectedFile.path} into prompt`}
+            >
+              <FileTypeIcon name={selectedFile.path} size={11} />
+              <span>@{selectedFile.path.split('/').pop()}</span>
+            </button>
+          ) : (
+            <span />
+          )}
+          <span className="agent-compose-hint__kbd">Enter to send · Shift+Enter newline</span>
+        </div>
       </form>
     </aside>
   );
@@ -1292,7 +1503,7 @@ export function AgentPage() {
           )}
 
           {selectedFile && showEditorPane && (
-            <nav className="agent-breadcrumbs hidden xl:flex" aria-label="Active file breadcrumb">
+            <nav className="agent-breadcrumbs" aria-label="Active file breadcrumb">
               {selectedFile.path.split('/').map((part, idx, arr) => (
                 <span key={`${part}-${idx}`} className="agent-breadcrumbs__seg">
                   {idx > 0 && <ChevronRight size={11} aria-hidden />}
