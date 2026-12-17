@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react';
-import { Search, ChevronDown, Plus, Filter, ArrowUpRight, ArrowDownRight, Eye, Edit, Trash, FileText, Layout } from '../ui/icons';
+import { Search, ChevronDown, Filter, ArrowUpRight, ArrowDownRight, Eye, Edit, Trash, FileText, Layout, X } from '../ui/icons';
 import type { Blueprint, UiScreen, SchemaTable, SchemaColumn, ApiEndpoint } from '../../lib/types';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -318,12 +318,11 @@ function ListView({ table, screenName }: { table: SchemaTable; screenName: strin
               aria-label="Clear filter"
               className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-zinc-300 hover:text-white transition-colors"
             >
-              <Filter size={12} />
+              <X size={12} />
             </button>
           )}
-          <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-muted border border-accent/30 text-accent-hover text-xs font-semibold select-none">
-            <Plus size={12} aria-hidden />
-            <span>Add New</span>
+          <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-1 border border-default text-zinc-400 text-[11px] font-mono select-none">
+            <span>Schema view</span>
           </span>
         </div>
       </div>
@@ -434,8 +433,8 @@ function FormBooleanField({ id, label }: { id: string; label: string }) {
         }`}
       >
         <span
-          className={`absolute top-0.5 w-4 h-4 rounded-full transition-transform ${
-            enabled ? 'right-0.5 bg-accent-hover' : 'left-0.5 bg-zinc-400'
+          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full transition-transform ${
+            enabled ? 'translate-x-5 bg-accent-hover' : 'translate-x-0 bg-zinc-400'
           }`}
         />
       </button>
@@ -723,8 +722,8 @@ function SettingsRow({ label }: { label: string }) {
         }`}
       >
         <span
-          className={`absolute top-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
-            enabled ? 'left-4 bg-accent-hover' : 'left-0.5 bg-zinc-400'
+          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+            enabled ? 'translate-x-4 bg-accent-hover' : 'translate-x-0 bg-zinc-400'
           }`}
         />
       </button>
@@ -891,7 +890,7 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
           <GenericView screen={currentScreen} table={matchedTable} />
         )}
         {!currentScreen && (
-          <div className="flex items-center justify-center h-64 text-zinc-500 text-xs font-mono">
+          <div className="flex items-center justify-center h-64 text-zinc-400 text-xs font-mono">
             Select a screen to preview
           </div>
         )}

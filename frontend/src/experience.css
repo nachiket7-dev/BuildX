@@ -867,7 +867,7 @@
 }
 .blueprint-code-layout {
   display: grid;
-  grid-template-columns: 145px minmax(0, 1fr);
+  grid-template-columns: 168px minmax(0, 1fr);
   border: 1px solid #ffffff10;
   border-radius: 7px;
   overflow: hidden;
@@ -877,16 +877,29 @@
   padding: 12px 0;
   border-right: 1px solid #ffffff0c;
 }
-.blueprint-code-files > div {
+.blueprint-code-files > div,
+.blueprint-code-files > button {
+  width: 100%;
   display: flex;
+  align-items: center;
   gap: 5px;
   font: 9px/1.6 var(--font-mono);
   color: #7f7f97;
   padding: 10px;
-  overflow-wrap: anywhere;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
 }
-.blueprint-code-files > div > svg {
+.blueprint-code-files > div > svg,
+.blueprint-code-files > button > svg {
   flex-shrink: 0;
+}
+.blueprint-code-files > button:hover {
+  color: #d6d6f6;
+  background: rgba(255, 255, 255, 0.03);
 }
 .blueprint-code-files .is-selected {
   color: #bdbdf3;
@@ -1644,6 +1657,27 @@
     grid-template-columns: 1fr;
   }
   .blueprint-code-files {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 8px 12px;
+  }
+  .blueprint-code-files > button {
+    width: auto;
+    white-space: nowrap;
+    border-radius: 6px;
+    padding: 6px 9px;
+  }
+}
+@media (max-width: 900px) {
+  .blueprint-schema,
+  .blueprint-screens {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .blueprint-table + .blueprint-table:before {
     display: none;
   }
 }
@@ -1677,7 +1711,8 @@
   }
   .demo-rail-heading,
   .demo-rail-footer,
-  .demo-stage small {
+  .demo-stage small,
+  .demo-stage-state {
     display: none;
   }
   .demo-stage {
@@ -1685,6 +1720,8 @@
     gap: 7px;
     padding: 8px 2px;
     min-height: 70px;
+    min-width: 0;
+    overflow: hidden;
   }
   .demo-stage strong {
     font-size: 10px;
@@ -1958,8 +1995,8 @@
   padding: 25px;
   min-height: 250px;
   background: linear-gradient(140deg, #191920, #101014);
-  border: 1px solid #7c7cf427;
-  border-radius: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 0;
 }
 .example-blueprint-art > svg {
   position: absolute;
@@ -2145,6 +2182,10 @@
   }
 }
 @media (max-width: 480px) {
+  .blueprint-schema,
+  .blueprint-screens {
+    grid-template-columns: 1fr;
+  }
   .demo-artifact-tabs {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2284,6 +2325,7 @@
 .bx-border-beam {
   position: absolute;
   inset: 0;
+  container-type: size;
   border-radius: inherit;
   padding: var(--beam-width, 1.5px);
   pointer-events: none;
@@ -2298,7 +2340,7 @@
   position: absolute;
   top: 50%;
   left: 50%;
-  width: max(220%, var(--beam-size, 900px));
+  width: max(220%, 160cqh, var(--beam-size, 900px));
   aspect-ratio: 1;
   transform: translate(-50%, -50%) rotate(0deg);
   background: conic-gradient(
@@ -2413,6 +2455,10 @@
   .skeleton,
   .generation-received,
   .generation-stage[data-state="active"] > span,
+  .ui-modal,
+  .ui-modal-overlay,
+  .ui-menu,
+  .ui-tooltip,
   [data-vaul-drawer],
   [data-vaul-overlay] {
     animation: none !important;

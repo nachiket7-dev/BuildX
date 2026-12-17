@@ -13,6 +13,7 @@
   padding: clamp(36px, 5vw, 78px) clamp(24px, 4vw, 64px) 48px;
   position: relative;
   isolation: isolate;
+  container-type: inline-size;
 }
 .creation-studio::before {
   content: "";
@@ -484,7 +485,7 @@
 }
 .studio-api-art p {
   margin-top: 12px;
-  color: #716980;
+  color: #988eb0;
   font-size: 9px;
 }
 .studio-api-art p span {
@@ -517,7 +518,7 @@
   font: 8px var(--font-mono);
 }
 .studio-data-art i {
-  color: #635875;
+  color: #988eb0;
   font-style: normal;
 }
 .studio-data-art > b {
@@ -582,7 +583,7 @@
 }
 .studio-illustration-label {
   font: 9px var(--font-mono);
-  color: #736b80;
+  color: #9c94b2;
 }
 /* Small starting points with different architectural motifs. */
 .studio-starting-points {
@@ -903,6 +904,12 @@
     gap: 12px;
   }
 }
+@container (max-width: 860px) {
+  .studio-intro {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+}
 @media (max-width: 860px) {
   .creation-studio {
     padding: 38px 24px 36px;
@@ -928,14 +935,8 @@
     align-items: center;
     gap: 20px;
   }
-  @media (max-width: 640px) {
-    .studio-blueprint {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 16px;
-    }
-  }
   .studio-scene {
-    height: 215px;
+    height: 246px;
     overflow: hidden;
   }
   .studio-plane {
@@ -951,10 +952,10 @@
       box-shadow 0.35s;
   }
   .studio-plane--1 {
-    --plane-y: 38px;
+    --plane-y: 36px;
   }
   .studio-plane--2 {
-    --plane-y: 76px;
+    --plane-y: 72px;
   }
   .studio-wire-chart,
   .studio-dimension,
@@ -1027,6 +1028,12 @@
   }
   .studio-example-art {
     height: 54px;
+  }
+}
+@media (max-width: 640px) {
+  .studio-blueprint {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
 }
 @media (max-width: 420px) {

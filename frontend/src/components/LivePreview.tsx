@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useVFS, type RuntimeErrorPayload } from '../context/VFSContext';
 import {
   AlertCircle,
@@ -108,7 +109,8 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
   }, []);
 
   useEffect(() => {
-    if (runtimeMode !== 'fullstack' || !blueprintId) return;
+    if (runtimeMode !== 'fullstack' || !blueprintId || !isVisible) return;
+    if (serverRuntime && !serverRuntime.available) return;
     let active = true;
     const poll = () => {
       void getPreviewRuntimeStatus(blueprintId)
@@ -118,7 +120,16 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
     poll();
     const timer = setInterval(poll, 2500);
     return () => { active = false; clearInterval(timer); };
-  }, [runtimeMode, blueprintId]);
+  }, [runtimeMode, blueprintId, isVisible, serverRuntime]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
 
   // Clear runtime error whenever VFS files update
   useEffect(() => {
@@ -202,10 +213,10 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
 
   const activeViewport = VIEWPORTS.find((v) => v.id === selectedViewport) || VIEWPORTS[0];
 
-  return (
+  const previewShell = (
     <div
       className={`bx-preview-shell flex flex-col w-full h-full min-h-[420px] gap-2.5 ${
-        isFullscreen ? 'fixed inset-0 z-[180] bg-surface-0 p-4' : ''
+        isFullscreen ? 'fixed inset-0 z-[230] bg-surface-0 p-4' : ''
       }`}
     >
       {/* Top Header & Viewport Controls */}
@@ -349,7 +360,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
             aria-pressed={consoleOpen}
             onClick={() => setConsoleOpen((o) => !o)}
             aria-label="Toggle preview console"
-            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-mono border transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[10.5px] font-mono border transition-colors whitespace-nowrap shrink-0 ${
               runtimeError
                 ? 'bg-red-500/15 border-red-500/35 text-red-300'
                 : consoleOpen
@@ -379,9 +390,19 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
       </div>
 
       {enhanceError && (
-        <div className="flex items-start gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400 font-mono">
-          <AlertCircle size={14} className="shrink-0 mt-0.5" />
-          <span>{enhanceError}</span>
+        <div className="flex items-start justify-between gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-400 font-mono" role="alert">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertCircle size={14} className="shrink-0 mt-0.5" />
+            <span className="break-words">{enhanceError}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss enhance error"
+            onClick={() => setEnhanceError(null)}
+            className="text-red-300 hover:text-white p-0.5 rounded shrink-0"
+          >
+            <X size={13} />
+          </button>
         </div>
       )}
 
@@ -401,7 +422,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
           <div className="flex-1 min-w-0 flex justify-center">
             <div className="bg-black/40 rounded-lg px-3 py-0.5 text-[11px] font-mono text-zinc-300 flex items-center gap-2 min-w-0 w-full max-w-sm border border-white/5">
               <span className="text-emerald-400 shrink-0">●</span>
-              <span className="truncate">{appName || 'buildx-app'}.local.dev</span>
+              <span className="truncate">{(appName || 'buildx-app').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-|-$/g, '') || 'buildx-app'}.local.dev</span>
             </div>
           </div>
           <div className="flex items-center justify-end shrink-0">
@@ -430,13 +451,15 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                   <div className="flex items-center gap-2">
                     <span className={`w-2 h-2 rounded-full ${serverRuntime?.status === 'running' ? 'bg-emerald-400' : serverRuntime?.status === 'starting' ? 'bg-amber-400 animate-pulse' : 'bg-zinc-500'}`} />
                     <span className="font-mono text-[11px]">
-                      {serverRuntime?.status === 'running'
-                        ? `Running on ${serverRuntime.url}`
-                        : serverRuntime?.status === 'starting'
-                          ? 'Installing dependencies & starting dev server...'
-                          : serverRuntime?.available
-                            ? `Ready (${serverRuntime.mode} runner)`
-                            : 'Full-Stack Runner Not Configured'}
+                      {!serverRuntime
+                        ? 'Checking full-stack runtime status...'
+                        : serverRuntime.status === 'running'
+                          ? `Running on ${serverRuntime.url}`
+                          : serverRuntime.status === 'starting'
+                            ? 'Installing dependencies & starting dev server...'
+                            : serverRuntime.available
+                              ? `Ready (${serverRuntime.mode} runner)`
+                              : 'Full-Stack Runner Not Configured'}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -446,8 +469,14 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                         disabled={isServerBusy}
                         onClick={async () => {
                           setIsServerBusy(true);
-                          try { setServerRuntime(await stopPreviewRuntime(blueprintId)); }
-                          finally { setIsServerBusy(false); }
+                          try {
+                            setEnhanceError(null);
+                            setServerRuntime(await stopPreviewRuntime(blueprintId));
+                          } catch (err: any) {
+                            setEnhanceError(err?.message || 'Failed to stop preview server.');
+                          } finally {
+                            setIsServerBusy(false);
+                          }
                         }}
                         className="px-2.5 py-1 rounded-md bg-red-500/15 border border-red-500/35 text-red-300 hover:bg-red-500/25 text-[11px] font-semibold"
                       >
@@ -459,8 +488,14 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                         disabled={isServerBusy}
                         onClick={async () => {
                           setIsServerBusy(true);
-                          try { setServerRuntime(await startPreviewRuntime(blueprintId)); }
-                          finally { setIsServerBusy(false); }
+                          try {
+                            setEnhanceError(null);
+                            setServerRuntime(await startPreviewRuntime(blueprintId));
+                          } catch (err: any) {
+                            setEnhanceError(err?.message || 'Failed to start preview server.');
+                          } finally {
+                            setIsServerBusy(false);
+                          }
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25 text-[11px] font-semibold"
                       >
@@ -480,8 +515,10 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                 ) : (
                   <div className="flex-1 flex flex-col justify-between p-4 overflow-auto font-mono text-[11px]">
                     <div className="text-zinc-400">
-                      {serverRuntime?.reason || 'Click "Start Server" to install npm dependencies and run the full-stack app.'}
-                      {!serverRuntime?.available && (
+                      {!serverRuntime
+                        ? 'Checking server runner availability...'
+                        : serverRuntime.reason || 'Click "Start Server" to install npm dependencies and run the full-stack app.'}
+                      {serverRuntime && !serverRuntime.available && (
                         <div className="mt-3">
                           <button
                             type="button"
@@ -520,10 +557,15 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                   activeScreenId={primaryLandingScreenId || 'default'}
                 />
               </div>
-            ) : (
+            ) : vfs.isLoadingVFS ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center p-6 text-zinc-400 font-sans text-xs bg-surface-0">
                 <Loader2 size={24} className="text-accent-hover animate-spin" />
                 <p>Initializing preview workspace...</p>
+              </div>
+            ) : (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center p-6 text-zinc-400 font-sans text-xs bg-surface-0">
+                <p className="text-zinc-300 font-medium">No runnable preview files yet</p>
+                <p className="text-zinc-500 max-w-xs">Generate starter code or ask the Cortex agent to scaffold components.</p>
               </div>
             )}
           </div>
@@ -648,4 +690,9 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
       </div>
     </div>
   );
+
+  if (isFullscreen && typeof document !== 'undefined') {
+    return createPortal(previewShell, document.body);
+  }
+  return previewShell;
 };

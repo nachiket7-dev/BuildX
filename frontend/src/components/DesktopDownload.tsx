@@ -11,8 +11,13 @@ export function DesktopDownload() {
   return isDesktopApp() ? null : <WebDesktopDownload />;
 }
 
-function WebDesktopDownload() {
-  const [open, setOpen] = useState(false);
+export function DesktopDownloadModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
   const release = useQuery({
     queryKey: ['desktop-release'],
     queryFn: ({ signal }) => fetchDesktopRelease(signal),
@@ -25,11 +30,8 @@ function WebDesktopDownload() {
     { id: 'windows' as const, title: 'Windows', detail: '64-bit Intel / AMD · EXE installer' },
   ];
 
-  return <>
-    <Button onClick={() => setOpen(true)} icon={<Download size={15} />}>
-      Download Desktop
-    </Button>
-    <Modal isOpen={open} onClose={() => setOpen(false)} title="BuildX for desktop"
+  return (
+    <Modal isOpen={open} onClose={onClose} title="BuildX for desktop"
       description="Your BuildX workspace in a desktop window. Internet access is required.">
       {release.isLoading && (
         <div className="space-y-3" role="status">
@@ -71,5 +73,16 @@ function WebDesktopDownload() {
         View releases <ArrowUpRight size={14} />
       </a>
     </Modal>
+  );
+}
+
+function WebDesktopDownload() {
+  const [open, setOpen] = useState(false);
+
+  return <>
+    <Button onClick={() => setOpen(true)} icon={<Download size={15} />}>
+      Download Desktop
+    </Button>
+    <DesktopDownloadModal open={open} onClose={() => setOpen(false)} />
   </>;
 }

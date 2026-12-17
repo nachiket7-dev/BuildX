@@ -1,3 +1,4 @@
+import { SkipLink } from "./SkipLink";
 import { ScrollReveal } from "./animations/ScrollReveal";
 import { MarketingHeader } from "./MarketingHeader";
 import { PageHead } from "./PageHead";
@@ -13,11 +14,9 @@ export function HomePage({ ready = true }: { ready?: boolean }) {
         title="From idea to architecture"
         description="Explore BuildX: a connected workspace for app architecture, editable code, and previews. Start your next project in Studio."
       />
-      <a href="#main-content" className="skip-link">
-        Skip to content
-      </a>
+      <SkipLink />
       <MarketingHeader />
-      <main id="main-content">
+      <main id="main-content" tabIndex={-1}>
         <LandingHero ready={ready} />
         <MechanismSection />
         <ScrollReveal distance={14} duration={0.4}>

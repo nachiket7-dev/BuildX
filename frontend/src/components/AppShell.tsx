@@ -1,5 +1,6 @@
 import { RouteLoading } from "./ui/RouteLoading";
-import { useModel, type ModelId } from "../hooks/useModel";
+import { AVAILABLE_MODELS, useModel, type ModelId } from "../hooks/useModel";
+import { useToast } from "../hooks/useToast";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Header } from "./Header";
@@ -33,6 +34,7 @@ export function AppShell() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { setSelectedModel } = useModel();
+  const { toast } = useToast();
   const { user, authReady } = useAuth();
   const desktop = useMediaQuery("(min-width: 1024px)");
 
@@ -71,7 +73,7 @@ export function AppShell() {
   useEffect(() => {
     if (isAgentPage) return; // Agent page manages its own palette
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "k") {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setIsGlobalPaletteOpen((prev) => !prev);
       }
@@ -94,14 +96,17 @@ export function AppShell() {
             navigate("/agent");
           }
           break;
-        case "model":
+        case "model": {
+          const label = AVAILABLE_MODELS.find((m) => m.id === action.modelKey)?.label || action.modelKey;
           setSelectedModel(action.modelKey as ModelId);
+          toast(`Model switched to ${label}`, "info");
           break;
+        }
         default:
           break;
       }
     },
-    [navigate, routeId, openExport, setSelectedModel],
+    [navigate, routeId, openExport, setSelectedModel, toast],
   );
 
   return (

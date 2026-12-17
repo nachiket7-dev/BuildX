@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { BuildXLiveEngine } from "./preview/BuildXLiveEngine";
 import { getAuthHeaders } from "../lib/api";
+import { Loader2 } from "./ui/icons";
 
 export default function StandalonePreview() {
   const { id } = useParams();
@@ -13,7 +14,9 @@ export default function StandalonePreview() {
     revision: string;
   } | null>(null);
   const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
   useEffect(() => {
+    setError("");
     const controller = new AbortController();
     void fetch(
       `${import.meta.env.VITE_API_URL ?? ""}/api/blueprint/${id}/preview/source?token=${encodeURIComponent(token)}`,
@@ -29,7 +32,7 @@ export default function StandalonePreview() {
         if (!controller.signal.aborted) setError(err.message);
       });
     return () => controller.abort();
-  }, [id, token]);
+  }, [id, token, reloadNonce]);
   return (
     <main className="h-[100dvh] flex flex-col bg-surface-0 text-white">
       <header className="flex items-center justify-between gap-3 px-5 py-3 border-b border-default bg-bg-surface/95 backdrop-blur-xl shrink-0">
@@ -51,19 +54,22 @@ export default function StandalonePreview() {
             <p className="text-sm text-red-300 font-sans">{error}</p>
             <button
               type="button"
-              onClick={() => window.location.reload()}
+              onClick={() => setReloadNonce((n) => n + 1)}
               className="ui-button ui-button--secondary ui-button--sm"
             >
               Reload preview
             </button>
           </div>
         </div>
+      ) : snapshot ? (
+        <div className="flex-1 min-h-0 flex flex-col">
+          <BuildXLiveEngine files={snapshot.files} appName={snapshot.appName} />
+        </div>
       ) : (
-        snapshot && (
-          <div className="flex-1 min-h-0 flex flex-col">
-            <BuildXLiveEngine files={snapshot.files} appName={snapshot.appName} />
-          </div>
-        )
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-zinc-400 font-sans text-xs" role="status">
+          <Loader2 size={22} className="text-accent-hover animate-spin" aria-hidden />
+          <span>Loading saved preview…</span>
+        </div>
       )}
     </main>
   );

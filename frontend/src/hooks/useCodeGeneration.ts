@@ -59,7 +59,7 @@ export function useCodeGeneration() {
     setFiles({});
   }, []);
 
-  const generateCode = useCallback(async (blueprintId: string, model?: string) => {
+  const generateCode = useCallback(async (blueprintId: string, model?: string): Promise<boolean> => {
     detach();
     lastRequestRef.current = { blueprintId, model };
     const generation = ++operationGenRef.current;
@@ -101,7 +101,7 @@ export function useCodeGeneration() {
         for(const [path,diff] of Object.entries(result.stagedDiffs))latestVfs.current.stageFileDiff(path,diff.modified,diff.original);
         setFiles(Object.fromEntries(Object.entries(result.stagedDiffs).map(([path,diff])=>[path,diff.modified])));
         setProgress(prev=>({...prev,status:'review',activeStage:null,currentFilePath:'Candidate ready — review changes before accepting',totalFiles:Object.keys(result.stagedDiffs).length}));
-        setIsGenerating(false);queued.current=null;return;
+        setIsGenerating(false);queued.current=null;return true;
       }
       const stream = generateCodeStream(blueprintId, model, controller.signal);
 
@@ -276,8 +276,9 @@ export function useCodeGeneration() {
       if (!sawDone && !controller.signal.aborted && generation === operationGenRef.current) {
         throw new Error(pipelineFailure?.message || 'Code generation stream closed before completing.');
       }
+      return Boolean(sawDone && !controller.signal.aborted);
     } catch (err: any) {
-      if (err.name === 'AbortError') return;
+      if (err.name === 'AbortError') return false;
       console.error('[useCodeGeneration] Error:', err);
       setProgress(prev => ({
         ...prev,
@@ -288,6 +289,7 @@ export function useCodeGeneration() {
         failureStage: pipelineFailure?.stage,
       }));
       setIsGenerating(false);
+      return false;
     }
   }, [detach]);
 

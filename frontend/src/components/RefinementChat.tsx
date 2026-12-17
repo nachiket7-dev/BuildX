@@ -283,7 +283,7 @@ export function RefinementChat({
               focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 100);
             }
           }}
-          className="flex-1 flex items-center justify-between gap-3 text-left group cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-accent rounded-md"
+          className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left group cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-accent rounded-md"
           aria-expanded={isExpanded}
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -486,11 +486,11 @@ export function RefinementChat({
               whileTap={{ scale: 0.98 }}
               type="submit"
               disabled={!input.trim() || isRefining}
-              className="bg-accent hover:bg-accent-hover text-[#0A0A0B] font-sans text-xs font-semibold px-3.5 py-2 min-h-[36px] rounded-lg transition-all shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
+              className="bg-accent hover:bg-accent-hover text-primary-foreground font-sans text-xs font-semibold px-3.5 py-2 min-h-[36px] rounded-lg transition-all shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
               aria-label={isRefining ? "Refining" : "Send refinement"}
             >
               {isRefining ? (
-                <span className="w-3.5 h-3.5 border-2 border-[#0A0A0B]/30 border-t-[#0A0A0B] rounded-full animate-spin" />
+                <span className="ui-spinner" aria-hidden />
               ) : (
                 <>
                   <span>Send</span>

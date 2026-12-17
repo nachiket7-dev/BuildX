@@ -53,13 +53,29 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [sidebarError, setSidebarError] = useState('');
   const [filterQuery, setFilterQuery] = useState('');
   const editRef = useRef<HTMLInputElement>(null);
+  const renamingRef = useRef(false);
+  const cancelEditRef = useRef(false);
 
   const currentId = location.pathname.match(/\/(?:blueprint|agent)\/([^/]+)/)?.[1] || null;
 
   async function handleRename(id: string) {
-    if (!editTitle.trim() || !token) return;
+    if (cancelEditRef.current) {
+      cancelEditRef.current = false;
+      setEditingId(null);
+      return;
+    }
+    const trimmed = editTitle.trim();
+    if (!trimmed || !token) {
+      setEditingId(null);
+      return;
+    }
+    if (renamingRef.current) return;
+    renamingRef.current = true;
+    setSidebarError('');
     try {
       const BASE_URL = import.meta.env.VITE_API_URL ?? '';
       const res = await fetch(`${BASE_URL}/api/auth/blueprint/${id}/rename`, {
@@ -68,39 +84,44 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ title: editTitle.trim() }),
+        body: JSON.stringify({ title: trimmed }),
       });
-      if (res.ok) {
-        await invalidateBlueprintQueries(queryClient);
-      }
-    } catch {
-      // silent
+      if (!res.ok) throw new Error('Could not rename project');
+      await invalidateBlueprintQueries(queryClient);
+    } catch (err) {
+      setSidebarError(err instanceof Error ? err.message : 'Rename failed');
+    } finally {
+      renamingRef.current = false;
+      setEditingId(null);
     }
-    setEditingId(null);
   }
 
   async function handleDelete(id: string) {
     if (!token) return;
+    setSidebarError('');
     try {
       const BASE_URL = import.meta.env.VITE_API_URL ?? '';
       const res = await fetch(`${BASE_URL}/api/auth/blueprint/${id}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) {
-        await invalidateBlueprintQueries(queryClient);
-        if (currentId === id) navigate('/create?new=1');
-      }
-    } catch {
-      // silent
+      if (!res.ok) throw new Error('Could not delete project');
+      await invalidateBlueprintQueries(queryClient);
+      if (currentId === id) navigate('/create?new=1');
+    } catch (err) {
+      setSidebarError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setConfirmDeleteId(null);
+      setMenuId(null);
     }
-    setMenuId(null);
   }
 
   function startEditing(item: SidebarItem) {
+    cancelEditRef.current = false;
     setEditingId(item.id);
     setEditTitle(item.appName || item.idea);
     setMenuId(null);
+    setConfirmDeleteId(null);
     setTimeout(() => editRef.current?.focus(), 50);
   }
 
@@ -152,7 +173,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         {/* Header */}
         <div className="sidebar-panel__header">
           <div className="flex items-center justify-between mb-3">
-            <span className="font-sans text-xs uppercase tracking-widest text-neutral-500">
+            <span className="font-sans text-xs uppercase tracking-widest text-zinc-400">
               Your work
             </span>
             {items.length > 0 && (
@@ -191,6 +212,14 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
         {/* Blueprint list */}
         <div className="sidebar-panel__list flex-1 overflow-y-auto">
+          {sidebarError && (
+            <div role="alert" className="mx-2 mb-2 px-2.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-[11px] text-red-300 flex items-center justify-between gap-2">
+              <span className="truncate">{sidebarError}</span>
+              <button type="button" onClick={() => setSidebarError('')} className="text-red-200 hover:text-white underline shrink-0">
+                Dismiss
+              </button>
+            </div>
+          )}
           {loading && items.length === 0 && <SidebarSkeleton />}
 
           {!loading && items.length === 0 && (
@@ -225,7 +254,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
                 {groupItems.map((item, groupIdx) => {
                   const flatIdx = flatStartIdx + groupIdx;
-                  const isNearBottom = items.length > 3 && flatIdx >= items.length - 2;
+                  const isNearBottom = visibleItems.length > 3 && flatIdx >= visibleItems.length - 2;
                   const isActive = currentId === item.id;
                   const title = item.appName || item.idea.slice(0, 40);
 
@@ -235,7 +264,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
-                            handleRename(item.id);
+                            void handleRename(item.id);
                           }}
                           className="py-0.5"
                         >
@@ -244,9 +273,12 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                             aria-label="Rename project"
                             value={editTitle}
                             onChange={(e) => setEditTitle(e.target.value)}
-                            onBlur={() => handleRename(item.id)}
+                            onBlur={() => void handleRename(item.id)}
                             onKeyDown={(e) => {
-                              if (e.key === 'Escape') setEditingId(null);
+                              if (e.key === 'Escape') {
+                                cancelEditRef.current = true;
+                                setEditingId(null);
+                              }
                             }}
                             className="sidebar-rename-input font-sans text-xs"
                           />
@@ -277,6 +309,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                             aria-haspopup="menu"
                             onClick={(e) => {
                               e.stopPropagation();
+                              setConfirmDeleteId(null);
                               setMenuId(menuId === item.id ? null : item.id);
                             }}
                           >
@@ -287,12 +320,15 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
                       {menuId === item.id && (
                         <>
-                          <div className="fixed inset-0 z-10" onClick={() => setMenuId(null)} />
+                          <div className="fixed inset-0 z-10" onClick={() => { setMenuId(null); setConfirmDeleteId(null); }} />
                           <div
                             role="menu"
                             aria-label={`Actions for ${title}`}
                             onKeyDown={(e) => {
-                              if (e.key === 'Escape') setMenuId(null);
+                              if (e.key === 'Escape') {
+                                setMenuId(null);
+                                setConfirmDeleteId(null);
+                              }
                             }}
                             className={`sidebar-context-menu ${isNearBottom ? 'sidebar-context-menu--up' : ''}`}
                           >
@@ -305,15 +341,27 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                               <Pencil size={13} aria-hidden />
                               Rename
                             </button>
-                            <button
-                              type="button"
-                              role="menuitem"
-                              onClick={() => handleDelete(item.id)}
-                              className="sidebar-context-menu__item sidebar-context-menu__item--danger font-sans text-xs"
-                            >
-                              <Trash2 size={13} aria-hidden />
-                              Delete
-                            </button>
+                            {confirmDeleteId === item.id ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => void handleDelete(item.id)}
+                                className="sidebar-context-menu__item sidebar-context-menu__item--danger font-sans text-xs font-semibold"
+                              >
+                                <Trash2 size={13} aria-hidden />
+                                Confirm delete?
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => setConfirmDeleteId(item.id)}
+                                className="sidebar-context-menu__item sidebar-context-menu__item--danger font-sans text-xs"
+                              >
+                                <Trash2 size={13} aria-hidden />
+                                Delete
+                              </button>
+                            )}
                           </div>
                         </>
                       )}
@@ -327,26 +375,15 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
         {/* User footer */}
         <div className="sidebar-panel__footer">
-          {user ? (
-            <>
-              <div className="sidebar-user-avatar font-sans">{user.name.charAt(0).toUpperCase()}</div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-medium truncate font-sans" style={{ color: 'var(--text)' }}>
-                  {user.name}
-                </p>
-                <p className="font-sans text-[10px] truncate tracking-tight" style={{ color: 'var(--text3)' }}>
-                  {items.length} blueprint{items.length !== 1 ? 's' : ''}
-                </p>
-              </div>
-            </>
-          ) : (
-            <button
-              onClick={() => navigate('/login')}
-              className="w-full py-2 px-3 rounded-lg border border-purple-500/20 bg-purple-500/10 text-purple-300 text-xs font-medium font-sans hover:bg-purple-500/20 hover:text-white transition-colors"
-            >
-              Sign In
-            </button>
-          )}
+          <div className="sidebar-user-avatar font-sans">{user.name.charAt(0).toUpperCase()}</div>
+          <div className="flex-1 min-w-0">
+            <p className="text-xs font-medium truncate font-sans" style={{ color: 'var(--text)' }}>
+              {user.name}
+            </p>
+            <p className="font-sans text-[10px] truncate tracking-tight" style={{ color: 'var(--text3)' }}>
+              {items.length} blueprint{items.length !== 1 ? 's' : ''}
+            </p>
+          </div>
         </div>
     </>;
   return desktop ? <aside className={`sidebar-panel ${isOpen ? 'sidebar-panel--open' : ''}`} aria-label="Project history" aria-hidden={!isOpen} ref={(element) => { if (element) element.inert = !isOpen; }}>{content}</aside> : <Modal isOpen={isOpen} onClose={onToggle} title="Your projects" size="sm"><div className="mobile-project-history">{content}</div></Modal>;

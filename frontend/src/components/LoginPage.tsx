@@ -160,6 +160,7 @@ export function LoginPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 minLength={tab === "signup" ? 8 : undefined}
+                helperText={tab === "signup" ? "Use at least 8 characters." : undefined}
                 required
                 disabled={isLoading}
                 endAdornment={

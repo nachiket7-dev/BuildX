@@ -7,7 +7,7 @@ export const AVAILABLE_MODELS = [
   { id: 'gemini-4-hydrogen',     label: 'Gemini 4 Hydrogen',     badge: 'Free · Recommended',        provider: 'gemini' as const },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'Free · High Quota',         provider: 'gemini' as const },
   { id: 'gemma-4-31b-it',        label: 'Gemma 4 31B',           badge: 'Free · Open Weights',       provider: 'gemini' as const },
-  { id: 'flint-v1-free',         label: 'Flint v1.0',            badge: 'OpenRouter · Coding Free',  provider: 'openrouter' as const },
+  { id: 'flint-v1-free',         label: 'Flint v1.1',            badge: 'OpenRouter · Coding Free',  provider: 'openrouter' as const },
   { id: 'glm-4.7-flash',         label: 'GLM 4.7 Flash',         badge: 'Z.ai · Free',               provider: 'zai' as const },
   { id: 'gpt-oss-120b',          label: 'GPT-OSS 120B',          badge: 'Groq · Fast & Compact',     provider: 'groq' as const },
 ] as const;
@@ -89,6 +89,7 @@ export function ModelProvider({ children }: { children: ReactNode }) {
         providerHealth?.gemini?.configured ||
         providerHealth?.openrouter?.configured ||
         providerHealth?.zai?.configured ||
+        providerHealth?.groq?.configured ||
         providerHealth?.nvidia?.configured ||
         providerHealth?.custom?.configured
       );

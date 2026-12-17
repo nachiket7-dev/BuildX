@@ -363,7 +363,7 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                             {task.phase}
                           </span>
                         )}
-                        <h4 className="text-sm font-semibold text-white truncate">
+                        <h4 className="text-sm font-semibold text-white truncate" title={task.title}>
                           {task.title}
                         </h4>
                       </div>
@@ -1039,7 +1039,8 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
       const authFlag = selectedEndpoint.auth
         ? ` \\\n  -H "Authorization: Bearer $TOKEN"`
         : "";
-      const dataFlag = hasBody ? ` \\\n  -d '${bodyJson.replace(/\s+/g, " ")}'` : "";
+      const safeBody = bodyJson.replace(/\s+/g, " ").replace(/'/g, "'\\''");
+      const dataFlag = hasBody ? ` \\\n  -d '${safeBody}'` : "";
       return `curl -X ${selectedEndpoint.method} "${url}" \\\n  -H "Content-Type: application/json"${authFlag}${dataFlag}`;
     }
     return `const res = await fetch("${url}", {\n  method: "${selectedEndpoint.method}",\n  headers: ${headersJson.replace(/\n/g, "\n  ")}${
@@ -1367,12 +1368,16 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
 export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
   const review = useMemo(() => analyzeBlueprintSecurity(blueprint), [blueprint]);
   const [copiedRls, setCopiedRls] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
+
+  useEffect(() => () => clearTimeout(copyTimerRef.current), []);
 
   const handleCopyRls = () => {
     if (!review.rlsSql || !navigator?.clipboard) return;
     void navigator.clipboard.writeText(review.rlsSql).then(() => {
       setCopiedRls(true);
-      setTimeout(() => setCopiedRls(false), 1800);
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedRls(false), 1800);
     }).catch(() => {});
   };
 
@@ -1412,7 +1417,13 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="font-semibold">{w.title}</strong>
-                  <span className="px-2 py-0.5 rounded font-mono text-[10px] uppercase border border-current/30">
+                  <span
+                    className={`px-2 py-0.5 rounded font-mono text-[10px] uppercase border ${
+                      w.severity === "high"
+                        ? "border-red-400/35 text-red-300"
+                        : "border-amber-400/35 text-amber-300"
+                    }`}
+                  >
                     {w.severity}
                   </span>
                 </div>
@@ -1633,19 +1644,19 @@ export function HealthPanel({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
                   <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-500 block mb-1">Endpoints</span>
+                    <span className="text-zinc-400 block mb-1">Endpoints</span>
                     <span className="text-sky-300">
                       {link.endpoints.length ? link.endpoints.join(", ") : "None matched"}
                     </span>
                   </div>
                   <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-500 block mb-1">Tables</span>
+                    <span className="text-zinc-400 block mb-1">Tables</span>
                     <span className="text-emerald-300">
                       {link.tables.length ? link.tables.join(", ") : "None matched"}
                     </span>
                   </div>
                   <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-500 block mb-1">Screens</span>
+                    <span className="text-zinc-400 block mb-1">Screens</span>
                     <span className="text-indigo-300">
                       {link.screens.length ? link.screens.join(", ") : "None matched"}
                     </span>
@@ -1729,7 +1740,7 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
             <h3>{screen.name}</h3>
             <p>Interface components</p>
             <ul>
-              {screen.components
+              {(screen.components || "")
                 .split(",")
                 .filter((c) => c.trim())
                 .map((c, i) => (
@@ -2067,17 +2078,18 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
         </span>
         <div className="effort-scope-counts">
           <span>
-            <NumberFlow value={tablesCount} /> tables
+            <NumberFlow value={tablesCount} /> {tablesCount === 1 ? "table" : "tables"}
           </span>
           <span>
-            <NumberFlow value={routesCount} /> endpoints
+            <NumberFlow value={routesCount} /> {routesCount === 1 ? "endpoint" : "endpoints"}
           </span>
           <span>
-            <NumberFlow value={screensCount} /> screens
+            <NumberFlow value={screensCount} /> {screensCount === 1 ? "screen" : "screens"}
           </span>
           {tasks.length > 0 && (
             <span>
-              <NumberFlow value={tasks.length} /> tasks{totalTaskHours > 0 ? ` (~${Math.round(totalTaskHours)}h)` : ""}
+              <NumberFlow value={tasks.length} /> {tasks.length === 1 ? "task" : "tasks"}
+              {totalTaskHours > 0 ? ` (~${Math.round(totalTaskHours)}h)` : ""}
             </span>
           )}
         </div>

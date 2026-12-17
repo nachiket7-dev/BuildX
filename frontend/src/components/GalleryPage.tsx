@@ -17,7 +17,6 @@ function ProjectMap({ item }: { item: BlueprintListItem }) {
   return (
     <div
       className="project-map"
-      role="region"
       aria-label="Architecture summary"
     >
       <Constellation
@@ -178,7 +177,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   };
 
   return (
-    <div className="project-gallery page-grid">
+    <main id="main-content" tabIndex={-1} className="project-gallery page-grid">
       <PageHead
         title={isPersonal ? "My projects — BuildX" : "Project gallery — BuildX"}
         description="Explore application blueprints, data models, and screen plans made with BuildX."
@@ -352,6 +351,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
                     key={item.id}
                     onMouseMove={(e) => {
                       if (reducedMotion) return;
+                      if (typeof window !== "undefined" && !window.matchMedia?.("(hover: hover) and (pointer: fine)")?.matches) return;
                       const rect = e.currentTarget.getBoundingClientRect();
                       if (rect.width <= 0 || rect.height <= 0) return;
                       e.currentTarget.style.setProperty("--card-spot-x", `${e.clientX - rect.left}px`);
@@ -439,7 +439,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
                   if (!user) {
                     setPreviewItem(null);
                     toast("Sign in to fork blueprints into your workspace.", "info");
-                    navigate("/auth");
+                    navigate("/login", { state: { from: "/gallery" } });
                     return;
                   }
                   setForking(true);
@@ -474,6 +474,6 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
           </div>
         )}
       </Modal>
-    </div>
+    </main>
   );
 }

@@ -145,8 +145,8 @@ export const MODEL_ITEMS: CommandItem[] = AVAILABLE_MODELS.map((m) => ({
   id: `model-${m.id}`,
   label: `Switch to ${m.label}`,
   description: m.provider === 'auto'
-    ? 'Use the configured free-tier stage route'
-    : `${MODEL_PROVIDER_LABELS[m.provider] || m.provider} — ${m.badge}`,
+    ? 'Use the configured task-based stage route'
+    : `${MODEL_PROVIDER_LABELS[m.provider] || m.provider} (${m.badge})`,
   category: 'model' as const,
   icon: <Cpu size={14} className="text-blue-400" />,
   action: { type: 'model', modelKey: m.id } as const,
@@ -333,7 +333,11 @@ export function CommandPalette({
 
   // Clamp index when list changes
   useEffect(() => {
-    setSelectedIndex((prev) => Math.min(prev, Math.max(0, flatItems.length - 1)));
+    setSelectedIndex((prev) => {
+      if (!flatItems.length) return 0;
+      const safe = Number.isNaN(prev) ? 0 : prev;
+      return Math.min(safe, flatItems.length - 1);
+    });
   }, [flatItems.length]);
 
   const handleSelect = useCallback(
@@ -349,11 +353,13 @@ export function CommandPalette({
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault();
-          setSelectedIndex((prev) => (prev + 1) % Math.max(1, flatItems.length));
+          if (!flatItems.length) return;
+          setSelectedIndex((prev) => ((Number.isNaN(prev) ? -1 : prev) + 1) % flatItems.length);
           break;
         case 'ArrowUp':
           e.preventDefault();
-          setSelectedIndex((prev) => (prev - 1 + flatItems.length) % Math.max(1, flatItems.length));
+          if (!flatItems.length) return;
+          setSelectedIndex((prev) => ((Number.isNaN(prev) ? 0 : prev) - 1 + flatItems.length) % flatItems.length);
           break;
         case 'Enter':
           e.preventDefault();
@@ -381,7 +387,7 @@ export function CommandPalette({
           <input
             aria-label="Search quick actions"
             role="combobox"
-            aria-expanded="true"
+            aria-expanded={flatItems.length > 0}
             aria-controls="command-results"
             aria-activedescendant={flatItems[selectedIndex] ? `command-${selectedIndex}` : undefined}
             ref={inputRef}

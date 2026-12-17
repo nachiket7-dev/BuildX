@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Check,
   Database,
@@ -49,6 +50,10 @@ function renderHighlightedLine(line: string) {
 }
 
 export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
+  const codeFiles = Object.keys(bp.code.files) as Array<keyof typeof bp.code.files>;
+  const [selectedCodeFile, setSelectedCodeFile] = useState<keyof typeof bp.code.files>(
+    codeFiles[0] || "src/pages/Links.tsx",
+  );
   if (view === "schema")
     return (
       <div className="blueprint-schema">
@@ -146,26 +151,37 @@ export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
         </p>
       </div>
     );
-  if (view === "code")
+  if (view === "code") {
+    const activeCode = bp.code.files[selectedCodeFile] || bp.code.files["src/pages/Links.tsx"];
     return (
       <div className="blueprint-code-layout">
-        <div className="blueprint-code-files">
-          {Object.keys(bp.code.files).map((file, i) => (
-            <div className={i === 0 ? "is-selected" : ""} key={file}>
-              <FileCode2 size={14} />
-              <span>{file}</span>
-            </div>
-          ))}
+        <div className="blueprint-code-files" role="tablist" aria-label="Sample generated files">
+          {codeFiles.map((file) => {
+            const isSelected = file === selectedCodeFile;
+            return (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setSelectedCodeFile(file)}
+                className={isSelected ? "is-selected" : ""}
+                key={file}
+              >
+                <FileCode2 size={14} />
+                <span>{file}</span>
+              </button>
+            );
+          })}
         </div>
         <div className="blueprint-code-content">
           <span>
-            src/pages/Links.tsx <small>EXCERPT</small>
+            {selectedCodeFile} <small>EXCERPT</small>
           </span>
           <pre>
-            {bp.code.files["src/pages/Links.tsx"].split("\n").map((line, i) => (
+            {activeCode.split("\n").map((line, i) => (
               <div
                 className="artifact-enter"
-                key={i}
+                key={`${selectedCodeFile}-${i}`}
                 style={{ animationDelay: `${i * 45}ms` }}
               >
                 <b>{String(i + 1).padStart(2, "0")}</b>
@@ -176,6 +192,7 @@ export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
         </div>
       </div>
     );
+  }
   if (view === "architecture")
     return (
       <div className="blueprint-architecture">

@@ -36,7 +36,10 @@ export function MarketingHeader() {
             <button
               type="button"
               className="ui-icon-button marketing-menu-toggle"
-              onClick={() => setOpen(true)}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setOpen(true);
+              }}
               aria-label="Open navigation"
               aria-expanded={open}
             >

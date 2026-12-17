@@ -102,9 +102,12 @@ export function BlueprintOutput({
     if (!scroll || !anchor) return;
     // Keep the new section heading below its sticky navigation after a deep scroll.
     const offset = anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-    scroll.scrollTop = Math.max(0, scroll.scrollTop + offset);
+    if (offset < 0) {
+      scroll.scrollTop = Math.max(0, scroll.scrollTop + offset);
+    }
   }, [activeTab]);
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [exportingGithub, setExportingGithub] = useState(false);
@@ -212,7 +215,10 @@ export function BlueprintOutput({
 
       const response = await fetch(url, {
         method: "POST",
-        headers: getAuthHeaders(),
+        headers: {
+          ...(blueprintId ? {} : { "Content-Type": "application/json" }),
+          ...getAuthHeaders(),
+        },
         body: blueprintId ? undefined : JSON.stringify(blueprint),
       });
 
@@ -281,7 +287,7 @@ export function BlueprintOutput({
           data.message || "Successfully exported blueprint to GitHub!",
           "success",
         );
-        window.open(data.repoUrl, "_blank");
+        window.open(data.repoUrl, "_blank", "noopener,noreferrer");
         if (onBlueprintUpdate) {
           onBlueprintUpdate({ ...blueprint, githubUrl: data.repoUrl });
         }
@@ -390,6 +396,7 @@ export function BlueprintOutput({
 
   useEffect(() => {
     return () => {
+      clearTimeout(copyTimerRef.current);
       regenAbortRef.current?.abort();
     };
   }, []);
@@ -402,7 +409,8 @@ export function BlueprintOutput({
       .then(() => {
         setCopied(true);
         toast("Share link copied to clipboard", "success");
-        setTimeout(() => setCopied(false), 2000);
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
       })
       .catch(() => {
         window.prompt("Copy this link:", url);
@@ -502,9 +510,15 @@ export function BlueprintOutput({
             <h1 id="blueprint-title">{blueprint.appName}</h1>
             <p>{blueprint.description}</p>
             <div className="blueprint-facts">
-              <span>{blueprint.schema?.length ?? 0} tables</span>
-              <span>{blueprint.endpoints?.length ?? 0} endpoints</span>
-              <span>{blueprint.screens?.length ?? 0} screens</span>
+              <span>
+                {blueprint.schema?.length ?? 0} {(blueprint.schema?.length ?? 0) === 1 ? "table" : "tables"}
+              </span>
+              <span>
+                {blueprint.endpoints?.length ?? 0} {(blueprint.endpoints?.length ?? 0) === 1 ? "endpoint" : "endpoints"}
+              </span>
+              <span>
+                {blueprint.screens?.length ?? 0} {(blueprint.screens?.length ?? 0) === 1 ? "screen" : "screens"}
+              </span>
               <span
                 className={`bp-meta--complexity-${
                   (blueprint.complexity || "medium").toLowerCase().includes("low")
@@ -519,7 +533,7 @@ export function BlueprintOutput({
               <button
                 type="button"
                 onClick={() => setActiveTab("health")}
-                className="underline decoration-dotted underline-offset-4 hover:text-white transition-colors"
+                className="blueprint-fact-pill hover:border-accent/45 hover:text-white transition-colors"
                 title="View blueprint consistency & traceability"
               >
                 {consistencyReport.healthScore}% health
@@ -550,8 +564,12 @@ export function BlueprintOutput({
                 className="bp-action bp-action--accent"
                 disabled={codegen.isGenerating}
                 onClick={() => {
-                  void codegen.generateCode(blueprintId, effectiveModel).then(() => {
-                    toast("Application code generated — open workspace to review", "success");
+                  void codegen.generateCode(blueprintId, effectiveModel).then((ok) => {
+                    if (ok) {
+                      toast("Application code generated — open workspace to review", "success");
+                    } else if (codegen.progress.error) {
+                      toast(codegen.progress.error, "error");
+                    }
                   }).catch((err: unknown) => {
                     toast(err instanceof Error ? err.message : "Code generation failed", "error");
                   });
@@ -559,9 +577,11 @@ export function BlueprintOutput({
                 aria-label="Generate application code"
               >
                 <Code2 size={15} />{" "}
-                {codegen.isGenerating
-                  ? (codegen.progress.currentFilePath || "Generating code…")
-                  : "Generate app code"}
+                <span className="truncate max-w-[200px]">
+                  {codegen.isGenerating
+                    ? (codegen.progress.currentFilePath || "Generating code…")
+                    : "Generate app code"}
+                </span>
               </button>
             )}
             {blueprintId && !isOwner && (

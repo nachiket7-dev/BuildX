@@ -19,7 +19,8 @@
   max-width: 76ch;
   line-height: 1.65;
 }
-.blueprint-facts span {
+.blueprint-facts span,
+.blueprint-facts .blueprint-fact-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -430,6 +431,7 @@
 .refine-chat-dock .refine-chat {
   padding: 0;
   border-radius: 14px;
+  overflow: hidden;
   background: rgba(19, 19, 26, 0.84);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
@@ -445,7 +447,7 @@
     0 -8px 30px rgba(0, 0, 0, 0.52);
 }
 .refine-chat-dock .refine-chat > .flex {
-  border-radius: 14px;
+  border-radius: 0;
 }
 .refine-chat-spacer {
   height: 0;
@@ -459,7 +461,8 @@
 .bp-actions {
   gap: 8px;
 }
-.bp-actions .bp-action {
+.bp-actions .bp-action,
+.bp-actions .ui-button {
   min-height: 36px;
   border-radius: 8px;
   font-size: 12px;
@@ -674,8 +677,8 @@
 }
 .blueprint-content .mermaid-scroll {
   width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  max-height: 540px;
+  overflow: auto;
   padding: 4px 2px 8px;
 }
 .blueprint-content .mermaid-canvas {
@@ -685,6 +688,7 @@
 }
 .blueprint-content .mermaid-container svg {
   display: block;
+  width: 100%;
   max-width: 100%;
   height: auto;
   margin: 0 auto;
@@ -895,7 +899,8 @@
     mask-image: none;
     -webkit-mask-image: none;
   }
-  .bp-actions .bp-action {
+  .bp-actions .bp-action,
+  .bp-actions .ui-button {
     min-height: 44px;
   }
   .api-sandbox-card--active {
@@ -1280,6 +1285,11 @@
   flex: 1;
   border-radius: 2px 2px 0 0;
   background: linear-gradient(180deg, #38bdf8, rgba(124, 124, 244, 0.4));
+}
+.ui-mini-wireframe__dash {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .ui-mini-wireframe__form {
   display: flex;

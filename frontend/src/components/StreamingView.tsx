@@ -197,7 +197,7 @@ export function StreamingView({
                   transition={{ duration: reducedMotion ? 0 : 0.22, delay: i * 0.04 }}
                 >
                   <strong>{table.table}</strong>
-                  <small>{table.columns.length} fields</small>
+                  <small>{(table.columns || []).length} fields</small>
                 </motion.div>
               ))
             ) : (

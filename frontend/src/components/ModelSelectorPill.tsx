@@ -43,8 +43,9 @@ export function ModelSelectorPill({
     const statusSuffix = unconfiguredConfirmed ? " (Key needed)" : "";
 
     return {
-      label: `${model.label} · ${model.badge}${statusSuffix}`,
+      label: `${model.label} (${model.badge})${statusSuffix}`,
       icon,
+      disabled: unconfiguredConfirmed,
       onClick: () => setSelectedModel(model.id),
     };
   });

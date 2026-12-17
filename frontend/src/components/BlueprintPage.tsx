@@ -254,6 +254,11 @@ export function BlueprintPage() {
       clearHistory();
       setLoadedId(null);
       celebratedRef.current = false;
+      try {
+        sessionStorage.removeItem("buildx_create_draft");
+      } catch {
+        // Ignore private browsing restrictions
+      }
       // Clean the param from URL without pushing new history entry
       setSearchParams({}, { replace: true });
     }
@@ -294,7 +299,7 @@ export function BlueprintPage() {
         }
       />
 
-      {error && (
+      {error && viewKey !== "empty" && (
         <div className="max-w-3xl w-full mx-auto px-6 pt-4">
           <ErrorBanner
             message={error}

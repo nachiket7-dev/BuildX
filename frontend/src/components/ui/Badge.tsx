@@ -10,7 +10,7 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 export const Badge = React.forwardRef<HTMLSpanElement, BadgeProps>(
   ({ tone = 'neutral', className, children, ...props }, ref) => {
     const TONES = {
-      accent: 'bg-accent-muted text-[#8F8FF7] border-accent/25',
+      accent: 'bg-accent-muted text-accent-hover border-accent/25',
       success: 'bg-success-dim text-emerald-400 border-emerald-500/25',
       danger: 'bg-danger-dim text-red-400 border-red-500/25',
       warning: 'bg-warning-dim text-amber-400 border-amber-500/25',

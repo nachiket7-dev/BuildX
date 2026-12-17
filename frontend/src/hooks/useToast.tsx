@@ -29,6 +29,7 @@ const TOAST_DURATION_MS = 4200;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
+  const lastToastRef = useRef<{ key: string; at: number } | null>(null);
   const reducedMotion = useReducedMotion();
 
   const dismiss = useCallback((id: string) => {
@@ -41,6 +42,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toast = useCallback((message: string, variant: ToastVariant = 'info') => {
+    const dedupeKey = `${variant}:${message}`;
+    const now = Date.now();
+    if (lastToastRef.current?.key === dedupeKey && now - lastToastRef.current.at < 2000) {
+      return;
+    }
+    lastToastRef.current = { key: dedupeKey, at: now };
+
     const id = crypto.randomUUID();
     setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
     const timer = window.setTimeout(() => {

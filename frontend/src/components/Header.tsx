@@ -152,7 +152,10 @@ export function Header({
           <button
             type="button"
             className="ui-icon-button app-mobile-toggle"
-            onClick={() => setMenuOpen(true)}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              setMenuOpen(true);
+            }}
             aria-label="Open app navigation"
             aria-expanded={menuOpen}
           >
@@ -170,7 +173,7 @@ export function Header({
             <Link
               key={to}
               to={to}
-              aria-current={pathname === to ? "page" : undefined}
+              aria-current={active(to) ? "page" : undefined}
               onClick={() => setMenuOpen(false)}
             >
               {label}

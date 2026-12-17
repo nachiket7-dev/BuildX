@@ -312,9 +312,9 @@ function MermaidRenderer({
             ref={containerRef}
             className={`mermaid-canvas ${id === "api" ? "mermaid-canvas--sequence" : ""}`}
             style={{
-              transform: zoom === 1 ? undefined : `scale(${zoom})`,
-              transformOrigin: "top left",
-              transition: "transform 160ms ease",
+              width: zoom === 1 ? undefined : `${Math.round(zoom * 100)}%`,
+              minWidth: zoom > 1 ? `${Math.round(zoom * 100)}%` : undefined,
+              transition: "width 160ms ease",
             }}
             dangerouslySetInnerHTML={{ __html: svg }}
           />
@@ -359,11 +359,14 @@ function MermaidRenderer({
           <div
             className="mermaid-canvas"
             style={{
-              transform: zoom === 1 ? undefined : `scale(${zoom})`,
-              transformOrigin: "top left",
-              transition: "transform 160ms ease",
+              width: zoom === 1 ? undefined : `${Math.round(zoom * 100)}%`,
+              minWidth: zoom > 1 ? `${Math.round(zoom * 100)}%` : undefined,
+              transition: "width 160ms ease",
             }}
-            dangerouslySetInnerHTML={{ __html: svg.replaceAll("mermaid-", "mermaid-fs-") }}
+            dangerouslySetInnerHTML={{
+              __html: svg.replace(/\b(id|href|xlink:href|aria-labelledby)="#?mermaid-([^"]+)"/g, '$1="mermaid-fs-$2"')
+                .replace(/url\(#mermaid-([^)]+)\)/g, 'url(#mermaid-fs-$1)'),
+            }}
           />
         </div>
       </Modal>
@@ -403,7 +406,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
     <div>
       <div className="diagram-panel-heading">
         <div className="panel-section-label">
-          <span aria-hidden="true">06</span>
+          <span aria-hidden="true">09</span>
           <h2>visual diagrams</h2>
         </div>
         <div className="diagram-controls" role="group" aria-label="Diagram views">
@@ -433,6 +436,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
             {(blueprint.schema || []).length} tables and their relationships
           </p>
           <MermaidRenderer
+            key="er"
             chart={erDiagram}
             fallbackChart={fallbackEr}
             id="er"
@@ -447,6 +451,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
             System architecture and technology stack
           </p>
           <MermaidRenderer
+            key="arch"
             chart={archDiagram}
             fallbackChart={fallbackArch}
             id="arch"
@@ -461,6 +466,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
             API request flow sequence diagram
           </p>
           <MermaidRenderer
+            key="api"
             chart={apiDiagram}
             fallbackChart={fallbackApi}
             id="api"

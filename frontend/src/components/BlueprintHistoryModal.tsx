@@ -74,7 +74,7 @@ function VersionDiffViewer({ originalText, modifiedText }: { originalText: strin
     return () => view.destroy();
   }, [originalText, modifiedText]);
 
-  return <div ref={containerRef} className="rounded-xl border border-slate-800 overflow-hidden bg-zinc-950" />;
+  return <div ref={containerRef} className="rounded-xl border border-default overflow-hidden bg-zinc-950" />;
 }
 
 export function BlueprintHistoryModal({
@@ -90,11 +90,15 @@ export function BlueprintHistoryModal({
   const [leftId, setLeftId] = useState<string>('');
   const [rightId, setRightId] = useState<string>('current');
   const [cache, setCache] = useState<Record<string, Blueprint>>({});
+  const cacheRef = useRef(cache);
+  cacheRef.current = cache;
   const [restoring, setRestoring] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
 
   const loadList = async () => {
     setLoading(true);
     setError('');
+    setConfirmRestore(false);
     try {
       const list = await fetchBlueprintVersions(blueprintId);
       setVersions(list);
@@ -112,6 +116,11 @@ export function BlueprintHistoryModal({
   };
 
   useEffect(() => {
+    setCache({});
+    setConfirmRestore(false);
+  }, [blueprintId]);
+
+  useEffect(() => {
     if (!isOpen || !blueprintId) return;
     void loadList();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -119,7 +128,7 @@ export function BlueprintHistoryModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    const needed = [leftId, rightId].filter((id) => id && id !== 'current' && !cache[id]);
+    const needed = [leftId, rightId].filter((id) => id && id !== 'current' && !cacheRef.current[id]);
     if (!needed.length) return;
     let active = true;
     void Promise.all(
@@ -136,7 +145,7 @@ export function BlueprintHistoryModal({
         if (active) setError(err instanceof Error ? err.message : 'Could not load snapshot.');
       });
     return () => { active = false; };
-  }, [isOpen, blueprintId, leftId, rightId, cache]);
+  }, [isOpen, blueprintId, leftId, rightId]);
 
   const leftBp = leftId && leftId !== 'current' ? cache[leftId] : currentBlueprint;
   const rightBp = rightId === 'current' ? currentBlueprint : cache[rightId];
@@ -146,11 +155,16 @@ export function BlueprintHistoryModal({
 
   const handleRestore = async () => {
     if (!leftId || leftId === 'current' || restoring) return;
+    if (!confirmRestore) {
+      setConfirmRestore(true);
+      return;
+    }
     setRestoring(true);
     setError('');
     try {
       const restored = await restoreBlueprintVersion(blueprintId, leftId);
       onRestored(restored);
+      setConfirmRestore(false);
       await loadList();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Restore failed.');
@@ -181,8 +195,11 @@ export function BlueprintHistoryModal({
                 <span className="text-zinc-400 font-mono">Base version (restore target)</span>
                 <select
                   value={leftId}
-                  onChange={(e) => setLeftId(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-zinc-900 border border-slate-800 text-zinc-100 font-mono text-xs"
+                  onChange={(e) => {
+                    setLeftId(e.target.value);
+                    setConfirmRestore(false);
+                  }}
+                  className="px-3 py-2 rounded-lg bg-surface-2 border border-default text-zinc-100 font-mono text-xs"
                 >
                   {versions.map((v) => (
                     <option key={v.id} value={v.id}>
@@ -197,7 +214,7 @@ export function BlueprintHistoryModal({
                 <select
                   value={rightId}
                   onChange={(e) => setRightId(e.target.value)}
-                  className="px-3 py-2 rounded-lg bg-zinc-900 border border-slate-800 text-zinc-100 font-mono text-xs"
+                  className="px-3 py-2 rounded-lg bg-surface-2 border border-default text-zinc-100 font-mono text-xs"
                 >
                   <option value="current">Current live blueprint</option>
                   {versions.map((v) => (
@@ -210,7 +227,7 @@ export function BlueprintHistoryModal({
             </div>
 
             {leftId && versions.find((v) => v.id === leftId)?.summary && (
-              <div className="flex items-center gap-2 text-xs text-zinc-300 px-3 py-2 rounded-lg bg-zinc-900/70 border border-slate-800">
+              <div className="flex items-center gap-2 text-xs text-zinc-300 px-3 py-2 rounded-lg bg-surface-1 border border-default">
                 <Clock size={13} className="text-indigo-300 shrink-0" aria-hidden />
                 <span className="truncate">
                   {versions.find((v) => v.id === leftId)?.summary}
@@ -224,23 +241,34 @@ export function BlueprintHistoryModal({
                 originalText={originalText}
                 modifiedText={modifiedText}
               />
-            ) : (
+            ) : !error ? (
               <p className="text-xs text-zinc-400 font-mono py-6 text-center">Loading snapshot diff…</p>
-            )}
+            ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
               <Button variant="ghost" onClick={onClose}>
                 Close
               </Button>
-              <Button
-                variant="primary"
-                loading={restoring}
-                disabled={!leftId || leftId === 'current'}
-                onClick={handleRestore}
-              >
-                <RotateCcw size={14} aria-hidden />
-                Restore v{versions.find((v) => v.id === leftId)?.versionNumber ?? ''}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {confirmRestore && (
+                  <Button variant="ghost" size="sm" onClick={() => setConfirmRestore(false)} disabled={restoring}>
+                    Cancel
+                  </Button>
+                )}
+                <Button
+                  variant={confirmRestore ? 'danger' : 'primary'}
+                  loading={restoring}
+                  disabled={!leftId || leftId === 'current'}
+                  onClick={handleRestore}
+                >
+                  <RotateCcw size={14} aria-hidden />
+                  {confirmRestore ? (
+                    `Confirm overwrite with v${versions.find((v) => v.id === leftId)?.versionNumber ?? ''}?`
+                  ) : (
+                    <>Restore v{versions.find((v) => v.id === leftId)?.versionNumber ?? ''}</>
+                  )}
+                </Button>
+              </div>
             </div>
           </>
         )}

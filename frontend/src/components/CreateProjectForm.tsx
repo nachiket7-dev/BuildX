@@ -80,6 +80,7 @@ export function CreateProjectForm({
 
   const updateExampleSpot = (e: MouseEvent<HTMLButtonElement>) => {
     if (reducedMotion) return;
+    if (typeof window !== "undefined" && !window.matchMedia?.("(hover: hover) and (pointer: fine)")?.matches) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     e.currentTarget.style.setProperty("--card-spot-x", `${e.clientX - rect.left}px`);
@@ -275,7 +276,17 @@ export function CreateProjectForm({
               key={example.label}
               disabled={isLoading}
               onClick={() => {
-                setDraft((d) => ({ ...d, idea: example.idea }));
+                const exampleStacks: StackSpec[] = [
+                  { framework: "next", db: "postgres", auth: "clerk" },
+                  { framework: "express", db: "postgres", auth: "jwt" },
+                  { framework: "next", db: "supabase", auth: "nextauth" },
+                  { framework: "fastify", db: "postgres", auth: "jwt" },
+                ];
+                setDraft((d) => ({
+                  ...d,
+                  idea: example.idea,
+                  stack: exampleStacks[index] || d.stack,
+                }));
                 ideaInput.current?.focus();
               }}
               onMouseMove={updateExampleSpot}
@@ -410,7 +421,13 @@ export function CreateProjectForm({
         description="Answer up to three quick questions to guide user stories, MVP boundaries, and integrations—or skip straight to generation."
         size="md"
       >
-        <div className="space-y-4">
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            startGeneration(draft.intake);
+          }}
+        >
           <div className="space-y-1.5">
             <label htmlFor="intake-audience" className="block text-xs font-medium text-zinc-200">
               1. Who are the primary users &amp; roles?
@@ -471,15 +488,14 @@ export function CreateProjectForm({
               Skip and generate
             </Button>
             <Button
-              type="button"
+              type="submit"
               variant="primary"
-              onClick={() => startGeneration(draft.intake)}
             >
               Generate blueprint
               <ArrowUpRight size={15} />
             </Button>
           </div>
-        </div>
+        </form>
       </Modal>
     </section>
   );

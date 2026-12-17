@@ -74,8 +74,11 @@ export function DeployModal({
   );
   const [needsGithub, setNeedsGithub] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
   const request = useRef(0);
   const operation = useRef(false);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
   useEffect(() => {
     const ticket = ++request.current;
     setProject(null);
@@ -107,7 +110,7 @@ export function DeployModal({
     return () => {
       request.current = ticket + 1;
     };
-  }, [isOpen, blueprintId, initialTarget]);
+  }, [isOpen, blueprintId, initialTarget, reloadNonce]);
   const permitted =
     !!project && (selected === "zip" || selected === "agent" || (!!user && project.isOwner));
   async function run() {
@@ -167,6 +170,18 @@ export function DeployModal({
           <div className="skeleton h-16 w-full rounded-xl" />
           <div className="skeleton h-16 w-full rounded-xl" />
         </div>
+      ) : !project && error ? (
+        <div className="space-y-4 py-2" role="alert">
+          <p className="text-sm text-red-300">{error}</p>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={() => setReloadNonce((n) => n + 1)}>
+              Retry
+            </Button>
+            <Button variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </div>
       ) : result ? (
         <div className="export-result" role="status">
           <Check size={30} />
@@ -193,9 +208,19 @@ export function DeployModal({
               <Button
                 variant="secondary"
                 onClick={() => {
+                  let shareUrl = result.url;
+                  try {
+                    shareUrl = new URL(result.url, window.location.origin).toString();
+                  } catch {
+                    // keep original string
+                  }
                   navigator.clipboard
-                    .writeText(result.url)
-                    .then(() => setCopied(true))
+                    .writeText(shareUrl)
+                    .then(() => {
+                      setCopied(true);
+                      clearTimeout(copyTimer.current);
+                      copyTimer.current = setTimeout(() => setCopied(false), 2000);
+                    })
                     .catch(() =>
                       setError(
                         "Could not copy the link. Use the Open link instead.",
@@ -203,7 +228,7 @@ export function DeployModal({
                     );
                 }}
               >
-                <Copy size={14} />
+                {copied ? <Check size={14} /> : <Copy size={14} />}
                 {copied ? "Copied" : "Copy link"}
               </Button>
             </>
@@ -270,7 +295,7 @@ export function DeployModal({
           </p>
         </div>
       )}
-      {error && (
+      {error && (project || result) && (
         <p className="mt-4 text-sm text-red-300" role="alert">
           {error}
         </p>
