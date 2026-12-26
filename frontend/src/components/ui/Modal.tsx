@@ -10,6 +10,8 @@ export interface ModalProps {
   children: ReactNode;
   size?: "sm" | "md" | "lg" | "xl" | "full";
   showClose?: boolean;
+  /** Skip the open and close animation, for dialogs reached by keyboard many times a day. */
+  instant?: boolean;
 }
 export function Modal({
   isOpen,
@@ -19,6 +21,7 @@ export function Modal({
   children,
   size = "md",
   showClose = true,
+  instant = false,
 }: ModalProps) {
   const previousFocus = useRef<HTMLElement | null>(null);
   return (
@@ -29,7 +32,7 @@ export function Modal({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="ui-modal-overlay" />
+        <Dialog.Overlay className="ui-modal-overlay" data-instant={instant || undefined} />
         <Dialog.Content
           onOpenAutoFocus={() => {
             previousFocus.current =
@@ -43,6 +46,7 @@ export function Modal({
               previousFocus.current.focus();
           }}
           className={cn("ui-modal", `ui-modal--${size}`)}
+          data-instant={instant || undefined}
           {...(!description ? { "aria-describedby": undefined } : {})}
         >
           <div className="ui-modal-heading">

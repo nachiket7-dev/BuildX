@@ -4,7 +4,6 @@ import {
   fetchMyBlueprints,
   fetchPublicBlueprints,
   setBlueprintVisibility,
-  deleteBlueprint,
 } from '../lib/api';
 import { useAuth } from './useAuth';
 import { queryKeys } from '../lib/queryKeys';
@@ -43,17 +42,6 @@ export function useVisibilityMutation(blueprintId: string | null) {
         queryKeys.blueprints.detail(blueprintId),
         (old) => (old ? { ...old, isPublic } : old)
       );
-      queryClient.invalidateQueries({ queryKey: queryKeys.blueprints.all });
-    },
-  });
-}
-
-export function useDeleteBlueprintMutation() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (blueprintId: string) => deleteBlueprint(blueprintId),
-    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.blueprints.all });
     },
   });

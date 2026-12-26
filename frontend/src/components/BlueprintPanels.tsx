@@ -3,6 +3,7 @@ import NumberFlow from "@number-flow/react";
 import { Drawer } from "vaul";
 import type { Blueprint, HttpMethod, SchemaColumn, SchemaTable, TabId, UiScreen } from "../lib/types";
 import {
+  countLabel,
   methodClass,
   complexityColor,
   resolveFlowSteps,
@@ -285,12 +286,12 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
           <div className="effort-scope-strip">
             <span className="inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-200 font-medium">
               <CheckSquare size={13} aria-hidden />
-              <strong>{stories.length}</strong> stories · <strong>{tasks.length}</strong> tasks
+              <strong>{countLabel(stories.length, "story", "stories")}</strong> · <strong>{countLabel(tasks.length, "task")}</strong>
             </span>
             <div className="effort-scope-counts">
               {totalHours > 0 && <span>~{Math.round(totalHours)}h estimated</span>}
-              <span>{assumptions.length} assumptions</span>
-              <span>{openQuestions.length} open questions</span>
+              <span>{countLabel(assumptions.length, "assumption")}</span>
+              <span>{countLabel(openQuestions.length, "open question")}</span>
             </div>
           </div>
 
@@ -304,7 +305,7 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                   <Card key={story.id} className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-[11px]">
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-2xs">
                           {story.id}
                         </span>
                         <span className="text-xs font-medium text-emerald-300">
@@ -312,7 +313,7 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                         </span>
                       </div>
                       {story.featureRef && (
-                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-surface-1 border border-default text-zinc-300">
+                        <span className="text-2xs font-mono px-2 py-0.5 rounded bg-surface-1 border border-default text-zinc-300">
                           {story.featureRef}
                         </span>
                       )}
@@ -354,16 +355,16 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                     className="p-3.5 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-2"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-2 py-0.5 rounded bg-surface-2 border border-default font-mono text-[11px] text-zinc-300">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded bg-surface-2 border border-default font-mono text-2xs text-zinc-300">
                           {task.id || `#${idx + 1}`}
                         </span>
                         {task.phase && (
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 font-mono text-[11px]">
+                          <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 font-mono text-2xs">
                             {task.phase}
                           </span>
                         )}
-                        <h4 className="text-sm font-semibold text-white truncate" title={task.title}>
+                        <h4 className="min-w-0 break-words text-sm font-semibold text-white">
                           {task.title}
                         </h4>
                       </div>
@@ -392,14 +393,14 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                       task.screenRefs?.length) && (
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {task.featureRef && (
-                          <span className="px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/25 text-purple-300 text-[11px] font-mono">
+                          <span className="px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/25 text-purple-300 text-2xs font-mono">
                             feature: {task.featureRef}
                           </span>
                         )}
                         {task.tableRefs?.map((t) => (
                           <span
                             key={`tbl-${task.id}-${t}`}
-                            className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-[11px] font-mono"
+                            className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-2xs font-mono"
                           >
                             table: {t}
                           </span>
@@ -407,7 +408,7 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                         {task.endpointRefs?.map((ep) => (
                           <span
                             key={`ep-${task.id}-${ep}`}
-                            className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-[11px] font-mono"
+                            className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-2xs font-mono"
                           >
                             api: {ep}
                           </span>
@@ -415,7 +416,7 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
                         {task.screenRefs?.map((sc) => (
                           <span
                             key={`sc-${task.id}-${sc}`}
-                            className="px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 text-[11px] font-mono"
+                            className="px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 text-2xs font-mono"
                           >
                             screen: {sc}
                           </span>
@@ -496,7 +497,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
     () => blueprint.schema || [],
     [blueprint.schema],
   );
-  const entityLabel = isMongo ? "collections" : "tables";
+  const entityLabel = isMongo ? "collection" : "table";
   const foreignKeys = useMemo(
     () => deriveForeignKeys(schemaItems),
     [schemaItems],
@@ -594,7 +595,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
     <div>
       <div className="schema-panel-heading">
         <SectionLabel>
-          // database schema · {schemaItems.length} {entityLabel}
+          // database schema · {countLabel(schemaItems.length, entityLabel)}
         </SectionLabel>
 
         <SegmentedControl
@@ -633,16 +634,16 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
                     <Database size={16} aria-hidden="true" />
                     <h3>{table.table}</h3>
                     <span>
-                      {cols.length} {isMongo ? "fields" : "columns"}
+                      {countLabel(cols.length, isMongo ? "field" : "column")}
                     </span>
                   </div>
 
                   {/* Columns */}
-                  <div style={{ background: "var(--surface)" }}>
+                  <div style={{ background: "var(--color-surface-1)" }}>
                     {cols.length === 0 ? (
                       <div
                         className="px-5 py-4 text-xs font-sans tracking-tight"
-                        style={{ color: "var(--text3)" }}
+                        style={{ color: "var(--color-text-3)" }}
                       >
                         No fields defined
                       </div>
@@ -723,19 +724,19 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
       ) : (
         <div
           className="rounded-2xl border overflow-hidden schema-code-frame"
-          style={{ borderColor: "var(--color-border)", background: "var(--surface)" }}
+          style={{ borderColor: "var(--color-border)", background: "var(--color-surface-1)" }}
         >
           {/* Toolbar */}
           <div
             className="flex items-center justify-between px-4 py-2.5 border-b"
             style={{
               borderColor: "var(--color-border)",
-              background: "var(--surface2)",
+              background: "var(--color-surface-2)",
             }}
           >
             <span
-              className="font-mono text-[11px] tracking-tight"
-              style={{ color: "var(--text2)" }}
+              className="font-mono text-2xs tracking-tight"
+              style={{ color: "var(--color-text-2)" }}
             >
               schema.
               {activeTab === "sql"
@@ -1059,7 +1060,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
       {/* Endpoints List */}
       <div className="api-routes">
         <SectionLabel>
-          // api endpoints · {endpoints.length} routes
+          // api endpoints · {countLabel(endpoints.length, "route")}
         </SectionLabel>
         <div className="api-filter-bar api-filter-bar--stack">
           <label>
@@ -1144,7 +1145,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
             <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
               <span
                 className="font-mono text-xs font-semibold flex items-center gap-1.5"
-                style={{ color: "var(--text)" }}
+                style={{ color: "var(--color-text-1)" }}
               >
                 <Terminal size={13} className="text-accent-hover" aria-hidden />
                 Schema-aware sandbox
@@ -1167,10 +1168,10 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
             {/* Request input bar */}
             <div
               className="flex items-center gap-2 p-2.5 rounded-lg bg-surface-2 border border-default mb-3 text-xs font-mono"
-              style={{ color: "var(--text)" }}
+              style={{ color: "var(--color-text-1)" }}
             >
               <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded ${methodClass(selectedEndpoint.method)}`}
+                className={`text-2xs font-bold px-2 py-0.5 rounded ${methodClass(selectedEndpoint.method)}`}
               >
                 {selectedEndpoint.method}
               </span>
@@ -1181,7 +1182,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                 type="button"
                 onClick={handleCopyRoute}
                 aria-label={copiedRoute ? "Copied route" : "Copy endpoint route"}
-                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-[10px] font-sans text-zinc-300 shrink-0 transition-colors"
+                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-2xs font-sans text-zinc-300 shrink-0 transition-colors"
               >
                 {copiedRoute ? (
                   <>
@@ -1198,7 +1199,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
             </div>
 
             {/* Parameter Selection Tabs */}
-            <div className="flex border-b border-white/10 mb-3 text-[11px] font-sans gap-1">
+            <div className="flex border-b border-white/10 mb-3 text-2xs font-sans gap-1">
               {(
                 [
                   { id: "headers", label: "Headers" },
@@ -1211,7 +1212,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                   type="button"
                   onClick={() => setConsoleTab(t.id)}
                   aria-pressed={consoleTab === t.id}
-                  className={`pb-1.5 px-3 border-b-2 transition-all ${
+                  className={`pb-1.5 px-3 border-b-2 transition-colors ${
                     consoleTab === t.id
                       ? "border-accent text-accent-hover"
                       : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1272,7 +1273,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                       <span>{copiedSnippet ? "Copied" : "Copy"}</span>
                     </button>
                   </div>
-                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-zinc-200 overflow-x-auto text-[11px] font-mono leading-relaxed">
+                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-zinc-200 overflow-x-auto text-2xs font-mono leading-relaxed">
                     {snippetText}
                   </pre>
                 </div>
@@ -1306,8 +1307,8 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               {(sandboxResponse || sandboxLoading) && (
                 <div className="space-y-1.5">
                   <div
-                    className="flex items-center justify-between text-[11px] uppercase tracking-wider font-sans"
-                    style={{ color: "var(--text2)" }}
+                    className="flex items-center justify-between text-2xs uppercase tracking-wider font-sans"
+                    style={{ color: "var(--color-text-2)" }}
                   >
                     <span>Response Payload</span>
                     {!sandboxLoading && (
@@ -1334,7 +1335,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                       </div>
                     )}
                   </div>
-                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-emerald-300 text-[11px] font-mono overflow-auto max-h-[150px] custom-scrollbar leading-relaxed">
+                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-emerald-300 text-2xs font-mono overflow-auto max-h-[150px] custom-scrollbar leading-relaxed">
                     {sandboxLoading
                       ? "Synthesizing response from schema…"
                       : sandboxResponse}
@@ -1352,7 +1353,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
             <Terminal size={28} className="mb-3 text-accent-hover opacity-80" aria-hidden />
             <p
               className="text-sm leading-relaxed max-w-[16rem] font-sans"
-              style={{ color: "var(--text2)" }}
+              style={{ color: "var(--color-text-2)" }}
             >
               No routes defined yet in this blueprint.
             </p>
@@ -1418,7 +1419,7 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="font-semibold">{w.title}</strong>
                   <span
-                    className={`px-2 py-0.5 rounded font-mono text-[10px] uppercase border ${
+                    className={`px-2 py-0.5 rounded font-mono text-2xs uppercase border ${
                       w.severity === "high"
                         ? "border-red-400/35 text-red-300"
                         : "border-amber-400/35 text-amber-300"
@@ -1450,13 +1451,13 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${methodClass(ep.method as HttpMethod)}`}>
+                    <span className={`px-2 py-0.5 rounded text-2xs font-mono border ${methodClass(ep.method as HttpMethod)}`}>
                       {ep.method}
                     </span>
                     <span className="text-xs font-mono text-white break-all">{ep.path}</span>
                   </div>
                   <span
-                    className={`px-2 py-0.5 rounded text-[11px] font-mono border ${
+                    className={`px-2 py-0.5 rounded text-2xs font-mono border ${
                       ep.authRequired
                         ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
                         : "bg-zinc-800 border-zinc-700 text-zinc-300"
@@ -1467,7 +1468,7 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
                 </div>
                 <p className="text-xs text-zinc-300 leading-relaxed">{ep.ownershipRule}</p>
                 {ep.note && (
-                  <p className={`text-[11px] font-mono ${ep.severity === "risk" ? "text-red-300" : "text-amber-300"}`}>
+                  <p className={`text-2xs font-mono ${ep.severity === "risk" ? "text-red-300" : "text-amber-300"}`}>
                     Note: {ep.note}
                   </p>
                 )}
@@ -1514,7 +1515,7 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
                 <code className="text-xs font-mono font-semibold text-indigo-300">
                   {sec.envVar}
                 </code>
-                <span className="text-[10px] font-mono text-red-300">
+                <span className="text-2xs font-mono text-red-300">
                   Never in {sec.neverExposeIn}
                 </span>
               </div>
@@ -1592,7 +1593,7 @@ export function HealthPanel({
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
-                      className={`px-2 py-0.5 rounded font-mono text-[10px] uppercase border ${
+                      className={`px-2 py-0.5 rounded font-mono text-2xs uppercase border ${
                         issue.severity === "error"
                           ? "bg-red-500/15 border-red-500/35 text-red-300"
                           : issue.severity === "warning"
@@ -1638,11 +1639,11 @@ export function HealthPanel({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-white">{link.feature}</span>
-                  <span className="px-2 py-0.5 rounded bg-surface-1 border border-default text-[10px] font-mono text-zinc-400">
+                  <span className="px-2 py-0.5 rounded bg-surface-1 border border-default text-2xs font-mono text-zinc-400">
                     {link.category}
                   </span>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-2xs font-mono">
                   <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
                     <span className="text-zinc-400 block mb-1">Endpoints</span>
                     <span className="text-sky-300">
@@ -1727,7 +1728,7 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
   return (
     <div>
       <SectionLabel>
-        // ui screens · {screens.length} screens
+        // ui screens · {countLabel(screens.length, "screen")}
       </SectionLabel>
       <div className="screen-definition-grid">
         {screens.map((screen, index) => (
@@ -1863,14 +1864,14 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
               spotlightColor="rgba(124, 124, 244, 0.12)"
             >
               <div
-                className="font-mono text-[10.5px] uppercase tracking-wider mb-2"
-                style={{ color: "var(--accent2)" }}
+                className="font-mono text-2xs uppercase tracking-wider mb-2"
+                style={{ color: "var(--color-accent-hover)" }}
               >
                 {label}
               </div>
               <div
                 className="text-sm font-medium leading-snug font-sans"
-                style={{ color: "var(--text)" }}
+                style={{ color: "var(--color-text-1)" }}
               >
                 {value}
               </div>
@@ -1885,14 +1886,14 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
               spotlightColor="rgba(52, 211, 153, 0.1)"
             >
               <div
-                className="font-mono text-[10.5px] uppercase tracking-wider mb-2"
+                className="font-mono text-2xs uppercase tracking-wider mb-2"
                 style={{ color: "#34d399" }}
               >
                 {label}
               </div>
               <div
                 className="text-sm font-medium leading-snug font-sans"
-                style={{ color: "var(--text)" }}
+                style={{ color: "var(--color-text-1)" }}
               >
                 {value}
               </div>
@@ -2103,7 +2104,7 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
             className="effort-metric"
             spotlightColor="rgba(124, 124, 244, 0.10)"
           >
-            <div className="font-sans text-[11px] uppercase tracking-wider mb-2.5 flex items-center gap-1.5 text-zinc-400">
+            <div className="font-sans text-2xs uppercase tracking-wider mb-2.5 flex items-center gap-1.5 text-zinc-400">
               <Icon size={14} className={color} aria-hidden />
               <span>{label}</span>
             </div>

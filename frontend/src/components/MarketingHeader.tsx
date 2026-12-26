@@ -1,11 +1,22 @@
 import { Logo } from "./Logo";
-import { useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Menu } from './ui/icons';
-import { NavOverlay } from "./NavOverlay";
 import { DesktopDownload } from "./DesktopDownload";
+import { MountOnOpen } from "./ui/MountOnOpen";
+
+// Only small screens have this menu, so only they fetch its drawer.
+const loadNavOverlay = () => import("./NavOverlay");
+const NavOverlay = lazy(() => loadNavOverlay().then((m) => ({ default: m.NavOverlay })));
+const preloadNavOverlay = () => void loadNavOverlay().catch(() => {});
+
 export function MarketingHeader() {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!window.matchMedia("(max-width: 1023px)").matches) return;
+    const timer = window.setTimeout(preloadNavOverlay, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
   return (
     <>
       <header className="marketing-header">
@@ -36,6 +47,7 @@ export function MarketingHeader() {
             <button
               type="button"
               className="ui-icon-button marketing-menu-toggle"
+              onPointerDown={preloadNavOverlay}
               onClick={(e) => {
                 e.currentTarget.blur();
                 setOpen(true);
@@ -48,7 +60,9 @@ export function MarketingHeader() {
           </div>
         </div>
       </header>
-      <NavOverlay isOpen={open} onClose={() => setOpen(false)} />
+      <MountOnOpen open={open}>
+        <NavOverlay isOpen={open} onClose={() => setOpen(false)} />
+      </MountOnOpen>
     </>
   );
 }

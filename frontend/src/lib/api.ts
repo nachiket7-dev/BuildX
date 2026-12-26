@@ -289,12 +289,6 @@ export async function setBlueprintVisibility(
   );
 }
 
-export async function deleteBlueprint(blueprintId: string): Promise<void> {
-  await apiClient.delete(`/api/auth/blueprint/${blueprintId}`, {
-    headers: getAuthHeaders(),
-  });
-}
-
 export async function refineBlueprint(
   blueprint: Blueprint,
   message: string,

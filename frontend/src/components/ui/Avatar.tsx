@@ -9,10 +9,10 @@ export interface AvatarProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const SIZE_CLASSES = {
-  sm: 'w-6 h-6 text-[10px]',
-  md: 'w-8 h-8 text-[11px]',
-  lg: 'w-10 h-10 text-[12px]',
-  xl: 'w-12 h-12 text-[14px]',
+  sm: 'w-6 h-6 text-2xs',
+  md: 'w-8 h-8 text-2xs',
+  lg: 'w-10 h-10 text-xs',
+  xl: 'w-12 h-12 text-sm',
 };
 
 export const Avatar = forwardRef<HTMLDivElement, AvatarProps>(

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { spring, timed } from "../lib/motion";
 import { Plus } from "./ui/icons";
 const faqs = [
   [
@@ -55,11 +56,7 @@ export function FAQSection() {
                   <motion.span
                     aria-hidden="true"
                     animate={{ rotate: open.includes(index) ? 45 : 0 }}
-                    transition={
-                      reduced
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 360, damping: 28 }
-                    }
+                    transition={spring(reduced)}
                   >
                     <Plus size={18} />
                   </motion.span>
@@ -75,10 +72,7 @@ export function FAQSection() {
                     initial={{ height: 0, opacity: 0 }}
                     animate={{ height: "auto", opacity: 1 }}
                     exit={{ height: 0, opacity: 0 }}
-                    transition={{
-                      duration: reduced ? 0 : 0.26,
-                      ease: [0.22, 1, 0.36, 1],
-                    }}
+                    transition={timed(reduced)}
                   >
                     <p>{answer}</p>
                   </motion.div>

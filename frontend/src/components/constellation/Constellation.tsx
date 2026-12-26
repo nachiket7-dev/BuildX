@@ -202,8 +202,8 @@ export function Constellation({
                 cy={n.y}
                 r={n.hot ? n.r * 2.6 : n.r * 2.1}
                 fill={palette.fill}
-                opacity={0.16}
-                className="constellation-node constellation-node--halo"
+                opacity={isStatic ? 0.2 : 0.16}
+                className={isStatic ? undefined : "constellation-node constellation-node--halo"}
                 style={{ animationDelay: `${n.delay}s` }}
               />
               <circle

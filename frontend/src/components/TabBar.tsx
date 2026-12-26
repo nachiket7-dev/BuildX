@@ -1,5 +1,6 @@
-import { useId } from "react";
+import { useEffect, useId, useLayoutEffect, useRef } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { spring } from "../lib/motion";
 import { TABS } from "../lib/utils";
 import type { TabId } from "../lib/types";
 import {
@@ -39,8 +40,45 @@ export function TabBar({
 }) {
   const instance = useId();
   const reducedMotion = useReducedMotion();
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Fade whichever edge has more tabs behind it, so hidden sections stay discoverable.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const max = list.scrollWidth - list.clientWidth;
+      list.toggleAttribute("data-more-start", list.scrollLeft > 1);
+      list.toggleAttribute("data-more-end", list.scrollLeft < max - 1);
+    };
+    update();
+    list.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    for (const tab of list.children) observer.observe(tab);
+    return () => {
+      list.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, []);
+
+  // Tabs can change from links inside a panel; scroll only the bar, never the page.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const tab = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !tab) return;
+    const margin = 32;
+    const listBox = list.getBoundingClientRect();
+    const tabBox = tab.getBoundingClientRect();
+    const before = tabBox.left - listBox.left - margin;
+    const after = tabBox.right - listBox.right + margin;
+    if (before < 0) list.scrollLeft += before;
+    else if (after > 0) list.scrollLeft += after;
+  }, [activeTab]);
+
   return (
     <div
+      ref={listRef}
       className="blueprint-tabbar"
       role="tablist"
       aria-label="Blueprint sections"
@@ -83,11 +121,7 @@ export function TabBar({
               <motion.i
                 className="blueprint-tab-pill"
                 layoutId={`blueprint-tab-${instance}`}
-                transition={
-                  reducedMotion
-                    ? { duration: 0 }
-                    : { type: "spring", stiffness: 400, damping: 35 }
-                }
+                transition={spring(reducedMotion)}
               />
             )}
             <span>

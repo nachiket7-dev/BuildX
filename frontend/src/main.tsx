@@ -13,6 +13,9 @@ import "./studio.css";
 import "./agent-workspace.css";
 import "./interaction-polish.css";
 import { MotionConfig } from "framer-motion";
+import { startRoutePreloading } from "./lib/routeChunks";
+
+startRoutePreloading();
 
 const queryClient = new QueryClient({
   defaultOptions: {

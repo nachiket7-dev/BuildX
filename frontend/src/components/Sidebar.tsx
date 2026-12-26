@@ -213,7 +213,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         {/* Blueprint list */}
         <div className="sidebar-panel__list flex-1 overflow-y-auto">
           {sidebarError && (
-            <div role="alert" className="mx-2 mb-2 px-2.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-[11px] text-red-300 flex items-center justify-between gap-2">
+            <div role="alert" className="mx-2 mb-2 px-2.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-2xs text-red-300 flex items-center justify-between gap-2">
               <span className="truncate">{sidebarError}</span>
               <button type="button" onClick={() => setSidebarError('')} className="text-red-200 hover:text-white underline shrink-0">
                 Dismiss
@@ -227,7 +227,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
               <div className="sidebar-empty__icon">
                 <Lightbulb size={20} />
               </div>
-              <p className="font-sans text-[11px] leading-relaxed tracking-tight" style={{ color: 'var(--text3)' }}>
+              <p className="font-sans text-2xs leading-relaxed tracking-tight" style={{ color: 'var(--color-text-3)' }}>
                 Your blueprints will appear here
               </p>
             </div>
@@ -235,7 +235,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
 
           {!loading && items.length > 0 && visibleItems.length === 0 && (
             <div className="sidebar-empty">
-              <p className="font-sans text-[11px] leading-relaxed" style={{ color: 'var(--text3)' }}>
+              <p className="font-sans text-2xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
                 No projects match &ldquo;{filterQuery}&rdquo;
               </p>
             </div>
@@ -377,10 +377,10 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         <div className="sidebar-panel__footer">
           <div className="sidebar-user-avatar font-sans">{user.name.charAt(0).toUpperCase()}</div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium truncate font-sans" style={{ color: 'var(--text)' }}>
+            <p className="text-xs font-medium truncate font-sans" style={{ color: 'var(--color-text-1)' }}>
               {user.name}
             </p>
-            <p className="font-sans text-[10px] truncate tracking-tight" style={{ color: 'var(--text3)' }}>
+            <p className="font-sans text-2xs truncate tracking-tight" style={{ color: 'var(--color-text-3)' }}>
               {items.length} blueprint{items.length !== 1 ? 's' : ''}
             </p>
           </div>

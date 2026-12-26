@@ -1,14 +1,19 @@
 import { Logo } from "./Logo";
 import { Constellation } from "./constellation/Constellation";
 import { useEffect, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { Navigate, useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Eye, EyeOff, Github } from "./ui/icons";
 import { useAuth } from "../hooks/useAuth";
+import { rise, timed } from "../lib/motion";
 import { startGithubOAuth } from "../lib/utils";
 import { PageHead } from "./PageHead";
-import { Button, Input, SegmentedControl } from "./ui";
+import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
+import { SegmentedControl } from "./ui/SegmentedControl";
 type AuthTab = "login" | "signup";
 export function LoginPage() {
+  const reducedMotion = useReducedMotion();
   const [searchParams, setSearchParams] = useSearchParams();
   const modeParam: AuthTab = searchParams.get("mode") === "signup" ? "signup" : "login";
   const [tab, setTab] = useState<AuthTab>(modeParam);
@@ -62,7 +67,12 @@ export function LoginPage() {
   }
 
   return (
-    <main className="auth-page">
+    <motion.main
+      className="auth-page"
+      initial={reducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={timed(reducedMotion)}
+    >
       <PageHead
         title={tab === "login" ? "Sign in — BuildX" : "Create account — BuildX"}
         description="Sign in to your BuildX workspace."
@@ -104,7 +114,7 @@ export function LoginPage() {
           <ArrowLeft size={14} />
           Back to BuildX
         </Link>
-        <div className="auth-form-card">
+        <motion.div className="auth-form-card" {...rise(reducedMotion)}>
           <div className="auth-mobile-steps" aria-hidden="true">
             <span>01 Brief</span>
             <i />
@@ -200,8 +210,8 @@ export function LoginPage() {
             <Github size={17} />
             GitHub
           </Button>
-        </div>
+        </motion.div>
       </section>
-    </main>
+    </motion.main>
   );
 }

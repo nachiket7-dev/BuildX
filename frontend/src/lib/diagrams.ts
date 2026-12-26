@@ -226,10 +226,10 @@ export function generateArchDiagram(arch: Architecture): string {
   BE -.->|"Deployed on"| HOST
   DB -.->|"Hosted on"| HOST
 
-  style Client fill:#18181B,stroke:#7C7CF4,color:#F4F4F5
-  style Server fill:#18181B,stroke:#8F8FF7,color:#F4F4F5
-  style Data fill:#18181B,stroke:#6464E8,color:#F4F4F5
-  style Infra fill:#18181B,stroke:#9494A3,color:#F4F4F5
+  style Client fill:#18181B,stroke:#7C7CF4,color:#FAFAFA
+  style Server fill:#18181B,stroke:#8F8FF7,color:#FAFAFA
+  style Data fill:#18181B,stroke:#6464E8,color:#FAFAFA
+  style Infra fill:#18181B,stroke:#9494A3,color:#FAFAFA
 `;
 }
 

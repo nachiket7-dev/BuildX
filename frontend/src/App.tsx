@@ -20,23 +20,31 @@ import { useAuthProvider, AuthContext } from "./hooks/useAuth";
 import { HomePage } from "./components/HomePage";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Logo } from "./components/Logo";
+import {
+  loadAgentPage,
+  loadAppShell,
+  loadBlueprintPage,
+  loadGalleryPage,
+  loadLoginPage,
+} from "./lib/routeChunks";
 const StandalonePreview = lazy(() => import('./components/StandalonePreview'));
 const AppShell = lazy(() =>
-  import("./components/AppShell").then((m) => ({ default: m.AppShell })),
+  loadAppShell().then((m) => ({ default: m.AppShell })),
 );
 const BlueprintPage = lazy(() =>
-  import("./components/BlueprintPage").then((m) => ({
+  loadBlueprintPage().then((m) => ({
     default: m.BlueprintPage,
   })),
 );
 const GalleryPage = lazy(() =>
-  import("./components/GalleryPage").then((m) => ({ default: m.GalleryPage })),
+  loadGalleryPage().then((m) => ({ default: m.GalleryPage })),
 );
 const AgentPage = lazy(() =>
-  import("./components/AgentPage").then((m) => ({ default: m.AgentPage })),
+  loadAgentPage().then((m) => ({ default: m.AgentPage })),
 );
 const LoginPage = lazy(() =>
-  import("./components/LoginPage").then((m) => ({ default: m.LoginPage })),
+  loadLoginPage().then((m) => ({ default: m.LoginPage })),
 );
 const GithubCallbackPage = lazy(() =>
   import("./components/GithubCallbackPage").then((m) => ({
@@ -177,24 +185,33 @@ export default function App() {
               <Route
                 path="*"
                 element={
-                  <main className="route-loading min-h-[100dvh]">
-                    <p className="eyebrow">404 · NOT FOUND</p>
-                    <h1>Page not found</h1>
-                    <p>
-                      The page you requested could not be found or may have moved.
-                    </p>
-                    <div className="flex flex-wrap items-center justify-center gap-3">
-                      <Link className="ui-button ui-button--primary" to="/create">
-                        Open Studio
-                      </Link>
-                      <Link className="ui-button ui-button--secondary" to="/gallery">
-                        Browse gallery
-                      </Link>
-                      <Link className="ui-button ui-button--ghost" to="/">
-                        Home
-                      </Link>
-                    </div>
-                  </main>
+                  <div className="page-grid flex min-h-[100dvh] flex-col">
+                    <header className="marketing-header">
+                      <div className="landing-container marketing-header-inner w-full">
+                        <Link className="brand-lockup" to="/" aria-label="BuildX home">
+                          <Logo />
+                        </Link>
+                      </div>
+                    </header>
+                    <main className="route-loading flex-1">
+                      <p className="eyebrow">404 · NOT FOUND</p>
+                      <h1>Page not found</h1>
+                      <p>
+                        The page you requested could not be found or may have moved.
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-3">
+                        <Link className="ui-button ui-button--primary" to="/create">
+                          Open Studio
+                        </Link>
+                        <Link className="ui-button ui-button--secondary" to="/gallery">
+                          Browse gallery
+                        </Link>
+                        <Link className="ui-button ui-button--ghost" to="/">
+                          Home
+                        </Link>
+                      </div>
+                    </main>
+                  </div>
                 }
               />
             </Routes>

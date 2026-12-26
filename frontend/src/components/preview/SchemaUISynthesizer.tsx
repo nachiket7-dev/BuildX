@@ -159,7 +159,7 @@ function StatusPill({ value }: { value: string }) {
 /** Metric card */
 function MetricCard({ label, value, change, up }: { label: string; value: string; change: string; up: boolean }) {
   return (
-    <div className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-all group">
+    <div className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-colors group">
       <div className="flex items-center justify-between mb-3">
         <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">{label}</span>
         <div className={`flex items-center gap-0.5 text-[10px] font-mono font-semibold ${up ? 'text-emerald-400' : 'text-red-400'}`}>
@@ -744,7 +744,7 @@ function GenericView({ screen, table }: { screen: UiScreen; table: SchemaTable |
           {items.map((item, i) => (
             <div
               key={i}
-              className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-all group"
+              className="bg-white/[0.03] border border-white/[0.08] rounded-2xl p-4 hover:border-white/[0.15] transition-colors group"
             >
               <div className="w-9 h-9 rounded-xl bg-accent-muted border border-accent/25 flex items-center justify-center text-accent-hover mb-3">
                 <FileText size={15} className="text-accent-hover" aria-hidden />
@@ -846,7 +846,7 @@ export function SchemaUISynthesizer({ blueprint, activeScreenId }: SynthesizerPr
                 aria-selected={currentScreen?.name === screen.name}
                 key={screen.name}
                 onClick={() => setSelectedScreen(screen.name)}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-all ${
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-medium whitespace-nowrap transition-colors ${
                   currentScreen?.name === screen.name
                     ? 'bg-white/10 border border-white/20 text-white font-semibold'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/5 border border-transparent'

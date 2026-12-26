@@ -10,7 +10,8 @@ import {
   AlertCircle,
 } from './ui/icons';
 import { FileTypeIcon } from './ui/FileTypeIcon';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { timed } from '../lib/motion';
 import type { VFSFile } from '../context/VFSContext';
 
 interface WorkspaceFileTreeProps {
@@ -79,6 +80,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
   stagedPaths,
   errorPath,
 }) => {
+  const reducedMotion = useReducedMotion();
   // Normalize input into an array of file paths
   const filePaths = useMemo(() => {
     const raw = Array.isArray(files)
@@ -214,7 +216,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
               aria-expanded={!isCollapsed}
               onClick={() => toggleFolder(node.path)}
               style={{ paddingLeft: `${indent + 6}px` }}
-              className="w-full flex items-center gap-1.5 py-1.5 pr-2 rounded-lg text-left text-zinc-300 hover:text-white hover:bg-white/[0.04] transition-all group text-xs font-sans font-medium"
+              className="w-full flex items-center gap-1.5 py-1.5 pr-2 rounded-lg text-left text-zinc-300 hover:text-white hover:bg-white/[0.04] transition-colors group text-xs font-sans font-medium"
             >
               <span className={`text-zinc-400 group-hover:text-zinc-200 transition-transform duration-150 shrink-0 ${isCollapsed ? '' : 'rotate-90'}`}>
                 <ChevronRight size={11} />
@@ -222,7 +224,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
               <span className="shrink-0 inline-flex items-center">
                 <FileTypeIcon name={node.name} isFolder isOpen={!isCollapsed} size={15} />
               </span>
-              <span className="truncate tracking-tight text-zinc-200 group-hover:text-white text-[12px] font-medium">
+              <span className="truncate tracking-tight text-zinc-200 group-hover:text-white text-xs font-medium">
                 {node.name}
               </span>
             </button>
@@ -247,7 +249,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
           type="button"
           onClick={() => onSelectFile(node.path)}
           style={{ paddingLeft: `${indent + 6}px` }}
-          className={`w-full flex items-center gap-2 py-1.5 pr-2.5 rounded-lg text-left transition-all text-xs font-mono group relative border-l-2 ${
+          className={`w-full flex items-center gap-2 py-1.5 pr-2.5 rounded-lg text-left transition-colors text-xs font-mono group relative border-l-2 ${
             isSelected
               ? 'bg-accent-muted text-white font-semibold border-accent'
               : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
@@ -256,7 +258,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
         >
           <FileTypeIcon name={node.name} size={15} />
           <span
-            className={`truncate flex-1 text-[11px] tracking-tight ${
+            className={`truncate flex-1 text-2xs tracking-tight ${
               hasError
                 ? 'text-red-300 font-medium'
                 : isStaged
@@ -271,7 +273,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
           <span className="flex items-center gap-1 shrink-0">
             {hasError && (
               <span
-                className="inline-flex items-center justify-center w-4 h-4 rounded bg-red-500/20 text-red-400 text-[10px] font-bold"
+                className="inline-flex items-center justify-center w-4 h-4 rounded bg-red-500/20 text-red-400 text-2xs font-bold"
                 title="Runtime error in file"
                 aria-label="Runtime error"
               >
@@ -280,7 +282,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
             )}
             {isStaged && (
               <span
-                className="inline-flex items-center justify-center px-1 rounded bg-indigo-500/20 border border-indigo-400/35 text-indigo-300 text-[9px] font-semibold"
+                className="inline-flex items-center justify-center px-1 rounded bg-indigo-500/20 border border-indigo-400/35 text-indigo-300 text-2xs font-semibold"
                 title="Staged AI diff ready for review"
                 aria-label="Staged diff"
               >
@@ -312,7 +314,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
 
           {/* Action Icons: File count, Search, Collapse/Expand */}
           <div className="flex items-center gap-1">
-            <span className="text-[10px] font-mono text-zinc-400 bg-white/[0.04] border border-white/[0.06] px-1.5 py-0.5 rounded-md">
+            <span className="text-2xs font-mono text-zinc-400 bg-white/[0.04] border border-white/[0.06] px-1.5 py-0.5 rounded-md">
               {filePaths.length}
             </span>
 
@@ -360,6 +362,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}
+              transition={timed(reducedMotion, 'fast')}
               className="relative overflow-hidden pt-0.5"
             >
               <Search size={11} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden />
@@ -370,7 +373,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter files..."
-                className="w-full pl-7 pr-7 py-1.5 bg-surface-1 border border-default hover:border-strong focus:border-accent/60 focus:ring-1 focus:ring-accent/25 rounded-lg text-[11px] font-mono text-zinc-200 placeholder-zinc-400 focus:outline-none transition-all"
+                className="w-full pl-7 pr-7 py-1.5 bg-surface-1 border border-default hover:border-strong focus:border-accent/60 focus:ring-1 focus:ring-accent/25 rounded-lg text-2xs font-mono text-zinc-200 placeholder-zinc-400 focus:outline-none transition"
               />
               {searchQuery && (
                 <button

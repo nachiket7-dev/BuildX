@@ -10,6 +10,7 @@ import { BlueprintSessionProvider } from "../hooks/useBlueprintSession";
 import { VFSProvider } from "../context/VFSContext";
 import { useAuth } from "../hooks/useAuth";
 import { useBlueprintDetail } from "../hooks/useBlueprints";
+import { useLinger } from "../hooks/useLinger";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { PaletteAction } from "./CommandPalette";
@@ -29,6 +30,7 @@ const FULL_BLEED_ROUTES = ["/agent", "/gallery"];
 export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
+  const exportMounted = useLinger(isDeployModalOpen);
   const [exportTarget, setExportTarget] = useState<ExportTarget>("zip");
   const [isGlobalPaletteOpen, setIsGlobalPaletteOpen] = useState(false);
   const { pathname } = useLocation();
@@ -52,6 +54,8 @@ export function AppShell() {
     routeId,
     Boolean(routeId),
   );
+  // Offer export only once the project is known to exist and be readable.
+  const canExport = Boolean(user && routeId && activeBlueprint);
   // Only the IDE owns internal scroll panes; the project picker is a normal page.
   const isAgentWorkspace = isAgentPage && Boolean(routeId);
   const openExport = useCallback((target: ExportTarget = "zip") => {
@@ -87,7 +91,7 @@ export function AppShell() {
       switch (action.type) {
         case "action":
           if (action.id === "deploy-github" || action.id === "export-zip") {
-            if (routeId) openExport(action.id === "deploy-github" ? "github" : "zip");
+            if (canExport) openExport(action.id === "deploy-github" ? "github" : "zip");
           } else if (action.id === "open-studio") {
             navigate("/create");
           } else if (action.id === "open-gallery") {
@@ -106,7 +110,7 @@ export function AppShell() {
           break;
       }
     },
-    [navigate, routeId, openExport, setSelectedModel, toast],
+    [navigate, canExport, openExport, setSelectedModel, toast],
   );
 
   return (
@@ -129,7 +133,7 @@ export function AppShell() {
               }
             }}
             onDeploy={
-              routeId && user ? () => openExport() : undefined
+              canExport ? () => openExport() : undefined
             }
           />
 
@@ -162,8 +166,7 @@ export function AppShell() {
                     context={
                       {
                         sidebarOpen: sidebarVisible && desktop,
-                        onDeploy:
-                          routeId && user ? openExport : undefined,
+                        onDeploy: canExport ? openExport : undefined,
                       } satisfies AppShellOutletContext
                     }
                   />
@@ -173,7 +176,7 @@ export function AppShell() {
           </div>
 
           <Suspense fallback={null}>
-            {isDeployModalOpen && (
+            {exportMounted && (
               <DeployModal
                 isOpen={isDeployModalOpen}
                 onClose={() => setIsDeployModalOpen(false)}
@@ -190,7 +193,7 @@ export function AppShell() {
                 onAction={handleGlobalPaletteAction}
                 appName="BuildX"
                 scope="global"
-                canExport={Boolean(routeId && user)}
+                canExport={canExport}
               />
             )}
           </Suspense>

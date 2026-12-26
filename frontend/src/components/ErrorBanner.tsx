@@ -10,9 +10,9 @@ export function ErrorBanner({ message, onDismiss, onRetry }: ErrorBannerProps) {
       role="alert"
       className="mb-6 max-w-3xl w-full mx-auto px-5 py-4 rounded-xl flex items-start gap-3 border"
       style={{
-        background: 'var(--coral-dim)',
+        background: 'var(--color-danger-dim)',
         borderColor: 'rgba(248,113,113,0.25)',
-        color: 'var(--coral)',
+        color: 'var(--color-danger)',
       }}
     >
       <svg className="flex-shrink-0 mt-0.5" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -34,7 +34,7 @@ export function ErrorBanner({ message, onDismiss, onRetry }: ErrorBannerProps) {
         type="button"
         aria-label="Dismiss error"
         onClick={onDismiss}
-        className="flex-shrink-0 p-1.5 -m-1.5 rounded-md opacity-70 hover:opacity-100 hover:bg-red-400/10 transition-all"
+        className="flex-shrink-0 p-1.5 -m-1.5 rounded-md opacity-70 hover:opacity-100 hover:bg-red-400/10 transition"
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <line x1="18" y1="6" x2="6" y2="18" />

@@ -1,5 +1,6 @@
 import { useId, useState, type MouseEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { spring, swap } from "../../lib/motion";
 import {
   ArrowUpRight,
   Braces,
@@ -234,10 +235,7 @@ export function MechanismSection() {
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
                     key={String(diff)}
-                    initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    transition={{ duration: reducedMotion ? 0 : 0.16 }}
+                    {...swap(reducedMotion)}
                   >
                     {diff ? (
                       <>
@@ -279,11 +277,7 @@ export function MechanismSection() {
                           layoutId={`diff-pill-${uid}`}
                           className="toggle-pill-bg"
                           aria-hidden="true"
-                          transition={
-                            reducedMotion
-                              ? { duration: 0 }
-                              : { type: "spring", stiffness: 420, damping: 34 }
-                          }
+                          transition={spring(reducedMotion)}
                         />
                       )}
                       <span>{option.label}</span>
@@ -320,11 +314,7 @@ export function MechanismSection() {
                           layoutId={`export-pill-${uid}`}
                           className="export-pill-bg"
                           aria-hidden="true"
-                          transition={
-                            reducedMotion
-                              ? { duration: 0 }
-                              : { type: "spring", stiffness: 390, damping: 32 }
-                          }
+                          transition={spring(reducedMotion)}
                         />
                       )}
                       <Icon size={16} />
@@ -339,10 +329,7 @@ export function MechanismSection() {
                   key={destination}
                   className="export-description"
                   role="status"
-                  initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                  transition={{ duration: reducedMotion ? 0 : 0.16 }}
+                  {...swap(reducedMotion)}
                 >
                   {destinations[destination].detail}
                 </motion.p>
@@ -388,11 +375,7 @@ export function MechanismSection() {
                       layoutId={`workflow-beam-${uid}`}
                       className="workflow-step-beam"
                       aria-hidden="true"
-                      transition={
-                        reducedMotion
-                          ? { duration: 0 }
-                          : { type: "spring", stiffness: 360, damping: 32 }
-                      }
+                      transition={spring(reducedMotion)}
                     />
                   )}
                   <span>{step.n}</span>
@@ -407,10 +390,7 @@ export function MechanismSection() {
               key={workflow}
               className="workflow-detail"
               role="status"
-              initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: reducedMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+              {...swap(reducedMotion)}
             >
               <div className="workflow-detail__copy">
                 <span>{activeWorkflow.kicker}</span>

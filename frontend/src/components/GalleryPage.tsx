@@ -1,6 +1,7 @@
 import { Constellation } from "./constellation/Constellation";
-import { useId, useState, useMemo } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { rise, spring } from "../lib/motion";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useBlueprintList } from "../hooks/useBlueprints";
 import { BlueprintCardSkeleton } from "./BlueprintCardSkeleton";
@@ -10,7 +11,10 @@ import { useToast } from "../hooks/useToast";
 import { forkBlueprint } from "../lib/api";
 import { ArrowRight, ArrowUpRight, Check, ChevronDown, Code2, Database, Eye, GitBranch, Layers, Lock } from "./ui/icons";
 import { Dropdown } from "./ui/Dropdown";
-import { SegmentedControl, Button, Modal, Input } from "./ui";
+import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
+import { Modal } from "./ui/Modal";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import type { BlueprintListItem } from "../lib/types";
 
 function ProjectMap({ item }: { item: BlueprintListItem }) {
@@ -105,6 +109,10 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   const [previewItem, setPreviewItem] = useState<BlueprintListItem | null>(
     null,
   );
+  // The dialog keeps showing its project while it closes.
+  const lastPreview = useRef<BlueprintListItem | null>(null);
+  if (previewItem) lastPreview.current = previewItem;
+  const shownItem = previewItem ?? lastPreview.current;
   const [forking, setForking] = useState(false);
   const categoryPillId = useId();
   const reducedMotion = useReducedMotion();
@@ -177,7 +185,12 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
   };
 
   return (
-    <main id="main-content" tabIndex={-1} className="project-gallery page-grid">
+    <motion.main
+      id="main-content"
+      tabIndex={-1}
+      className="project-gallery page-grid"
+      {...rise(reducedMotion)}
+    >
       <PageHead
         title={isPersonal ? "My projects — BuildX" : "Project gallery — BuildX"}
         description="Explore application blueprints, data models, and screen plans made with BuildX."
@@ -236,11 +249,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
                         layoutId={`gallery-cat-${categoryPillId}`}
                         className="gallery-category-pill"
                         aria-hidden="true"
-                        transition={
-                          reducedMotion
-                            ? { duration: 0 }
-                            : { type: "spring", stiffness: 400, damping: 34 }
-                        }
+                        transition={spring(reducedMotion)}
                       />
                     )}
                     <span className="gallery-category-label">{tab}</span>
@@ -411,22 +420,22 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
       <Modal
         isOpen={Boolean(previewItem)}
         onClose={() => setPreviewItem(null)}
-        title={previewItem?.appName || "Project inspector"}
+        title={shownItem?.appName || "Project inspector"}
         description="Quick architectural summary and interactive template launch."
         size="lg"
       >
-        {previewItem && (
+        {shownItem && (
           <div className="gallery-preview">
             <div className="gallery-preview-badges">
-              <span>{classifyBlueprintCategory(previewItem)}</span>
-              <span>{previewItem.complexity || "Medium"} complexity</span>
-              <span>Updated {timeAgo(previewItem.createdAt)}</span>
+              <span>{classifyBlueprintCategory(shownItem)}</span>
+              <span>{shownItem.complexity || "Medium"} complexity</span>
+              <span>Updated {timeAgo(shownItem.createdAt)}</span>
             </div>
-            <ProjectMap item={previewItem} />
-            <p>{previewItem.description || previewItem.idea}</p>
+            <ProjectMap item={shownItem} />
+            <p>{shownItem.description || shownItem.idea}</p>
             <div className="gallery-preview-actions">
               <Link
-                to={`/blueprint/${previewItem.id}`}
+                to={`/blueprint/${shownItem.id}`}
                 className="ui-button ui-button--primary"
                 onClick={() => setPreviewItem(null)}
               >
@@ -444,7 +453,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
                   }
                   setForking(true);
                   try {
-                    const forked = await forkBlueprint(previewItem.id);
+                    const forked = await forkBlueprint(shownItem.id);
                     setPreviewItem(null);
                     toast("Forked into your workspace", "success");
                     navigate(`/blueprint/${forked.id}`);
@@ -463,7 +472,7 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
               </Button>
               <Link
                 to={`/create?idea=${encodeURIComponent(
-                  previewItem.idea || previewItem.description || previewItem.appName,
+                  shownItem.idea || shownItem.description || shownItem.appName,
                 )}`}
                 className="ui-button ui-button--secondary"
                 onClick={() => setPreviewItem(null)}
@@ -474,6 +483,6 @@ export function GalleryPage({ defaultScope }: GalleryPageProps = {}) {
           </div>
         )}
       </Modal>
-    </main>
+    </motion.main>
   );
 }

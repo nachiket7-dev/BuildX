@@ -5,7 +5,9 @@ import { Response } from 'express';
 import type { Blueprint } from './types';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 import { generateAgentExportFiles, generateBlueprintJsonFile, type BlueprintExportMeta } from './agentExports';
+import { sampleRecords } from './sampleRecords';
 import { generateSpecDocFiles } from './specExports';
+import { matchTerms, type TermGroup } from './termMatch';
 
 // ─── Helpers ───────────────────────────────────────────────
 
@@ -1037,19 +1039,54 @@ export default function ${componentName}Page() {
 `;
 }
 
+type AppDomain = 'crm' | 'medical' | 'dev' | 'commerce';
+
+/** Whole-word terms per starter template, listed in tie-break order. */
+const APP_DOMAIN_TERMS: TermGroup<AppDomain>[] = [
+  {
+    value: 'crm',
+    strong: ['\\w*crm', 'sales'],
+    weak: ['pipelines?', 'deals?', 'leads?', 'prospects?'],
+  },
+  {
+    value: 'medical',
+    strong: ['medical', 'medications?', 'healthcare', 'telehealth', 'patients?', 'doctors?', 'clinics?', 'clinical', 'triage', 'hospitals?'],
+    weak: ['health', 'medicines?'],
+  },
+  {
+    value: 'dev',
+    strong: ['developers?', 'devops', 'devtools?', 'infrastructure', 'deployments?', 'git', 'github', 'gitlab', 'source code', 'code reviews?'],
+    weak: ['code', 'dev', 'cloud', 'servers?', 'deploy', 'apis?'],
+  },
+  {
+    value: 'commerce',
+    strong: ['e-?commerce', 'shops?', 'shopping', 'storefronts?', 'online store', 'carts?'],
+    weak: ['food', 'stores?', 'orders?', 'delivery', 'deliveries'],
+  },
+];
+
+/** Pick the closest starter template, or null for the general-purpose one. */
+export function detectAppDomain(
+  bp: Pick<Blueprint, 'appName' | 'description' | 'screens' | 'features'>,
+): AppDomain | null {
+  // Name and description say what the product is; screens and features only support that.
+  // Icon names are left out: a "code" icon says nothing about the product.
+  const primary = `${bp.appName || ''} ${bp.description || ''}`;
+  const supporting = [
+    ...(bp.screens || []).flatMap((screen) => [screen.name, screen.components]),
+    ...Object.values(bp.features || {}).flat(),
+  ].join(' ');
+  return matchTerms(APP_DOMAIN_TERMS, primary, supporting);
+}
+
 export function generateFrontendApp(bp: Blueprint): string {
   const name = bp.appName || 'BuildX App';
   const desc = bp.description || '';
   const safeNameJsx = `{${JSON.stringify(name)}}`;
   const safeDescJsx = `{${JSON.stringify(desc.length > 80 ? `${desc.slice(0, 80)}...` : desc)}}`;
-  const domainLower = (name + ' ' + desc + ' ' + JSON.stringify(bp.screens || []) + ' ' + JSON.stringify(bp.features || {})).toLowerCase();
+  const domain = detectAppDomain(bp);
 
-  const isCrm = domainLower.includes('crm') || domainLower.includes('pipeline') || domainLower.includes('sales') || domainLower.includes('deal') || domainLower.includes('lead') || domainLower.includes('flowcrm');
-  const isMedical = domainLower.includes('med') || domainLower.includes('health') || domainLower.includes('patient') || domainLower.includes('doctor') || domainLower.includes('clinic') || domainLower.includes('triage') || domainLower.includes('hospital');
-  const isDev = domainLower.includes('code') || domainLower.includes('dev') || domainLower.includes('infra') || domainLower.includes('cloud') || domainLower.includes('server') || domainLower.includes('deploy') || domainLower.includes('api') || domainLower.includes('git');
-  const isEcommerce = domainLower.includes('food') || domainLower.includes('fit') || domainLower.includes('order') || domainLower.includes('store') || domainLower.includes('shop') || domainLower.includes('cart') || domainLower.includes('delivery') || domainLower.includes('commerce');
-
-  if (isCrm) {
+  if (domain === 'crm') {
     return `import React, { useState } from 'react';
 
 export default function App() {
@@ -1249,7 +1286,7 @@ export default function App() {
 `;
   }
 
-  if (isMedical) {
+  if (domain === 'medical') {
     return `import React, { useState } from 'react';
 
 export default function App() {
@@ -1400,7 +1437,7 @@ export default function App() {
 `;
   }
 
-  if (isDev) {
+  if (domain === 'dev') {
     return `import React, { useState } from 'react';
 
 export default function App() {
@@ -1493,7 +1530,7 @@ export default function App() {
 `;
   }
 
-  if (isEcommerce) {
+  if (domain === 'commerce') {
     return `import React, { useState } from 'react';
 
 export default function App() {
@@ -1573,89 +1610,75 @@ export default function App() {
 `;
   }
 
-  // Default High-Density SaaS Interface
+  // General-purpose starter page: the project's own features and data shape, with neutral sample values
+  const { title, singular, columns, rows } = sampleRecords(bp);
+  const features = (bp.features?.core || []).slice(0, 4);
+  const literal = (value: unknown) => JSON.stringify(value, null, 2).replace(/\n/g, '\n  ');
   return `import React, { useState } from 'react';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('overview');
-
-  const metrics = [
-    { label: 'Monthly Recurring Revenue', value: '$84,200', change: '+18.4%' },
-    { label: 'Active Workspace Users', value: '1,420', change: '+12.1%' },
-    { label: 'System Availability', value: '99.9%', change: 'SLA OK' },
-    { label: 'Open Support Tickets', value: '18', change: '-4' },
-  ];
-
-  const items = [
-    { id: '#USR-9021', name: 'Acme Corp Admin', status: 'Active', plan: 'Enterprise', usage: '84%', lastSeen: '2m ago' },
-    { id: '#USR-9022', name: 'Vercel Workspace', status: 'Active', plan: 'Pro Tier', usage: '62%', lastSeen: '5m ago' },
-    { id: '#USR-9023', name: 'Supabase Project', status: 'Pending', plan: 'Starter', usage: '15%', lastSeen: '1h ago' },
-    { id: '#USR-9024', name: 'Linear Integration', status: 'Active', plan: 'Enterprise', usage: '91%', lastSeen: 'Just now' },
-  ];
+  const features: string[] = ${literal(features)};
+  const columns: { key: string; label: string }[] = ${literal(columns)};
+  const sampleRows: Record<string, string>[] = ${literal(rows)};
+  const [rows, setRows] = useState(sampleRows.slice(0, 4));
 
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans p-6">
       <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
         <div>
           <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
-          <p className="text-xs text-zinc-400 font-mono mt-1">${safeDescJsx}</p>
+          <p className="text-sm text-zinc-400 mt-1">${safeDescJsx}</p>
         </div>
-        <div className="flex items-center gap-3">
-          <button className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-semibold text-xs">
-            + Create Item
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setRows((current) => [...current, sampleRows[current.length % sampleRows.length]])}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors"
+        >
+          {${JSON.stringify(`Add ${singular}`)}}
+        </button>
       </header>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {metrics.map((m, i) => (
-          <div key={i} className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl">
-            <span className="font-mono text-[10px] text-zinc-500 uppercase tracking-widest block">{m.label}</span>
-            <div className="flex items-baseline justify-between mt-1">
-              <span className="text-xl font-bold text-white font-mono">{m.value}</span>
-              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">{m.change}</span>
+      {features.length > 0 && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+          {features.map((feature) => (
+            <div key={feature} className="bg-zinc-900 border border-white/10 rounded-2xl p-4 text-sm text-zinc-200">
+              {feature}
             </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl overflow-hidden shadow-2xl">
-        <div className="p-4 border-b border-white/10 flex justify-between items-center">
-          <span className="font-mono text-xs font-bold text-zinc-300">WORKSPACE ACTIVITY MONITOR</span>
+          ))}
         </div>
-        <table className="w-full text-left font-mono text-xs">
-          <thead className="bg-zinc-950 text-zinc-500 border-b border-white/10 text-[10px] uppercase">
-            <tr>
-              <th className="p-4">ID</th>
-              <th className="p-4">Workspace Name</th>
-              <th className="p-4">Status</th>
-              <th className="p-4">Plan Tier</th>
-              <th className="p-4">Quota Usage</th>
-              <th className="p-4">Last Activity</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5 text-zinc-300">
-            {items.map(item => (
-              <tr key={item.id} className="hover:bg-white/5 transition-colors">
-                <td className="p-4 font-bold text-indigo-400">{item.id}</td>
-                <td className="p-4 font-sans text-white">{item.name}</td>
-                <td className="p-4">
-                  <span className="px-2 py-0.5 rounded-full border text-[10px] bg-emerald-500/10 text-emerald-400 border-emerald-500/20">{item.status}</span>
-                </td>
-                <td className="p-4 text-zinc-300">{item.plan}</td>
-                <td className="p-4 text-zinc-400">{item.usage}</td>
-                <td className="p-4 text-zinc-500">{item.lastSeen}</td>
+      )}
+
+      <section className="bg-zinc-900 border border-white/10 rounded-2xl overflow-hidden">
+        <div className="p-4 border-b border-white/10 flex justify-between items-center gap-4">
+          <h2 className="text-sm font-semibold text-white">{${JSON.stringify(title)}}</h2>
+          <span className="text-xs text-zinc-400">Sample data</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="text-xs text-zinc-400 border-b border-white/10">
+              <tr>
+                {columns.map((column) => (
+                  <th key={column.key} className="p-4 font-medium">{column.label}</th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-white/5 text-zinc-300">
+              {rows.map((row, index) => (
+                <tr key={index} className="hover:bg-white/5 transition-colors">
+                  {columns.map((column) => (
+                    <td key={column.key} className="p-4">{row[column.key]}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }
 `;
 }
-
 
 function generateApiClient(bp: Blueprint): string {
   let code = `import axios from 'axios';

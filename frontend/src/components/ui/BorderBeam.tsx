@@ -1,4 +1,5 @@
-import type { CSSProperties } from "react";
+import { useRef, type CSSProperties } from "react";
+import { useInView } from "framer-motion";
 
 export interface BorderBeamProps {
   className?: string;
@@ -23,6 +24,8 @@ export function BorderBeam({
   colorTo = "#38BDF8",
   delay = 0,
 }: BorderBeamProps) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const inView = useInView(ref);
   const style = {
     "--beam-size": `${size}px`,
     "--beam-duration": `${duration}s`,
@@ -34,11 +37,15 @@ export function BorderBeam({
 
   return (
     <span
+      ref={ref}
       aria-hidden="true"
       className={`bx-border-beam ${className}`}
       style={style}
     >
-      <span className="bx-border-beam__spinner" />
+      <span
+        className="bx-border-beam__spinner"
+        style={{ animationPlayState: inView ? "running" : "paused" }}
+      />
     </span>
   );
 }

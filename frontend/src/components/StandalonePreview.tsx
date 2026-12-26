@@ -44,7 +44,7 @@ export default function StandalonePreview() {
               : "Loading saved preview…"}
           </span>
         </div>
-        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md border border-default bg-surface-2 text-[10.5px] font-mono text-zinc-400 shrink-0">
+        <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md border border-default bg-surface-2 text-2xs font-mono text-zinc-400 shrink-0">
           BuildX Preview
         </span>
       </header>

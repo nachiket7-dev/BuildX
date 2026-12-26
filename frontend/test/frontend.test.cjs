@@ -665,7 +665,7 @@ test('UI audit fixes: primitives, error states, routes, synthesizer, and CSS tok
   const appPanelsCss = fs.readFileSync(path.join(srcDir, 'app-panels.css'), 'utf8');
   const productCss = fs.readFileSync(path.join(srcDir, 'product.css'), 'utf8');
   const agentRunSrc = fs.readFileSync(path.join(srcDir, 'components/AgentRunHistory.tsx'), 'utf8');
-  const desktopSrc = fs.readFileSync(path.join(srcDir, 'components/DesktopDownload.tsx'), 'utf8');
+  const desktopSrc = fs.readFileSync(path.join(srcDir, 'components/DesktopDownloadModal.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.join(srcDir, 'App.tsx'), 'utf8');
   const agentPageSrc = fs.readFileSync(path.join(srcDir, 'components/AgentPage.tsx'), 'utf8');
 
@@ -1833,4 +1833,222 @@ test('Agent chat upgrades, model health fixes, and UI bug-fix regressions hold',
   assert.match(productCss, /\.landing-output-rail > span:first-child/);
   const indexCss = fs.readFileSync(nodePath.join(srcDir, 'index.css'), 'utf8');
   assert.match(indexCss, /\.sidebar-item\s*\{[\s\S]*padding:\s*0\.5rem 2\.15rem 0\.5rem 0\.75rem/);
+});
+
+test('UI audit bug fixes: count wording, blur source rule, and single search focus outline', () => {
+  const nodePath = require('node:path');
+  const { countLabel } = require('../src/lib/utils.ts');
+  assert.equal(countLabel(1, 'table'), '1 table');
+  assert.equal(countLabel(0, 'table'), '0 tables');
+  assert.equal(countLabel(1, 'story', 'stories'), '1 story');
+  assert.equal(countLabel(2, 'story', 'stories'), '2 stories');
+
+  // A hand-written -webkit- copy makes the CSS minifier drop the standard property, which
+  // removes the blur from production in Chrome. The build adds the prefix by itself.
+  const srcDir = nodePath.resolve(__dirname, '../src');
+  for (const file of fs.readdirSync(srcDir).filter((name) => name.endsWith('.css')))
+    assert.doesNotMatch(
+      fs.readFileSync(nodePath.join(srcDir, file), 'utf8'),
+      /-webkit-backdrop-filter\s*:/,
+      `${file} must only use the standard backdrop-filter property`,
+    );
+
+  const palette = fs.readFileSync(nodePath.join(srcDir, 'components/CommandPalette.tsx'), 'utf8');
+  assert.match(palette, /focus-visible:outline-none/);
+});
+
+test('styles use the shared design tokens instead of one-off values', async () => {
+  const nodePath = require('node:path');
+  const srcDir = nodePath.resolve(__dirname, '../src');
+  const read = (file) => fs.readFileSync(nodePath.join(srcDir, file), 'utf8');
+  const tokens = read('design-tokens.css');
+  const scale = new Set([0, 1, 2, 4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80, 112]);
+  // The logo is drawn to its own proportions; one row reserves room for its options button.
+  const brand = /\.brand-(mark|lockup|wordmark|name|cross)|entrance-name|buildx-symbol|wordmark/;
+  const problems = [];
+
+  for (const file of fs.readdirSync(srcDir).filter((n) => n.endsWith('.css') && n !== 'design-tokens.css')) {
+    const css = read(file).replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+      for (const line of body.split(';')) {
+        const at = line.indexOf(':');
+        const prop = line.slice(0, at).trim();
+        const value = line.slice(at + 1).trim();
+        if (at < 0 || !value) continue;
+        const report = () => problems.push(`${file} ${selector.trim()} { ${prop}: ${value} }`);
+        if (!/mask/.test(prop) && !prop.startsWith('--')) {
+          const own = value.replace(/var\((--beam-[\w-]+),[^)]*\)/g, '');
+          if (/#[0-9a-f]{3,8}\b|rgba?\(/i.test(own)) report();
+        }
+        if (brand.test(selector)) continue;
+        if (/^font(-size)?$/.test(prop) && /(^|\s)[\d.]+(px|rem)(?=[\s/]|$)/.test(value)) report();
+        if (/^(padding|margin|gap|row-gap|column-gap)/.test(prop) && !value.includes('(') && !value.includes('2.15rem'))
+          for (const [, n, unit] of value.matchAll(/(?:^|\s)-?([\d.]+)(px|rem)(?=\s|$)/g))
+            if (!scale.has(Number(n) * (unit === 'rem' ? 16 : 1)) && Number(n) < 121) report();
+      }
+  }
+  assert.deepEqual(problems, []);
+
+  // Every variable the styles use exists, and Tailwind's copies match the tokens.
+  const all = fs.readdirSync(srcDir).filter((n) => n.endsWith('.css')).map(read).join('\n');
+  const used = new Set([...all.matchAll(/var\((--(?:color|text|radius|tracking|white|black|accent|success|warning|danger|info)-[\w-]+)/g)].map((m) => m[1]));
+  assert.deepEqual([...used].filter((name) => !tokens.includes(`${name}:`)), []);
+  const tailwind = fs.readFileSync(nodePath.resolve(__dirname, '../tailwind.config.js'), 'utf8');
+  for (const [name, shade] of [['accent', '500'], ['accent-hover', '400'], ['accent-active', '600'], ['text-2', '400'], ['surface-0', '950'], ['surface-2', '900'], ['surface-3', '800']]) {
+    const hex = tokens.match(new RegExp(`--color-${name}:\\s*(#[0-9A-F]{6})`, 'i'))[1];
+    assert.match(tailwind, new RegExp(`${shade}: "${hex}"`, 'i'), `${name} and Tailwind ${shade} must match`);
+  }
+});
+
+test('motion: stylesheets and components share one set of timings', () => {
+  const path = require('node:path');
+  const src = path.join(__dirname, '..', 'src');
+  const tokens = fs.readFileSync(path.join(src, 'design-tokens.css'), 'utf8');
+  const { DURATION, EASE_OUT } = require('../src/lib/motion.ts');
+  for (const [name, seconds] of Object.entries(DURATION)) {
+    assert.equal(Number(tokens.match(new RegExp(`--dur-${name}: (\\d+)ms;`))?.[1]), Math.round(seconds * 1000), `--dur-${name}`);
+  }
+  assert.ok(tokens.includes(`--ease-out: cubic-bezier(${EASE_OUT.join(', ')});`));
+
+  // Loops, the opening brand sequence and stagger delays set their own pace.
+  const problems = [];
+  for (const file of fs.readdirSync(src).filter((name) => name.endsWith('.css') && name !== 'design-tokens.css')) {
+    const css = fs.readFileSync(path.join(src, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (/entrance|brand-(piece|upper|cross|name)/.test(selector)) continue;
+      for (const [, property, value] of body.matchAll(/(?:^|[;\s])(transition|animation):\s*([^;]+)/g)) {
+        if (/infinite|^none/.test(value) || /architecture-signal/.test(value)) continue;
+        const where = `${file} ${selector.trim().split('\n').pop()}: ${property}`;
+        for (const part of value.split(/,(?![^(]*\))/)) {
+          const first = part.trim().split(/\s+/).find((word) => /^[\d.]+m?s$|^var\(--dur-/.test(word));
+          if (first && !first.startsWith('var(') && Number.parseFloat(first) !== 0) problems.push(`${where} uses ${first}`);
+          if (/^all\b/.test(part.trim())) problems.push(`${where} animates everything`);
+          if (/cubic-bezier|ease-in(?!-out)/.test(part)) problems.push(`${where} has its own curve`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('motion: dialogs, menus and tooltips have their own closing animation', () => {
+  const path = require('node:path');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'experience.css'), 'utf8');
+  const nameFor = (selector) => {
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, list, body]) => list.includes(selector) && /animation: [a-z]/.test(body));
+    return rule?.[2].match(/animation: ([\w-]+)/)?.[1];
+  };
+  for (const [part, open] of [['.ui-modal', 'open'], ['.ui-modal-overlay', 'open'], ['.ui-menu', 'open'], ['.ui-tooltip', 'delayed-open']]) {
+    const enter = nameFor(`${part}[data-state="${open}"]`);
+    const exit = nameFor(`${part}[data-state="closed"]`);
+    assert.ok(enter && exit, part);
+    assert.notEqual(enter, exit, `${part} would vanish in one frame: Radix skips an exit that reuses the enter keyframes`);
+  }
+});
+
+test('every page can start loading its own code early, and only its own', () => {
+  const { chunksForPath, loadAgentPage, loadAppShell, loadBlueprintPage, loadGalleryPage, loadLoginPage } =
+    require('../src/lib/routeChunks.ts');
+  const expected = {
+    '/': [], '/home': [], '/preview/abc': [], '/login/callback': [], '/not-a-page': [], '/agents': [],
+    '/login': [loadLoginPage], '/signin': [loadLoginPage], '/signup': [loadLoginPage], '/auth': [loadLoginPage],
+    '/create': [loadAppShell, loadBlueprintPage], '/new': [loadAppShell, loadBlueprintPage],
+    '/blueprints/new': [loadAppShell, loadBlueprintPage], '/blueprint/abc': [loadAppShell, loadBlueprintPage],
+    '/gallery': [loadAppShell, loadGalleryPage], '/blueprints': [loadAppShell, loadGalleryPage],
+    '/agent': [loadAppShell, loadAgentPage], '/agent/abc': [loadAppShell, loadAgentPage],
+  };
+  for (const [route, loaders] of Object.entries(expected)) assert.deepEqual(chunksForPath(route), loaders, route);
+});
+
+test('files are highlighted by extension, with TypeScript for anything unknown', () => {
+  const { languageFor } = require('../src/lib/editorLanguage.ts');
+  assert.deepEqual(
+    ['a.tsx', 'a.ts', 'a.jsx', 'a.js', 'a.json', 'a.html', 'a.css', 'a.SQL', 'README.md', 'Dockerfile', 'constructor'].map(languageFor),
+    ['tsx', 'ts', 'jsx', 'js', 'json', 'html', 'css', 'sql', 'tsx', 'tsx', 'tsx'],
+  );
+});
+
+test('the start-up bundle never reaches the editor, diagram or drawer libraries', () => {
+  const nodePath = require('node:path');
+  const root = nodePath.resolve(__dirname, '../src');
+  const heavy = /^(@codemirror|@uiw|@lezer|@xyflow|mermaid|vaul|@number-flow|@radix-ui|react-resizable-panels)(\/|$)/;
+  const seen = new Set();
+  const visit = (file, trail) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    // Only static imports count: import() loads later, and types disappear when built.
+    const source = fs.readFileSync(file, 'utf8');
+    for (const [, name] of source.matchAll(/(?:^|\n)\s*(?:import|export)(?!\s+type\b)\s(?:[^'"();]*?\sfrom\s+)?['"]([^'"]+)['"]/g)) {
+      const next = [...trail, name];
+      assert.doesNotMatch(name, heavy, 'start-up now loads ' + next.join(' > '));
+      if (!name.startsWith('.') || name.endsWith('.css')) continue;
+      const base = nodePath.resolve(nodePath.dirname(file), name);
+      const found = [base, base + '.ts', base + '.tsx', nodePath.join(base, 'index.ts')]
+        .find((candidate) => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
+      if (found) visit(found, next);
+    }
+  };
+  visit(nodePath.join(root, 'main.tsx'), ['main.tsx']);
+  assert.ok(seen.size > 20, 'the import walk stopped early');
+
+  // Naming these in the bundler settings drags React into them, so every page downloads them.
+  const config = fs.readFileSync(nodePath.resolve(__dirname, '../vite.config.ts'), 'utf8');
+  assert.doesNotMatch(config.replace(/\/\/.*/g, ''), /codemirror|xyflow|lezer/);
+});
+
+test('stylesheets contain no animation that nothing plays', () => {
+  const nodePath = require('node:path');
+  const root = nodePath.resolve(__dirname, '../src');
+  const read = (pattern) => fs.readdirSync(root, { recursive: true })
+    .filter((name) => pattern.test(name)).map((name) => fs.readFileSync(nodePath.join(root, name), 'utf8')).join('\n');
+  const css = read(/\.css$/);
+  const uses = css.replace(/@keyframes\s+[\w-]+/g, '') + read(/\.tsx?$/);
+  const unused = [...css.matchAll(/@keyframes\s+([\w-]+)/g)].map((match) => match[1])
+    .filter((name) => !new RegExp('(^|[^\\w-])' + name + '([^\\w-]|$)').test(uses));
+  assert.deepEqual(unused, []);
+});
+
+test('layouts change only at the shared screen sizes', () => {
+  const nodePath = require('node:path');
+  const root = nodePath.resolve(__dirname, '../src');
+  const steps = [480, 640, 768, 1024, 1280, 1440];
+  const stray = [];
+  for (const name of fs.readdirSync(root, { recursive: true }).filter((file) => /\.(css|tsx?)$/.test(file))) {
+    const source = fs.readFileSync(nodePath.join(root, name), 'utf8');
+    const queries = name.endsWith('.css')
+      ? source.match(/@media[^{]+/g) || []
+      : source.match(/\((?:min|max)-width: \d+px\)/g) || [];
+    for (const query of queries)
+      for (const [, edge, size] of query.matchAll(/(min|max)-width:\s*(\d+)px/g))
+        if (!steps.includes(edge === 'min' ? Number(size) : Number(size) + 1)) stray.push(`${name}: ${query.trim()}`);
+  }
+  // The header drops the BuildX name on the very smallest phones, where the search button would cover it.
+  assert.deepEqual(stray, ['experience.css: @media (max-width: 374px)']);
+});
+
+test('Gallery and Login settle into place, and keep still for people who ask for less motion', () => {
+  const nodePath = require('node:path');
+  const read = (name) => fs.readFileSync(nodePath.resolve(__dirname, '../src/components', name), 'utf8');
+  assert.match(read('GalleryPage.tsx'), /<motion\.main[^>]*\{\.\.\.rise\(reducedMotion\)\}/);
+  assert.match(read('LoginPage.tsx'), /<motion\.main[\s\S]*?initial=\{reducedMotion \? false : \{ opacity: 0 \}\}/);
+  assert.match(read('LoginPage.tsx'), /className="auth-form-card" \{\.\.\.rise\(reducedMotion\)\}/);
+});
+
+test('the generating screen counts one item as one', () => {
+  const { StreamingView } = require('../src/components/StreamingView.tsx');
+  const labels = (count) => {
+    const some = (make) => Array.from({ length: count }, (_, i) => make(i));
+    const html = renderToStaticMarkup(React.createElement(StreamingView, {
+      progress: 40,
+      partialBlueprint: {
+        schema: some((i) => ({ table: `t${i}`, columns: [] })),
+        endpoints: some((i) => ({ method: 'GET', path: `/api/t${i}`, description: '' })),
+        screens: some((i) => ({ name: `S${i}`, icon: 'layout', components: '' })),
+      },
+    }));
+    const counts = html.slice(html.indexOf('generation-artifacts'), html.indexOf('generation-preview-grid'));
+    return [...counts.matchAll(/<span>([A-Z][a-z]+)<\/span>/g)].map((match) => match[1]);
+  };
+  assert.deepEqual(labels(1), ['Table', 'Endpoint', 'Screen']);
+  assert.deepEqual(labels(2), ['Tables', 'Endpoints', 'Screens']);
 });

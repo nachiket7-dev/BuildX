@@ -6,6 +6,7 @@ import {
   useInView,
   useReducedMotion,
 } from "framer-motion";
+import { spring, swap } from "../../lib/motion";
 import {
   ArrowRight,
   Check,
@@ -229,7 +230,7 @@ export function ProductDemo({
                 {currentView === tab.id && (
                   <motion.i
                     layoutId="demo-artifact-tab"
-                    transition={{ duration: reducedMotion ? 0 : 0.2 }}
+                    transition={spring(reducedMotion)}
                   />
                 )}
               </button>
@@ -239,10 +240,7 @@ export function ProductDemo({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={showIdea ? "idea" : currentView}
-                initial={{ opacity: 0, y: reducedMotion ? 0 : 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: reducedMotion ? 0 : 0.18 }}
+                {...swap(reducedMotion)}
               >
                 {showIdea ? (
                   <div className="demo-idea-canvas">

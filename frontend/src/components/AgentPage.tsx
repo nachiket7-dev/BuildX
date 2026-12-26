@@ -1,14 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Link, useParams, useNavigate, useOutletContext } from 'react-router-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { useEditorLanguage } from '../lib/editorLanguage';
+import { timed } from '../lib/motion';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 import { Drawer } from 'vaul';
 import CodeMirror from '@uiw/react-codemirror';
-import { javascript } from '@codemirror/lang-javascript';
-import { html } from '@codemirror/lang-html';
-import { css } from '@codemirror/lang-css';
-import { json } from '@codemirror/lang-json';
-import { sql } from '@codemirror/lang-sql';
 import { EditorView } from '@codemirror/view';
 import { EditorSelection, EditorState } from '@codemirror/state';
 import { unifiedMergeView } from '@codemirror/merge';
@@ -36,7 +33,8 @@ import { useCodeGeneration } from '../hooks/useCodeGeneration';
 import { useVFS } from '../context/VFSContext';
 import { queuedJobsEnabled } from '../lib/jobClient';
 import { CommandPalette, type PaletteAction } from './CommandPalette';
-import { SegmentedControl, Button } from './ui/primitives';
+import { Button } from './ui/Button';
+import { SegmentedControl } from './ui/SegmentedControl';
 import { Kbd } from './ui/Kbd';
 import { FileTypeIcon } from './ui/FileTypeIcon';
 import { ModelSelectorPill } from './ModelSelectorPill';
@@ -98,30 +96,6 @@ const cursorInlineDiffTheme = EditorView.theme({
     textDecoration: 'line-through !important',
   },
 });
-
-function getLanguageExtension(filename: string) {
-  const ext = filename.split('.').pop()?.toLowerCase();
-  switch (ext) {
-    case 'tsx':
-      return [javascript({ jsx: true, typescript: true })];
-    case 'ts':
-      return [javascript({ typescript: true })];
-    case 'jsx':
-      return [javascript({ jsx: true })];
-    case 'js':
-      return [javascript()];
-    case 'json':
-      return [json()];
-    case 'html':
-      return [html()];
-    case 'css':
-      return [css()];
-    case 'sql':
-      return [sql()];
-    default:
-      return [javascript({ jsx: true, typescript: true })];
-  }
-}
 
 interface VfsFile {
   path: string;
@@ -360,6 +334,8 @@ export function AgentPage() {
     setDiffKey((key) => key + 1);
   }, [vfs.pendingDiff, openFileTab, resolveStudioPath]);
 
+  const editorLanguage = useEditorLanguage(selectedFile?.path);
+
   // Mount raw DOM CodeMirror 6 unifiedMergeView when activeDiff applies to selectedFile
   useEffect(() => {
     if (!showEditorPane) return;
@@ -373,7 +349,7 @@ export function AgentPage() {
       const state = EditorState.create({
         doc: activeDiff.modified,
         extensions: [
-          ...getLanguageExtension(selectedFile.path),
+          ...editorLanguage,
           unifiedMergeView({
             original: activeDiff.original,
             highlightChanges: true,
@@ -402,7 +378,7 @@ export function AgentPage() {
         }
       };
     }
-  }, [activeDiff, selectedFile, diffKey, showEditorPane, effectiveDesktopMode]);
+  }, [activeDiff, selectedFile, diffKey, showEditorPane, effectiveDesktopMode, editorLanguage]);
 
   // Agent states
   const [prompt, setPrompt] = useState('');
@@ -1011,7 +987,7 @@ export function AgentPage() {
                 initial={reducedMotion ? false : { opacity: 0, y: 12 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, amount: 0.1 }}
-                transition={{ duration: reducedMotion ? 0 : 0.35, delay: reducedMotion ? 0 : (index % 2) * 0.045 }}
+                transition={{ ...timed(reducedMotion, 'slow'), delay: reducedMotion ? 0 : (index % 2) * 0.045 }}
               >
                 <span className="workspace-selector-avatar" aria-hidden="true">{w.appName?.[0]?.toUpperCase() || 'A'}</span>
                 <span className="workspace-selector-card-content">
@@ -1097,7 +1073,7 @@ export function AgentPage() {
                   if (next?.filePath) selectFileAndOpenTab(next.filePath);
                 };
                 return (
-                  <span className="inline-flex items-center gap-1 ml-1 text-[11px] font-mono text-zinc-400 shrink-0">
+                  <span className="inline-flex items-center gap-1 ml-1 text-2xs font-mono text-zinc-400 shrink-0">
                     <button type="button" onClick={() => stepDiff(-1)} className="px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-200" aria-label="Previous staged file" title="Previous staged file">Prev</button>
                     <span>{curIdx + 1}/{stagedDiffEntries.length}</span>
                     <button type="button" onClick={() => stepDiff(1)} className="px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-zinc-200" aria-label="Next staged file" title="Next staged file">Next</button>
@@ -1106,7 +1082,7 @@ export function AgentPage() {
               })()}
             </div>
             {activeDiff.summary && (
-              <p className="w-full text-[11px] text-zinc-400 font-sans truncate">
+              <p className="w-full text-2xs text-zinc-400 font-sans truncate">
                 {activeDiff.summary}
               </p>
             )}
@@ -1117,10 +1093,10 @@ export function AgentPage() {
                 </Button>
               )}
               <Button variant="success" size="sm" onClick={handleAcceptDiff} icon={<CheckCircle2 size={13} />} title="Accept Changes (⌘+Enter)">
-                Accept Changes <kbd className="text-[10px] font-mono ml-1">⌘Enter</kbd>
+                Accept Changes <kbd className="text-2xs font-mono ml-1">⌘Enter</kbd>
               </Button>
               <Button variant="danger" size="sm" onClick={handleRejectDiff} icon={<XCircle size={13} />} title="Reject (Esc)">
-                Reject <kbd className="text-[10px] font-mono ml-1">Esc</kbd>
+                Reject <kbd className="text-2xs font-mono ml-1">Esc</kbd>
               </Button>
             </div>
           </div>
@@ -1139,7 +1115,7 @@ export function AgentPage() {
             height="100%"
             theme={buildxEditorTheme}
             extensions={[
-              ...getLanguageExtension(selectedFile.path),
+              ...editorLanguage,
               ...buildxExtensions,
               EditorView.lineWrapping,
               EditorView.updateListener.of((vu) => {
@@ -1308,7 +1284,7 @@ export function AgentPage() {
                       chatInputRef.current?.focus();
                     }}
                   >
-                    <span className="truncate">{suggestion}</span>
+                    <span className="min-w-0 text-left">{suggestion}</span>
                     <ChevronRight size={12} aria-hidden="true" />
                   </button>
                 ))}
@@ -1517,7 +1493,7 @@ export function AgentPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2 font-sans text-[11px] text-zinc-400 min-w-0 tracking-tight shrink-0">
+        <div className="flex items-center gap-2 font-sans text-2xs text-zinc-400 min-w-0 tracking-tight shrink-0">
           {stagedDiffEntries.length > 0 && (
             <button
               type="button"
@@ -1548,7 +1524,7 @@ export function AgentPage() {
             type="button"
             aria-label="Open command palette (⌘K)"
             onClick={() => setIsPaletteOpen(true)}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-default bg-white/[0.03] text-zinc-300 hover:text-white hover:border-accent/40 hover:bg-accent-muted text-[11px] font-sans transition-all shrink-0"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-default bg-white/[0.03] text-zinc-300 hover:text-white hover:border-accent/40 hover:bg-accent-muted text-2xs font-sans pressable shrink-0"
             title="Search files and actions (⌘K)"
           >
             <Search size={11} aria-hidden />
@@ -1610,7 +1586,7 @@ export function AgentPage() {
                   <FileTypeIcon name={fileName} size={13} />
                   <span className="truncate max-w-[120px]">{fileName}</span>
                   {isStaged && (
-                    <span className="text-[9px] font-bold text-indigo-300" title="Staged AI diff">D</span>
+                    <span className="text-2xs font-bold text-indigo-300" title="Staged AI diff">D</span>
                   )}
                   {isDirty && (
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved changes" />
@@ -1620,7 +1596,7 @@ export function AgentPage() {
                   type="button"
                   aria-label={`Close ${fileName}`}
                   onClick={() => closeFileTab(tabPath)}
-                  className="agent-file-tab__close ml-0.5 p-1 rounded opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/10 text-zinc-400 hover:text-white transition-all shrink-0"
+                  className="agent-file-tab__close ml-0.5 p-1 rounded opacity-70 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:bg-white/10 text-zinc-400 hover:text-white transition shrink-0"
                   title="Close tab"
                 >
                   <XCircle size={11} aria-hidden />
@@ -1663,7 +1639,7 @@ export function AgentPage() {
               <span className="hidden sm:inline whitespace-nowrap shrink-0 text-zinc-400">
                 Ln {cursorPos.line}, Col {cursorPos.col}
               </span>
-              <span className="hidden md:inline whitespace-nowrap shrink-0 text-zinc-500 uppercase">
+              <span className="hidden xl:inline whitespace-nowrap shrink-0 text-zinc-500 uppercase">
                 {selectedFile.path.split('.').pop() || 'txt'}
               </span>
             </>
@@ -1721,7 +1697,7 @@ export function AgentPage() {
           {id && (
             <Link
               to={`/blueprint/${id}`}
-              className="text-[11px] font-mono text-indigo-300 hover:text-indigo-200 shrink-0"
+              className="text-2xs font-mono text-indigo-300 hover:text-indigo-200 shrink-0"
             >
               Full spec
             </Link>
@@ -1745,7 +1721,7 @@ export function AgentPage() {
         </nav>
         {phoneSurface === 'blueprint' ? (
           <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 space-y-4">
-            <p className="text-[11px] font-mono text-zinc-400 bg-surface-1 border border-default rounded-lg px-3 py-2">
+            <p className="text-2xs font-mono text-zinc-400 bg-surface-1 border border-default rounded-lg px-3 py-2">
               Read-only mobile blueprint view + agent chat. Open on tablet or desktop (≥768px) for the full code IDE.
             </p>
             {blueprint ? (
@@ -1754,7 +1730,7 @@ export function AgentPage() {
                   <h2 className="text-sm font-semibold text-white">{blueprint.appName}</h2>
                   <p className="text-xs text-zinc-300 leading-relaxed">{blueprint.description}</p>
                   {blueprint.architecture && (
-                    <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] font-mono text-indigo-200">
+                    <div className="flex flex-wrap gap-1.5 pt-1 text-2xs font-mono text-indigo-200">
                       <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.frontend}</span>
                       <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.backend}</span>
                       <span className="px-2 py-0.5 rounded bg-surface-1 border border-default">{blueprint.architecture.database}</span>
@@ -1763,7 +1739,7 @@ export function AgentPage() {
                 </div>
                 {(blueprint.features?.core?.length ?? 0) > 0 && (
                   <section className="space-y-1.5">
-                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                    <h3 className="text-2xs font-mono uppercase tracking-wider text-zinc-400">
                       Core Features ({blueprint.features.core.length})
                     </h3>
                     <ul className="space-y-1 text-xs text-zinc-200">
@@ -1777,14 +1753,14 @@ export function AgentPage() {
                 )}
                 {(blueprint.schema?.length ?? 0) > 0 && (
                   <section className="space-y-1.5">
-                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                    <h3 className="text-2xs font-mono uppercase tracking-wider text-zinc-400">
                       Tables ({blueprint.schema.length})
                     </h3>
                     <div className="space-y-2">
                       {blueprint.schema.map((t) => (
                         <div key={t.table} className="p-2.5 rounded-lg bg-surface-1 border border-default">
                           <div className="text-xs font-mono font-semibold text-white">{t.table}</div>
-                          <div className="mt-1 text-[11px] font-mono text-zinc-400 break-words">
+                          <div className="mt-1 text-2xs font-mono text-zinc-400 break-words">
                             {(t.columns || []).map((c) => c.name).join(', ')}
                           </div>
                         </div>
@@ -1794,7 +1770,7 @@ export function AgentPage() {
                 )}
                 {(blueprint.endpoints?.length ?? 0) > 0 && (
                   <section className="space-y-1.5">
-                    <h3 className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+                    <h3 className="text-2xs font-mono uppercase tracking-wider text-zinc-400">
                       Endpoints ({blueprint.endpoints.length})
                     </h3>
                     <div className="space-y-1.5">
@@ -1947,7 +1923,7 @@ export function AgentPage() {
                       </div>
                       <div className="space-y-1">
                         {(t.columns || []).slice(0, 6).map((c) => (
-                          <div key={c.name} className="flex justify-between text-[11px] font-mono text-zinc-400">
+                          <div key={c.name} className="flex justify-between text-2xs font-mono text-zinc-400">
                             <span className="text-zinc-200">{c.name}</span>
                             <span>{c.type}</span>
                           </div>
@@ -1962,12 +1938,12 @@ export function AgentPage() {
                   </h3>
                   {(blueprint?.endpoints || []).map((ep, i) => (
                     <div key={`${ep.path}-${i}`} className="p-2.5 rounded-xl bg-surface-1 border border-default flex items-start gap-2">
-                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${methodClass(ep.method)}`}>
+                      <span className={`text-2xs font-mono px-1.5 py-0.5 rounded border ${methodClass(ep.method)}`}>
                         {ep.method}
                       </span>
                       <div className="min-w-0">
                         <div className="text-xs font-mono text-zinc-100 break-all">{ep.path}</div>
-                        <div className="text-[11px] text-zinc-400">{ep.description}</div>
+                        <div className="text-2xs text-zinc-400">{ep.description}</div>
                       </div>
                     </div>
                   ))}

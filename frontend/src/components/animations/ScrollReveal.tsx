@@ -1,5 +1,6 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { DURATION, EASE_OUT } from '../../lib/motion';
 
 interface ScrollRevealProps {
   children: React.ReactNode;
@@ -14,7 +15,7 @@ export function ScrollReveal({
   children,
   direction = 'up',
   delay = 0,
-  duration = 0.5,
+  duration = DURATION.scene,
   className = '',
   distance = 30,
 }: ScrollRevealProps) {
@@ -47,7 +48,7 @@ export function ScrollReveal({
       transition={{
         duration,
         delay,
-        ease: [0.16, 1, 0.3, 1],
+        ease: EASE_OUT,
       }}
       className={className}
     >

@@ -246,7 +246,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
               id="enhance-ui-btn"
               onClick={handleEnhance}
               disabled={vfs.isEnhancingUi}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-sans font-semibold border transition-all whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-sans font-semibold border transition-colors whitespace-nowrap ${
                 vfs.isEnhancingUi
                   ? 'bg-indigo-500/10 border-indigo-500/20 text-indigo-300 cursor-not-allowed animate-pulse'
                   : 'bg-indigo-500/15 border-indigo-500/35 text-indigo-200 hover:bg-indigo-500/25 hover:border-indigo-400/60 hover:text-white'
@@ -275,7 +275,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                 type="button"
                 aria-pressed={runtimeMode === 'instant'}
                 onClick={() => setRuntimeMode('instant')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-sans border transition-all ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-sans border transition-colors ${
                   runtimeMode === 'instant'
                     ? 'bg-accent-muted text-accent-hover border-accent/45 font-semibold'
                     : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5'
@@ -289,7 +289,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                 type="button"
                 aria-pressed={runtimeMode === 'fullstack'}
                 onClick={() => setRuntimeMode('fullstack')}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-sans border transition-all ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-sans border transition-colors ${
                   runtimeMode === 'fullstack'
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 font-semibold'
                     : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5'
@@ -307,7 +307,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
             id="preview-inspect-btn"
             aria-pressed={isInspecting}
             onClick={() => setIsInspecting((prev) => !prev)}
-            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-sans font-semibold border transition-all whitespace-nowrap ${
+            className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-sans font-semibold border transition-colors whitespace-nowrap ${
               isInspecting
                 ? 'bg-accent-muted text-accent-hover border-accent/50'
                 : 'bg-surface-1 text-zinc-300 border-default hover:text-white hover:bg-white/5'
@@ -333,7 +333,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                   userPickedViewportRef.current = true;
                   setSelectedViewport(id);
                 }}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-mono border transition-all ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-mono border transition-colors ${
                   selectedViewport === id
                     ? 'bg-accent-muted text-accent-hover border-accent/45 font-semibold'
                     : 'border-transparent text-zinc-400 hover:text-white hover:bg-white/5'
@@ -408,7 +408,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
 
       {/* Frame Container */}
       <div
-        className={`w-full flex-1 min-h-0 flex flex-col rounded-2xl border border-white/10 overflow-hidden bg-zinc-950 shadow-2xl relative transition-all duration-200 ${
+        className={`w-full flex-1 min-h-0 flex flex-col rounded-2xl border border-white/10 overflow-hidden bg-zinc-950 shadow-2xl relative transition ${
           isInspecting ? 'ring-2 ring-indigo-400/50 shadow-indigo-500/10' : ''
         }`}
       >
@@ -438,7 +438,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
         {/* Canvas Display with Device Bezel Framing for Tablet/Mobile */}
         <div className="w-full flex-1 min-h-0 bg-surface-0 flex justify-center overflow-auto relative p-0">
           <div
-            className={`relative h-full transition-all duration-300 ease-in-out flex flex-col min-h-0 ${
+            className={`preview-device relative h-full flex flex-col min-h-0 ${
               selectedViewport !== 'desktop'
                 ? 'my-3 rounded-2xl border-2 border-white/15 bg-black shadow-2xl overflow-hidden'
                 : ''
@@ -573,7 +573,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
           {runtimeError && (
             <div
               role="alert"
-              className="absolute bottom-4 left-4 right-4 z-40 p-4 bg-red-950/90 border border-red-500/40 rounded-xl backdrop-blur-md shadow-2xl flex flex-col gap-3 max-w-xl mx-auto text-white transition-all duration-200"
+              className="absolute bottom-4 left-4 right-4 z-40 p-4 bg-red-950/90 border border-red-500/40 rounded-xl backdrop-blur-md shadow-2xl flex flex-col gap-3 max-w-xl mx-auto text-white"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -608,7 +608,7 @@ export const LivePreview: React.FC<LivePreviewProps> = ({
                   type="button"
                   onClick={handleAutoFix}
                   disabled={isAutoFixing || !onPromptAgent}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-bold font-sans transition-all shadow-md shadow-red-500/20"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500 hover:bg-red-600 disabled:opacity-50 text-white text-xs font-bold font-sans pressable shadow-md shadow-red-500/20"
                 >
                   <Zap size={13} className={isAutoFixing ? 'animate-spin' : ''} aria-hidden />
                   <span>{isAutoFixing ? 'Sending to agent...' : 'Ask agent to fix'}</span>

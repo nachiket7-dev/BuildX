@@ -1,6 +1,7 @@
 import { GENERATION_STAGES, agentState } from "../lib/generationStages";
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { rise, swap, timed } from "../lib/motion";
 import { Check, Database, FileCode2, Layers, Loader2 } from "./ui/icons";
 import NumberFlow from "@number-flow/react";
 import { TextShimmer } from "./ui/TextShimmer";
@@ -87,11 +88,7 @@ export function StreamingView({
             className="generation-progress-fill"
             initial={false}
             animate={{ width: `${percent}%` }}
-            transition={
-              reducedMotion
-                ? { duration: 0 }
-                : { duration: 0.45, ease: [0.22, 1, 0.36, 1] }
-            }
+            transition={timed(reducedMotion, "scene")}
           >
             {!reducedMotion && percent > 0 && percent < 100 && (
               <span className="generation-progress-sheen" aria-hidden="true" />
@@ -139,10 +136,7 @@ export function StreamingView({
             key={latest.log || latest.message || latest.agent + latest.status}
             className="generation-live-note"
             role="status"
-            initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-            transition={{ duration: reducedMotion ? 0 : 0.18 }}
+            {...swap(reducedMotion)}
           >
             {latest.log ||
               latest.message ||
@@ -154,27 +148,30 @@ export function StreamingView({
       <div className="generation-artifacts">
         {[
           {
-            label: "Tables",
+            one: "Table",
+            many: "Tables",
             count: partialBlueprint.schema?.length || 0,
             Icon: Database,
           },
           {
-            label: "Endpoints",
+            one: "Endpoint",
+            many: "Endpoints",
             count: partialBlueprint.endpoints?.length || 0,
             Icon: FileCode2,
           },
           {
-            label: "Screens",
+            one: "Screen",
+            many: "Screens",
             count: partialBlueprint.screens?.length || 0,
             Icon: Layers,
           },
-        ].map(({ label, count, Icon }) => (
-          <div key={label}>
+        ].map(({ one, many, count, Icon }) => (
+          <div key={many}>
             <Icon size={17} />
             <strong className="tabular-nums">
               <NumberFlow value={count} />
             </strong>
-            <span>{label}</span>
+            <span>{count === 1 ? one : many}</span>
           </div>
         ))}
       </div>
@@ -192,9 +189,7 @@ export function StreamingView({
                 <motion.div
                   key={table.table}
                   className="generation-received"
-                  initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: reducedMotion ? 0 : 0.22, delay: i * 0.04 }}
+                  {...rise(reducedMotion, i * 0.04)}
                 >
                   <strong>{table.table}</strong>
                   <small>{(table.columns || []).length} fields</small>
@@ -215,9 +210,7 @@ export function StreamingView({
                 <motion.div
                   key={endpoint.method + endpoint.path}
                   className="generation-received"
-                  initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: reducedMotion ? 0 : 0.22, delay: i * 0.04 }}
+                  {...rise(reducedMotion, i * 0.04)}
                 >
                   <small>{endpoint.method}</small>
                   <code>{endpoint.path}</code>
@@ -238,9 +231,7 @@ export function StreamingView({
                 <motion.div
                   key={screen.name}
                   className="generation-received"
-                  initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: reducedMotion ? 0 : 0.22, delay: i * 0.04 }}
+                  {...rise(reducedMotion, i * 0.04)}
                 >
                   <strong>{screen.name}</strong>
                 </motion.div>

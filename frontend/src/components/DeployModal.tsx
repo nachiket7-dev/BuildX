@@ -80,6 +80,8 @@ export function DeployModal({
   const operation = useRef(false);
   useEffect(() => () => clearTimeout(copyTimer.current), []);
   useEffect(() => {
+    // Nothing is cleared while closing, so the dialog fades out with its content in place.
+    if (!isOpen) return;
     const ticket = ++request.current;
     setProject(null);
     setError("");
@@ -89,7 +91,7 @@ export function DeployModal({
     setSelected(initialTarget);
     setBusy(false);
     operation.current = false;
-    if (!isOpen || !blueprintId) {
+    if (!blueprintId) {
       setLoading(false);
       return;
     }

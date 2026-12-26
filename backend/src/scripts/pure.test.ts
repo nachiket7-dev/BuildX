@@ -8,8 +8,8 @@ import {
   isPlausibleBackendApp,
 } from '../lib/codegen/skeletonizer';
 import { extractJSON } from '../lib/jsonExtract';
-import { applyBlueprintFallbacks, coerceBlueprintInput, deriveScreenPath, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
-import { generateMonorepoFiles, streamScaffoldZip } from '../lib/scaffold';
+import { applyBlueprintFallbacks, coerceBlueprintInput, deriveLayoutParadigm, deriveScreenPath, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
+import { detectAppDomain, generateFrontendApp, generateMonorepoFiles, streamScaffoldZip } from '../lib/scaffold';
 import {
   completeWithPipelineFallback,
   isModelCoolingDown,
@@ -808,4 +808,80 @@ test('AUTO_FIX pipeline prioritizes fast verified fallbacks and GeminiProvider b
   assert.equal(provider.timeout, 45000);
   assert.equal(PIPELINE_ROUTES.AUTO_FIX.fallback, 'gemini-3.5-flash-lite');
   assert.ok(PIPELINE_ROUTES.AUTO_FIX.alternates?.includes('openrouter-free'));
+});
+
+test('starter template choice matches whole words and ignores icon names', () => {
+  const app = (appName: string, description = '', core: string[] = [], icon = 'layout') =>
+    ({
+      appName,
+      description,
+      screens: [{ name: 'Items', icon, components: 'Item list and form' }],
+      features: { authentication: ['Sign in'], core, admin: [], optional: [] },
+    }) as unknown as Blueprint;
+
+  // Partial words and icon names used to pick an unrelated template.
+  assert.equal(detectAppDomain(app('Audit Tasks', 'A task tracking application', [], 'code')), null);
+  assert.equal(detectAppDomain(app('Digital wedding planner')), null); // di-git-al
+  assert.equal(detectAppDomain(app('Therapist booking')), null); // ther-api-st
+  assert.equal(detectAppDomain(app('Social media scheduler')), null); // med-ia
+  assert.equal(detectAppDomain(app('School leaderboard')), null); // lead-erboard
+  assert.equal(detectAppDomain(app('Team outfit planner')), null); // out-fit
+  // One everyday word is not enough on its own.
+  assert.equal(detectAppDomain(app('Recipe box', 'Store recipes and share them', ['Export via API'])), null);
+
+  assert.equal(detectAppDomain(app('FlowCRM', 'Track deals and leads')), 'crm');
+  assert.equal(detectAppDomain(app('CareDesk', 'Patient triage for clinics')), 'medical');
+  assert.equal(detectAppDomain(app('ShipLog', 'Deployment history for developers')), 'dev');
+  assert.equal(detectAppDomain(app('Biteswift', 'Food delivery for busy teams')), 'commerce');
+
+  const source = generateFrontendApp(app('Audit Tasks', 'A task tracking application', [], 'code'));
+  assert.doesNotMatch(source, /Developer Console|All Systems Operational/);
+});
+
+test('preview layout is chosen by whole words, so an ordinary web app is not shown in a phone', () => {
+  const layout = (appName: string, description = '') => deriveLayoutParadigm({ appName, description });
+  const dashboard = 'LEFT_SIDEBAR_DASHBOARD';
+  assert.equal(layout('Audit Tasks', 'A task tracking application'), dashboard); // app-lication
+  assert.equal(layout('Expense app', 'An app to split bills'), dashboard);
+  assert.equal(layout('History notes', 'A profitable outfit planner'), dashboard); // story, fit
+  assert.equal(layout('Social media scheduler', 'Plan posts for a brand'), dashboard);
+  assert.equal(layout('Recipe box', 'Store recipes in order to share them'), dashboard);
+  assert.equal(layout('Therapist booking', 'A mobile-friendly calendar'), dashboard); // api
+
+  assert.equal(layout('FitPal', 'Workout tracking for beginners'), 'MOBILE_EMULATOR_SHELL');
+  assert.equal(layout('Trail notes', 'A mobile app for hikers'), 'MOBILE_EMULATOR_SHELL');
+  assert.equal(layout('ShopEase', 'Buy handmade goods'), 'TOP_NAV_STOREFRONT');
+  assert.equal(layout('Biteswift', 'Food delivery for busy teams'), 'TOP_NAV_STOREFRONT');
+  assert.equal(layout('DevConnect', 'Telemetry for developers'), 'SPLIT_CONSOLE');
+  assert.equal(deriveLayoutParadigm({ appName: 'Notes', layoutParadigm: 'FULLSCREEN_CANVAS' }), 'FULLSCREEN_CANVAS');
+});
+
+test('the general starter page shows the project\'s own data shape, never invented business figures', () => {
+  const column = (name: string, type: string) => ({ name, type });
+  const bp = {
+    appName: 'Streaks',
+    description: 'Daily habits "for teams"',
+    screens: [{ name: 'Habits', icon: 'layout', components: 'Habit list' }],
+    features: { authentication: [], core: ['Check in every day', 'See your streak'], admin: [], optional: [] },
+    schema: [
+      { table: 'users', columns: [column('id', 'uuid'), column('email', 'text')] },
+      {
+        table: 'daily_habits',
+        columns: [
+          column('id', 'uuid'), column('user_id', 'uuid'), column('title', 'text'), column('is_done', 'boolean'),
+          column('streak_length', 'integer'), column('meta', 'jsonb'), column('due_date', 'date'), column('created_at', 'timestamp'),
+        ],
+      },
+    ],
+  } as unknown as Blueprint;
+
+  const source = generateFrontendApp(bp);
+  assert.doesNotMatch(source, /\$\d|Revenue|Acme|Vercel|Enterprise|SLA|user_id|jsonb|created_at/);
+  for (const text of ['Daily habits', 'Add daily habit', 'Sample title 1', 'Streak length', 'Check in every day', 'Sample data'])
+    assert.ok(source.includes(text), text);
+  assert.ok(isPlausibleFrontendApp(source));
+
+  // A blueprint with no usable tables still gets a page.
+  const empty = generateFrontendApp({ appName: 'Blank', screens: [], features: {}, schema: [] } as unknown as Blueprint);
+  assert.ok(empty.includes('Sample name 1') && isPlausibleFrontendApp(empty));
 });

@@ -19,10 +19,10 @@ export function HomePage({ ready = true }: { ready?: boolean }) {
       <main id="main-content" tabIndex={-1}>
         <LandingHero ready={ready} />
         <MechanismSection />
-        <ScrollReveal distance={14} duration={0.4}>
+        <ScrollReveal distance={14}>
           <ProofSection />
         </ScrollReveal>
-        <ScrollReveal distance={14} duration={0.4}>
+        <ScrollReveal distance={14}>
           <FAQSection />
         </ScrollReveal>
       </main>

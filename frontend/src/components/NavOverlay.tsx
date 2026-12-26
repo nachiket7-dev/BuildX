@@ -3,7 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import { Drawer } from "vaul";
 import { useReducedMotion } from "framer-motion";
 import { ArrowUpRight, Download, X } from "./ui/icons";
-import { DesktopDownloadModal } from "./DesktopDownload";
+import { DesktopDownloadModal } from "./DesktopDownloadModal";
 import { Button } from "./ui/Button";
 import { isDesktopApp } from "../lib/platform";
 

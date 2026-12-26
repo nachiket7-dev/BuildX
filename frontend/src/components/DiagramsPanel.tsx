@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Blueprint } from "../lib/types";
+import { countLabel } from "../lib/utils";
 import {
   cleanMermaidChart,
   generateERDiagram,
@@ -21,35 +22,35 @@ const loadMermaid = (() => {
         themeVariables: {
           darkMode: true,
           background: "#0A0A0B",
-          mainBkg: "#14141A",
-          primaryColor: "#1B1B26",
-          primaryTextColor: "#F4F4F5",
+          mainBkg: "#111113",
+          primaryColor: "#1F1F23",
+          primaryTextColor: "#FAFAFA",
           primaryBorderColor: "#7C7CF4",
-          secondaryColor: "#141418",
-          secondaryTextColor: "#E4E4EF",
-          secondaryBorderColor: "#3F3F52",
-          tertiaryColor: "#111115",
-          tertiaryTextColor: "#D4D4E0",
+          secondaryColor: "#111113",
+          secondaryTextColor: "#D4D4DB",
+          secondaryBorderColor: "#2E2E35",
+          tertiaryColor: "#111113",
+          tertiaryTextColor: "#D4D4DB",
           lineColor: "#8F8FF7",
-          textColor: "#E4E4EF",
+          textColor: "#D4D4DB",
           nodeBorder: "#7C7CF4",
-          clusterBkg: "#141418",
-          clusterBorder: "#3F3F52",
-          titleColor: "#F4F4F5",
-          edgeLabelBackground: "#14141A",
-          actorBkg: "#181822",
+          clusterBkg: "#111113",
+          clusterBorder: "#2E2E35",
+          titleColor: "#FAFAFA",
+          edgeLabelBackground: "#111113",
+          actorBkg: "#18181B",
           actorBorder: "#7C7CF4",
-          actorTextColor: "#F4F4F5",
-          actorLineColor: "#4A4A62",
+          actorTextColor: "#FAFAFA",
+          actorLineColor: "#2E2E35",
           signalColor: "#9999F7",
-          signalTextColor: "#E4E4EF",
-          labelBoxBkgColor: "#181822",
+          signalTextColor: "#D4D4DB",
+          labelBoxBkgColor: "#18181B",
           labelBoxBorderColor: "#7C7CF4",
-          labelTextColor: "#F4F4F5",
+          labelTextColor: "#FAFAFA",
           loopTextColor: "#D4D4F7",
           noteBkgColor: "#1E1E2E",
           noteBorderColor: "#7C7CF4",
-          noteTextColor: "#E4E4F5",
+          noteTextColor: "#D4D4DB",
           activationBkgColor: "#26263A",
           activationBorderColor: "#8F8FF7",
           sequenceNumberColor: "#0A0A0B",
@@ -201,23 +202,23 @@ function MermaidRenderer({
       <div
         className="rounded-xl p-6 text-center"
         style={{
-          background: "var(--surface2)",
+          background: "var(--color-surface-2)",
           border: "1px solid var(--color-border)",
         }}
       >
-        <p className="text-sm" style={{ color: "var(--coral)" }}>
+        <p className="text-sm" style={{ color: "var(--color-danger)" }}>
           {error}
         </p>
         <details className="mt-3 text-left">
           <summary
             className="font-sans text-xs cursor-pointer tracking-tight"
-            style={{ color: "var(--text3)" }}
+            style={{ color: "var(--color-text-3)" }}
           >
             View source
           </summary>
           <pre
             className="mt-2 p-3 rounded-lg text-xs font-mono overflow-x-auto"
-            style={{ background: "var(--surface3)", color: "var(--text2)" }}
+            style={{ background: "var(--color-surface-3)", color: "var(--color-text-2)" }}
           >
             {activeChart}
           </pre>
@@ -314,7 +315,6 @@ function MermaidRenderer({
             style={{
               width: zoom === 1 ? undefined : `${Math.round(zoom * 100)}%`,
               minWidth: zoom > 1 ? `${Math.round(zoom * 100)}%` : undefined,
-              transition: "width 160ms ease",
             }}
             dangerouslySetInnerHTML={{ __html: svg }}
           />
@@ -361,7 +361,6 @@ function MermaidRenderer({
             style={{
               width: zoom === 1 ? undefined : `${Math.round(zoom * 100)}%`,
               minWidth: zoom > 1 ? `${Math.round(zoom * 100)}%` : undefined,
-              transition: "width 160ms ease",
             }}
             dangerouslySetInnerHTML={{
               __html: svg.replace(/\b(id|href|xlink:href|aria-labelledby)="#?mermaid-([^"]+)"/g, '$1="mermaid-fs-$2"')
@@ -431,9 +430,10 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
       )}
       {hasData && activeTab === "er" && (
         <div>
-          <p className="text-xs mb-4" style={{ color: "var(--text3)" }}>
+          <p className="text-xs mb-4" style={{ color: "var(--color-text-3)" }}>
             Entity-Relationship diagram showing{" "}
-            {(blueprint.schema || []).length} tables and their relationships
+            {countLabel((blueprint.schema || []).length, "table")} and{" "}
+            {(blueprint.schema || []).length === 1 ? "its" : "their"} relationships
           </p>
           <MermaidRenderer
             key="er"
@@ -447,7 +447,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
 
       {hasData && activeTab === "arch" && (
         <div>
-          <p className="text-xs mb-4" style={{ color: "var(--text3)" }}>
+          <p className="text-xs mb-4" style={{ color: "var(--color-text-3)" }}>
             System architecture and technology stack
           </p>
           <MermaidRenderer
@@ -462,7 +462,7 @@ export function DiagramsPanel({ blueprint }: { blueprint: Blueprint }) {
 
       {hasData && activeTab === "api" && (
         <div>
-          <p className="text-xs mb-4" style={{ color: "var(--text3)" }}>
+          <p className="text-xs mb-4" style={{ color: "var(--color-text-3)" }}>
             API request flow sequence diagram
           </p>
           <MermaidRenderer

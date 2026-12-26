@@ -1,12 +1,12 @@
 import { useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { DURATION, EASE_OUT } from "../../lib/motion";
 import { ArrowDown, ArrowUpRight } from "../ui/icons";
 import { Link } from "react-router-dom";
 import { ProductDemo } from "./ProductDemo";
 import type { DemoArtifact } from "./BlueprintArtifact";
 import { DesktopDownload } from "../DesktopDownload";
 
-const HERO_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 const OUTPUT_SHORTCUTS: { label: string; view: DemoArtifact }[] = [
   { label: "Database schemas", view: "schema" },
   { label: "API architecture", view: "api" },
@@ -26,7 +26,7 @@ export function LandingHero({ ready = true }: { ready?: boolean }) {
       : {
           initial: { opacity: 0, y: 12 },
           animate: ready ? { opacity: 1, y: 0 } : { opacity: 0, y: 12 },
-          transition: { duration: 0.44, delay, ease: HERO_EASE },
+          transition: { duration: DURATION.scene, delay, ease: EASE_OUT },
         };
 
   function jumpToArtifact(view: DemoArtifact) {

@@ -99,7 +99,7 @@ export const buildxHighlightStyle = HighlightStyle.define([
   { tag: [tags.propertyName, tags.variableName], color: '#E2E8F0' },
   { tag: tags.number, color: '#F59E0B' },
   { tag: tags.operator, color: '#F472B6' },
-  { tag: tags.comment, color: '#64748B', fontStyle: 'italic' },
+  { tag: tags.comment, color: '#78859A', fontStyle: 'italic' },
   { tag: tags.punctuation, color: '#94A3B8' },
 ]);
 

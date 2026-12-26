@@ -4,20 +4,16 @@ import React, {
   useEffect,
   useLayoutEffect,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   ChevronUp,
   Send,
   Sparkles,
 } from "./ui/icons";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import type { ChatMessage } from "../hooks/useRefinement";
 import type { Blueprint } from "../lib/types";
-import {
-  timelineNodeSlide,
-  timelineContainer,
-  commandDock as commandDockVariants,
-} from "../lib/motion";
+import { rise } from "../lib/motion";
 
 interface RefinementChatProps {
   messages: ChatMessage[];
@@ -93,7 +89,7 @@ function resolveSuggestions(blueprint?: Blueprint): string[] {
   ];
 }
 
-const SHELL_TRANSITION_MS = 360;
+const SHELL_TRANSITION_MS = 300;
 
 interface ConversationTurn {
   user: ChatMessage;
@@ -129,12 +125,17 @@ function useAnchorBounds(
       const target = anchorRef.current;
       if (!target) return;
       const rect = target.getBoundingClientRect();
-      setBounds({ left: rect.left, width: rect.width });
+      setBounds((prev) =>
+        prev.left === rect.left && prev.width === rect.width
+          ? prev
+          : { left: rect.left, width: rect.width },
+      );
     }
 
     update();
 
-    const observer = new ResizeObserver(update);
+    // Applied before the browser paints, so the bar moves with the page instead of a frame behind.
+    const observer = new ResizeObserver(() => flushSync(update));
     observer.observe(el);
 
     const shell = el.closest(".app-shell__main");
@@ -164,7 +165,11 @@ function useAnchorBounds(
       const target = anchorRef.current;
       if (!target) return;
       const rect = target.getBoundingClientRect();
-      setBounds({ left: rect.left, width: rect.width });
+      setBounds((prev) =>
+        prev.left === rect.left && prev.width === rect.width
+          ? prev
+          : { left: rect.left, width: rect.width },
+      );
     }
 
     update();
@@ -192,6 +197,7 @@ export function RefinementChat({
   anchorRef,
   layoutSyncKey,
 }: RefinementChatProps) {
+  const reducedMotion = useReducedMotion();
   const [isExpanded, setIsExpanded] = useState(false);
   const [input, setInput] = useState("");
   const [mounted, setMounted] = useState(false);
@@ -251,7 +257,7 @@ export function RefinementChat({
     setInput(suggestionText);
     setIsExpanded(true);
     clearTimeout(focusTimerRef.current);
-    focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 50);
+    focusTimerRef.current = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 50);
   };
 
   const suggestions = resolveSuggestions(blueprint);
@@ -262,10 +268,8 @@ export function RefinementChat({
 
   const chatPanel = (
     <motion.div
-      variants={commandDockVariants}
-      initial="hidden"
-      animate="show"
-      className={`refine-chat pointer-events-auto bg-bg-surface/95 backdrop-blur-xl border border-default rounded-2xl p-3.5 shadow-2xl relative overflow-hidden transition-all duration-200 ${
+      {...rise(reducedMotion)}
+      className={`refine-chat pointer-events-auto bg-bg-surface/95 backdrop-blur-xl border border-default rounded-2xl p-3.5 shadow-2xl relative overflow-hidden transition-colors ${
         isExpanded
           ? "border-accent/40 ring-1 ring-accent/20"
           : "hover:border-strong"
@@ -280,7 +284,7 @@ export function RefinementChat({
             setIsExpanded(next);
             if (next) {
               clearTimeout(focusTimerRef.current);
-              focusTimerRef.current = setTimeout(() => inputRef.current?.focus(), 100);
+              focusTimerRef.current = setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 100);
             }
           }}
           className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left group cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-accent rounded-md"
@@ -305,7 +309,7 @@ export function RefinementChat({
               <ChevronUp
                 size={15}
                 strokeWidth={2}
-                className={`transition-transform duration-300 ${isExpanded ? "rotate-180 text-accent-hover" : ""}`}
+                className={`transition-transform duration-200 ${isExpanded ? "rotate-180 text-accent-hover" : ""}`}
                 aria-hidden
               />
             </div>
@@ -323,7 +327,7 @@ export function RefinementChat({
                   setIsExpanded(true);
                   handleSuggestion(s);
                 }}
-                className="px-2.5 py-1 rounded-full text-[11px] bg-white/5 hover:bg-accent-muted border border-white/10 hover:border-accent/40 text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
+                className="px-2.5 py-1 rounded-full text-2xs bg-white/5 hover:bg-accent-muted border border-white/10 hover:border-accent/40 text-zinc-300 hover:text-white transition-colors whitespace-nowrap"
               >
                 {s}
               </button>
@@ -338,7 +342,7 @@ export function RefinementChat({
               e.stopPropagation();
               onClear();
             }}
-            className="ml-3 px-2 py-1 text-[11px] font-sans text-zinc-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
+            className="ml-3 px-2 py-1 text-2xs font-sans text-zinc-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
             title="Clear chat"
           >
             Clear
@@ -348,21 +352,18 @@ export function RefinementChat({
 
       {/* Timeline Event Feed */}
       <div
-        className={`refine-chat__collapse overflow-hidden transition-all duration-300 ${isExpanded ? "mt-3" : ""}`}
+        className={`refine-chat__collapse ${isExpanded ? "refine-chat__collapse--open" : ""}`}
         aria-hidden={!isExpanded}
         ref={(node) => {
           if (node) node.inert = !isExpanded;
         }}
-        style={{ maxHeight: isExpanded ? "min(55vh, 440px)" : "0px" }}
       >
+        <div className="refine-chat__clip">
         <div
           className={`refine-chat__scroll ${messages.length > 0 ? "refine-chat__scroll--has-history p-4 max-h-[380px]" : "p-2 max-h-none"} overflow-y-auto relative`}
         >
           {messages.length > 0 ? (
-            <motion.div
-              variants={timelineContainer}
-              initial="hidden"
-              animate="show"
+            <div
               className="border-l border-white/10 ml-3 pl-4 space-y-6 font-sans text-xs"
             >
               {conversationTurns.map((turn, turnIndex) => (
@@ -372,17 +373,17 @@ export function RefinementChat({
                 >
                   {/* User Question Node */}
                   <motion.div
-                    variants={timelineNodeSlide}
+                    {...rise(reducedMotion)}
                     className="timeline-entry relative"
                   >
-                    <div className="flex items-center gap-2 mb-1.5 text-[11px] text-zinc-400">
-                      <span className="font-mono text-[11px] text-accent-hover font-semibold">
+                    <div className="flex items-center gap-2 mb-1.5 text-2xs text-zinc-400">
+                      <span className="font-mono text-2xs text-accent-hover font-semibold">
                         You
                       </span>
                       <span className="text-zinc-500">•</span>
                       <span>Request #{turnIndex + 1}</span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-accent-muted border border-accent/25 text-zinc-100 leading-relaxed font-sans text-[13px]">
+                    <div className="p-3.5 rounded-xl bg-accent-muted border border-accent/25 text-zinc-100 leading-relaxed font-sans text-ui">
                       {turn.user.content}
                     </div>
                   </motion.div>
@@ -390,18 +391,18 @@ export function RefinementChat({
                   {/* Assistant Answer Node */}
                   {turn.assistant ? (
                     <motion.div
-                      variants={timelineNodeSlide}
+                      {...rise(reducedMotion)}
                       className="timeline-entry relative"
                     >
-                      <div className="text-[11px] text-zinc-400 mb-1.5">BuildX</div>
-                      <div className="p-3.5 rounded-xl bg-surface-1 border border-default text-zinc-200 leading-relaxed font-sans text-[13px]">
+                      <div className="text-2xs text-zinc-400 mb-1.5">BuildX</div>
+                      <div className="p-3.5 rounded-xl bg-surface-1 border border-default text-zinc-200 leading-relaxed font-sans text-ui">
                         {turn.assistant.content}
                       </div>
                     </motion.div>
                   ) : pendingUserMessage?.timestamp === turn.user.timestamp &&
                     isRefining ? (
                     <motion.div
-                      variants={timelineNodeSlide}
+                      {...rise(reducedMotion)}
                       className="timeline-entry relative"
                     >
                       <div className="p-3 rounded-xl border border-default text-zinc-300" role="status">
@@ -415,10 +416,10 @@ export function RefinementChat({
 
               {/* Clearance spacer above sticky composer */}
               <div className="h-8 sm:h-10 w-full pointer-events-none" />
-            </motion.div>
+            </div>
           ) : (
             <div className="refine-chat__suggestions p-2.5 space-y-1.5">
-              <span className="font-sans text-[11px] uppercase tracking-wider text-zinc-400 font-semibold block select-none">
+              <span className="font-sans text-2xs uppercase tracking-wider text-zinc-400 font-semibold block select-none">
                 TRY SAYING
               </span>
               <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar pb-1 whitespace-nowrap">
@@ -428,7 +429,7 @@ export function RefinementChat({
                     type="button"
                     onClick={() => handleSuggestion(s)}
                     disabled={isRefining}
-                    className="bg-white/5 hover:bg-accent-muted border border-default hover:border-accent/40 text-zinc-300 hover:text-white font-sans text-xs px-2.5 py-1.5 rounded-md transition-all shrink-0 cursor-pointer text-left tracking-tight disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="bg-white/5 hover:bg-accent-muted border border-default hover:border-accent/40 text-zinc-300 hover:text-white font-sans text-xs px-2.5 py-1.5 rounded-md pressable shrink-0 cursor-pointer text-left tracking-tight disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {s}
                   </button>
@@ -437,10 +438,8 @@ export function RefinementChat({
             </div>
           )}
         </div>
-      </div>
 
-      {/* Docked Glass Input Bar */}
-      {isExpanded && (
+          {/* Docked Glass Input Bar */}
         <form
           onSubmit={handleSubmit}
           className="bg-bg/95 border-t border-default pt-3 mt-2 sticky bottom-0 z-10 backdrop-blur-xl"
@@ -469,7 +468,7 @@ export function RefinementChat({
                   : 'e.g. "Add Stripe payment webhooks with idempotency"'
               }
               maxLength={500}
-              className="bg-surface-0 border border-default focus:border-accent/60 text-white font-sans text-xs px-3 py-2 min-h-[36px] rounded-lg flex-1 min-w-[180px] placeholder:text-zinc-400 transition-all"
+              className="bg-surface-0 border border-default focus:border-accent/60 text-white font-sans text-xs px-3 py-2 min-h-[36px] rounded-lg flex-1 min-w-[180px] placeholder:text-zinc-400 transition-colors"
             />
 
             {isRefining && onStop && (
@@ -481,12 +480,10 @@ export function RefinementChat({
                 Stop request
               </button>
             )}
-            <motion.button
-              whileHover={{ scale: 1.02 }}
-              whileTap={{ scale: 0.98 }}
+            <button
               type="submit"
               disabled={!input.trim() || isRefining}
-              className="bg-accent hover:bg-accent-hover text-primary-foreground font-sans text-xs font-semibold px-3.5 py-2 min-h-[36px] rounded-lg transition-all shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
+              className="bg-accent hover:bg-accent-hover text-primary-foreground font-sans text-xs font-semibold px-3.5 py-2 min-h-[36px] rounded-lg pressable shrink-0 flex items-center justify-center border-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
               aria-label={isRefining ? "Refining" : "Send refinement"}
             >
               {isRefining ? (
@@ -497,10 +494,11 @@ export function RefinementChat({
                   <Send size={12} />
                 </>
               )}
-            </motion.button>
+            </button>
           </div>
         </form>
-      )}
+        </div>
+      </div>
     </motion.div>
   );
 

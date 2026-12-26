@@ -133,7 +133,7 @@ export function ArchTopologyCanvas({
         markerEnd,
         style: { stroke: "#38BDF8", strokeWidth: 1.6 },
         labelStyle: { fill: "#BAE6FD", fontSize: 10, fontFamily: "var(--font-mono)" },
-        labelBgStyle: { fill: "#13131A", fillOpacity: 0.9 },
+        labelBgStyle: { fill: "#111113", fillOpacity: 0.9 },
       },
       {
         id: "client-backend",
@@ -144,7 +144,7 @@ export function ArchTopologyCanvas({
         markerEnd,
         style: edgeStyle,
         labelStyle: { fill: "#D4D4FF", fontSize: 10, fontFamily: "var(--font-mono)" },
-        labelBgStyle: { fill: "#13131A", fillOpacity: 0.9 },
+        labelBgStyle: { fill: "#111113", fillOpacity: 0.9 },
       },
       {
         id: "auth-backend",
@@ -155,7 +155,7 @@ export function ArchTopologyCanvas({
         markerEnd,
         style: { stroke: "#38BDF8", strokeWidth: 1.4 },
         labelStyle: { fill: "#BAE6FD", fontSize: 10, fontFamily: "var(--font-mono)" },
-        labelBgStyle: { fill: "#13131A", fillOpacity: 0.9 },
+        labelBgStyle: { fill: "#111113", fillOpacity: 0.9 },
       },
       {
         id: "backend-db",
@@ -166,7 +166,7 @@ export function ArchTopologyCanvas({
         markerEnd: { type: MarkerType.ArrowClosed, color: "#34D399" },
         style: { stroke: "#34D399", strokeWidth: 1.8 },
         labelStyle: { fill: "#A7F3D0", fontSize: 10, fontFamily: "var(--font-mono)" },
-        labelBgStyle: { fill: "#13131A", fillOpacity: 0.9 },
+        labelBgStyle: { fill: "#111113", fillOpacity: 0.9 },
       },
       {
         id: "backend-hosting",
@@ -176,7 +176,7 @@ export function ArchTopologyCanvas({
         markerEnd,
         style: { stroke: "rgba(161, 161, 170, 0.5)", strokeDasharray: "5 4", strokeWidth: 1.4 },
         labelStyle: { fill: "#A1A1AA", fontSize: 10, fontFamily: "var(--font-mono)" },
-        labelBgStyle: { fill: "#13131A", fillOpacity: 0.9 },
+        labelBgStyle: { fill: "#111113", fillOpacity: 0.9 },
       },
     ];
 

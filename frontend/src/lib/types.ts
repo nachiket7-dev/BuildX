@@ -144,13 +144,6 @@ export type PipelineStage =
   | 'PREVIEW_GENERATION'
   | 'SCHEMA_VERIFIER';
 
-export interface ModelExecutionMetadata {
-  stage: PipelineStage;
-  modelName: string;
-  isFallback: boolean;
-  reasoningText?: string;
-}
-
 export interface PipelineStageEvent {
   stage: PipelineStage;
   state: 'start' | 'completed' | 'fallback';

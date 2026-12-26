@@ -30,14 +30,14 @@ export default defineConfig({
     sourcemap: false,
     rolldownOptions: {
       output: {
+        // Only name what every page needs. A named chunk also pulls in everything it depends on,
+        // so naming the editor or diagram libraries here would put React inside them and make
+        // every page download both. Left alone, they load with the screens that use them.
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return;
-          if (id.includes('@lezer') || id.includes('@codemirror/lang-') || id.includes('@codemirror/language')) return 'vendor-codemirror-lang';
-          if (id.includes('@codemirror') || id.includes('@uiw/react-codemirror')) return 'vendor-codemirror-core';
-          if (id.includes('@xyflow')) return 'vendor-xyflow';
-          if (id.includes('framer-motion') || id.includes('motion-dom') || id.includes('motion-utils')) return 'vendor-motion';
-          if (id.includes('lucide-react')) return 'vendor-icons';
-          if (id.includes('react-router') || id.includes('@tanstack/react-query')) return 'vendor-router-query';
+          if (/node_modules\/(react|react-dom|scheduler|use-sync-external-store)\//.test(id)) return 'vendor-react';
+          if (/node_modules\/(framer-motion|motion-dom|motion-utils)\//.test(id)) return 'vendor-motion';
+          if (/node_modules\/(react-router|react-router-dom|@tanstack\/(react-query|query-core))\//.test(id)) return 'vendor-router-query';
         },
       },
     },

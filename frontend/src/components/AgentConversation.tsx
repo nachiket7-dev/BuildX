@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { rise } from "../lib/motion";
 import { AlertCircle, Check, ChevronRight, Copy, Cpu, Loader2, Sparkles, User } from "./ui/icons";
 import { FileTypeIcon } from "./ui/FileTypeIcon";
 
@@ -288,9 +289,7 @@ export function AgentMessage({
 
   return (
     <motion.article
-      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: reducedMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
+      {...rise(reducedMotion)}
       className={`agent-message agent-message--${role}${message.error ? " agent-message--error" : ""}`}
       aria-label={role === "user" ? "Your message" : "Agent response"}
     >

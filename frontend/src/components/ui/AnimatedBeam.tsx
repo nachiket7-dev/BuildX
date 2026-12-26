@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
+import { useInView } from "framer-motion";
 
 export interface AnimatedBeamEdge {
   id: string;
@@ -24,9 +25,12 @@ export function AnimatedBeam({
   className = "",
   edges,
 }: AnimatedBeamProps) {
+  const ref = useRef<SVGSVGElement>(null);
+  const inView = useInView(ref);
   const scopeId = useId().replace(/:/g, "");
   return (
     <svg
+      ref={ref}
       className={`bx-animated-beam ${className}`}
       viewBox={viewBox}
       preserveAspectRatio="none"
@@ -79,6 +83,7 @@ export function AnimatedBeam({
             style={{
               animationDuration: `${edge.duration ?? 2.8}s`,
               animationDelay: `${edge.delay ?? 0}s`,
+              animationPlayState: inView ? "running" : "paused",
             }}
           />
         </g>

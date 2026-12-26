@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { spring, swap } from "../lib/motion";
 import type { StackSpec } from "../lib/types";
 
 export const STACK_LABELS: Record<string, string> = {
@@ -173,11 +174,7 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
                     layoutId={`studio-layer-${pillId}`}
                     className="studio-layer-pill"
                     aria-hidden="true"
-                    transition={
-                      reducedMotion
-                        ? { duration: 0 }
-                        : { type: "spring", stiffness: 380, damping: 32 }
-                    }
+                    transition={spring(reducedMotion)}
                   />
                 )}
                 <span>{layer.number}</span>
@@ -189,10 +186,7 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
         <AnimatePresence mode="wait" initial={false}>
           <motion.p
             key={active}
-            initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-            transition={{ duration: reducedMotion ? 0 : 0.16 }}
+            {...swap(reducedMotion)}
           >
             {layers[active].detail}
           </motion.p>

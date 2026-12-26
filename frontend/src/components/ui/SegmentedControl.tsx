@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from "react";
 import { motion, useReducedMotion } from "framer-motion";
+import { spring } from "../../lib/motion";
 import { cn } from "../../lib/utils";
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -89,11 +90,7 @@ export function SegmentedControl<T extends string>({
             <motion.span
               className="ui-segment-pill"
               layoutId={`segment-${id}`}
-              transition={
-                reduceMotion
-                  ? { duration: 0 }
-                  : { type: "spring", stiffness: 380, damping: 32 }
-              }
+              transition={spring(reduceMotion)}
             />
           )}
           <span className="ui-segment-label">

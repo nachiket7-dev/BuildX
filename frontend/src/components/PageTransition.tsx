@@ -1,5 +1,6 @@
 import { ReactNode } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import { timed } from '../lib/motion';
 
 interface PageTransitionProps {
   children: ReactNode;
@@ -14,10 +15,7 @@ export function PageTransition({ children, viewKey }: PageTransitionProps) {
       key={viewKey}
       initial={reduceMotion ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: reduceMotion ? 0 : 0.22,
-        ease: [0.16, 1, 0.3, 1],
-      }}
+      transition={timed(reduceMotion)}
       className="page-view will-change-transform"
       style={{ transformOrigin: 'center top' }}
     >

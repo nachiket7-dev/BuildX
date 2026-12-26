@@ -379,7 +379,7 @@ export function CommandPalette({
   let flatIdx = 0;
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Quick actions" description={scope === 'agent' ? 'Search files, workspace actions, and models.' : 'Navigate BuildX and export your project.'} size="lg">
+    <Modal instant isOpen={isOpen} onClose={onClose} title="Quick actions" description={scope === 'agent' ? 'Search files, workspace actions, and models.' : 'Navigate BuildX and export your project.'} size="lg">
       <div className="space-y-3" onKeyDown={handleKeyDown}>
         {/* ── Search Input ────────────────────────────────────────── */}
         <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-default bg-surface-1 focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/25 transition-colors">
@@ -398,7 +398,7 @@ export function CommandPalette({
               setSelectedIndex(0);
             }}
             placeholder={appName ? `Search ${appName} workspace…` : 'Search files, actions, models…'}
-            className="flex-1 bg-transparent text-sm text-white placeholder:text-zinc-400 outline-none font-sans"
+            className="flex-1 bg-transparent text-sm text-white placeholder:text-zinc-400 outline-none focus-visible:outline-none font-sans"
             autoComplete="off"
             spellCheck={false}
           />
@@ -423,7 +423,7 @@ export function CommandPalette({
               <div key={group.category} className="mb-1.5">
                 {/* Category Header */}
                 <div className="px-3 py-1.5 flex items-center gap-2">
-                  <span className="text-[11px] font-sans font-semibold text-zinc-400 uppercase tracking-wider">
+                  <span className="text-2xs font-sans font-semibold text-zinc-400 uppercase tracking-wider">
                     {group.label}
                   </span>
                   <div className="flex-1 h-px bg-white/[0.06]" />
@@ -458,17 +458,17 @@ export function CommandPalette({
                         {item.icon}
                       </span>
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13px] font-medium truncate font-sans">
+                        <div className="text-ui font-medium truncate font-sans">
                           {item.label}
                         </div>
                         {item.description && (
-                          <div className="text-[11px] text-zinc-400 truncate font-sans">
+                          <div className="text-2xs text-zinc-400 truncate font-sans">
                             {item.description}
                           </div>
                         )}
                       </div>
                       {isSelected && (
-                        <span className="shrink-0 flex items-center gap-1 text-[11px] font-mono text-accent-hover">
+                        <span className="shrink-0 flex items-center gap-1 text-2xs font-mono text-accent-hover">
                           <CornerDownLeft size={10} />
                           select
                         </span>
@@ -482,7 +482,7 @@ export function CommandPalette({
         </div>
 
         {/* ── Footer Hints ────────────────────────────────────────── */}
-        <div className="flex items-center justify-between pt-2.5 border-t border-default text-[11px] font-mono text-zinc-400">
+        <div className="flex items-center justify-between pt-2.5 border-t border-default text-2xs font-mono text-zinc-400">
           <div className="flex items-center gap-3">
             <span className="flex items-center gap-1">
               <ChevronUp size={10} />
@@ -498,7 +498,7 @@ export function CommandPalette({
             </span>
           </div>
           {isAgentBusy && (
-            <span className="flex items-center gap-1.5 text-[11px] font-mono text-amber-400">
+            <span className="flex items-center gap-1.5 text-2xs font-mono text-amber-400">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
               Agent running
             </span>

@@ -1,3 +1,16 @@
+import palette from "tailwindcss/colors";
+
+// Hex copies of design-tokens.css, needed because classes such as bg-indigo-500/10 mix in opacity.
+// Every hue the app may use maps to one family here, so stray classes stay on the palette.
+const accent = {
+  50: "#F0F0FF", 100: "#E0E0FF", 200: "#C4C4FF", 300: "#A9A9FA", 400: "#8F8FF7", 500: "#7C7CF4",
+  600: "#6E6EE8", 700: "#5656C9", 800: "#3C3C8F", 900: "#28284F", 950: "#1C1C2E",
+};
+const neutral = {
+  50: "#FAFAFA", 100: "#FAFAFA", 200: "#E4E4E9", 300: "#D4D4DB", 400: "#A1A1AA", 500: "#9494A3",
+  600: "#52525B", 700: "#3F3F46", 800: "#1F1F23", 900: "#18181B", 950: "#0A0A0B",
+};
+
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
@@ -16,7 +29,21 @@ export default {
         mono: ['"JetBrains Mono"', '"Fira Code"', "monospace"],
         display: ['"Plus Jakarta Sans"', "Inter", "system-ui", "sans-serif"],
       },
+      fontSize: {
+        "2xs": ["var(--text-2xs)", "1rem"],
+        ui: ["var(--text-ui)", "1.25rem"],
+      },
       colors: {
+        zinc: neutral,
+        slate: neutral,
+        gray: neutral,
+        indigo: accent,
+        purple: accent,
+        violet: accent,
+        green: palette.emerald,
+        yellow: palette.amber,
+        blue: palette.sky,
+        cyan: palette.sky,
         surface: {
           0: "var(--color-surface-0)",
           1: "var(--color-surface-1)",
@@ -84,55 +111,6 @@ export default {
         lg: "var(--radius)",
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
-      },
-      keyframes: {
-        "accordion-down": {
-          from: { height: "0" },
-          to: { height: "var(--radix-accordion-content-height)" },
-        },
-        "accordion-up": {
-          from: { height: "var(--radix-accordion-content-height)" },
-          to: { height: "0" },
-        },
-        breathe: {
-          "0%, 100%": {
-            boxShadow: "0 0 20px rgba(124,124,244,0.18)",
-            transform: "scale(1)",
-          },
-          "50%": {
-            boxShadow: "0 0 45px rgba(124,124,244,0.38)",
-            transform: "scale(1.05)",
-          },
-        },
-        fadeIn: {
-          from: { opacity: "0" },
-          to: { opacity: "1" },
-        },
-        slideUp: {
-          from: { opacity: "0", transform: "translateY(16px)" },
-          to: { opacity: "1", transform: "translateY(0)" },
-        },
-        terminalPulse: {
-          "0%, 100%": { opacity: "1" },
-          "50%": { opacity: "0.4" },
-        },
-        glitch: {
-          "0%, 100%": { transform: "translate(0)" },
-          "20%": { transform: "translate(-2px, 2px)" },
-          "40%": { transform: "translate(-2px, -2px)" },
-          "60%": { transform: "translate(2px, 2px)" },
-          "80%": { transform: "translate(2px, -2px)" },
-        },
-      },
-      animation: {
-        "accordion-down": "accordion-down 0.2s ease-out",
-        "accordion-up": "accordion-up 0.2s ease-out",
-        "pulse-slow": "pulse 3s ease-in-out infinite",
-        breathe: "breathe 2.5s ease-in-out infinite",
-        "fade-in": "fadeIn 0.3s ease-out forwards",
-        "slide-up": "slideUp 0.4s ease-out forwards",
-        "terminal-cursor": "terminalPulse 1s step-end infinite",
-        glitch: "glitch 1s linear infinite",
       },
     },
   },

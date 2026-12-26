@@ -1,47 +1,132 @@
 /**
- * BuildX Design Tokens — Single Source of Truth
- * All colors, spacing, typography, shadows, radii, transitions defined here.
- * Tailwind config references these CSS variables.
- * Import this file at the top of index.css
+ * BuildX design tokens: the only place where colors, type sizes, corners and
+ * letter spacing are defined. Stylesheets use these names; tailwind.config.js
+ * maps its classes to the same values.
+ *
+ * Spacing (padding, margin, gap) uses one scale, written as plain lengths:
+ * 0 1 2 4 6 8 10 12 16 20 24 32 40 48 64 80 112
+ *
+ * Layouts change at 480 640 768 1024 1280 1440, the same steps as Tailwind's sm, md, lg
+ * and xl. Media queries cannot read variables, so write them as plain lengths:
+ * (min-width: 768px) from a step up, (max-width: 767px) below it.
  */
-
-/* ─── Color Primitives ────────────────────────────────────────────────── */
-
-/* Surfaces — 4-level depth system */
 :root {
+  /* Surfaces, darkest to lightest */
+  --color-black: #000000;
   --color-surface-0: #0A0A0B;
+  --color-editor: #0F0F12;
   --color-surface-1: #111113;
   --color-surface-2: #18181B;
   --color-surface-3: #1F1F23;
+  --color-surface-glass: rgba(24, 24, 28, 0.6);
+  --color-surface-overlay: rgba(13, 13, 15, 0.86);
 
-  /* Accent — Single brand color with variants */
-  --color-accent: #7C7CF4;
-  --color-accent-hover: #8F8FF7;
-  --color-accent-active: #6E6EE8;
-  --color-accent-muted: rgba(124, 124, 244, 0.12);
-  --color-accent-border: rgba(124, 124, 244, 0.35);
-  --color-accent-glow: rgba(124, 124, 244, 0.25);
-
-  /* Semantic — Only these hues allowed */
-  --color-success: #10B981;
-  --color-success-dim: rgba(16, 185, 129, 0.1);
-  --color-warning: #F59E0B;
-  --color-warning-dim: rgba(245, 158, 11, 0.08);
-  --color-danger: #EF4444;
-  --color-danger-dim: rgba(239, 68, 68, 0.08);
-  --color-info: #3B82F6;
-  --color-info-dim: rgba(59, 130, 246, 0.1);
-
-  /* Text — 3 levels only */
+  /* Text, strongest to quietest. Faint is for disabled or decorative marks only. */
   --color-text-1: #FAFAFA;
+  --color-text-soft: #D4D4DB;
   --color-text-2: #A1A1AA;
   --color-text-3: #9494A3;
+  --color-text-faint: #71717A;
 
   /* Borders */
   --color-border: rgba(255, 255, 255, 0.08);
   --color-border-strong: rgba(255, 255, 255, 0.15);
+  --color-line-solid: #2E2E35;
 
-  /* ─── Semantic Aliases (for Tailwind/Shadcn compatibility) ────────────── */
+  /* Accent: the one brand color */
+  --color-accent-surface: #1C1C2E;
+  --color-accent-active: #6E6EE8;
+  --color-accent: #7C7CF4;
+  --color-accent-hover: #8F8FF7;
+  --color-accent-text: #C4C4FF;
+  --color-accent-muted: var(--accent-a2);
+  --color-accent-border: var(--accent-a4);
+
+  /* Status colors: a surface, the color, and a text shade */
+  --color-success-surface: #0F241D;
+  --color-success: #10B981;
+  --color-success-text: #6EE7B7;
+  --color-success-dim: var(--success-a1);
+  --color-warning-surface: #2A2010;
+  --color-warning: #F59E0B;
+  --color-warning-text: #FCD34D;
+  --color-warning-dim: var(--warning-a1);
+  --color-danger-surface: #2A1518;
+  --color-danger: #EF4444;
+  --color-danger-text: #FCA5A5;
+  --color-danger-dim: var(--danger-a1);
+  --color-info-surface: #0F2230;
+  --color-info: #38BDF8;
+  --color-info-text: #7DD3FC;
+  --color-info-dim: var(--info-a1);
+
+  /* See-through steps for tints, borders and shadows */
+  --white-1: rgba(255, 255, 255, 0.03);
+  --white-2: rgba(255, 255, 255, 0.05);
+  --white-3: rgba(255, 255, 255, 0.08);
+  --white-4: rgba(255, 255, 255, 0.15);
+  --white-5: rgba(255, 255, 255, 0.3);
+  --black-1: rgba(0, 0, 0, 0.25);
+  --black-2: rgba(0, 0, 0, 0.45);
+  --black-3: rgba(0, 0, 0, 0.7);
+  --accent-a1: rgba(124, 124, 244, 0.06);
+  --accent-a2: rgba(124, 124, 244, 0.12);
+  --accent-a3: rgba(124, 124, 244, 0.22);
+  --accent-a4: rgba(124, 124, 244, 0.35);
+  --accent-a5: rgba(124, 124, 244, 0.6);
+  --success-a1: rgba(16, 185, 129, 0.1);
+  --success-a2: rgba(16, 185, 129, 0.3);
+  --warning-a1: rgba(245, 158, 11, 0.1);
+  --warning-a2: rgba(245, 158, 11, 0.3);
+  --danger-a1: rgba(239, 68, 68, 0.1);
+  --danger-a2: rgba(239, 68, 68, 0.3);
+  --info-a1: rgba(56, 189, 248, 0.1);
+  --info-a2: rgba(56, 189, 248, 0.3);
+
+  /* Header, sidebar and active navigation */
+  --shell-border: var(--accent-a2);
+  --shell-border-subtle: var(--white-2);
+  --shell-inset-glow: var(--accent-a1);
+  --nav-active-bg: var(--accent-a2);
+  --nav-active-border: var(--accent-a4);
+  --nav-active-text: var(--color-accent-hover);
+
+  /* Typefaces: Jakarta for headings, Inter for the interface, JetBrains Mono for data */
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+
+  /* Type sizes. Names match Tailwind's; 2xs and ui are the two extra steps.
+     Art is only for the drawn mini-screens in illustrations, never for reading. */
+  --text-art: 0.5625rem;
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-ui: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-page: clamp(1.75rem, 3vw, 2.25rem);
+  --text-3xl: clamp(2rem, 3.6vw, 2.75rem);
+  --text-display: clamp(2.75rem, 5.6vw, 4.5rem);
+
+  /* Letter spacing */
+  --tracking-tight: -0.035em;
+  --tracking-snug: -0.015em;
+  --tracking-wide: 0.02em;
+  --tracking-label: 0.08em;
+
+  /* Corners. Names match Tailwind's. */
+  --radius: 0.5rem;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-full: 999px;
+
+  /* Channel values for the shared component classes in tailwind.config.js */
   --background: 240 5% 4%;
   --foreground: 0 0% 98%;
   --card: 240 5% 7%;
@@ -61,48 +146,14 @@
   --border: 240 5% 15%;
   --input: 240 5% 15%;
   --ring: 240 84% 72%;
-  --radius: 0.5rem;
 
-  /* ─── BuildX Runtime Palette Aliases ───────────────────────────────────── */
-  --editor-bg: #0F0F12;
-
-  /* Accent Variants */
-  --accent-hex: #7C7CF4;
-  --accent2: #8F8FF7;
-  --accent3: #10b981;
-  --accent-deep: #6464E8;
-  --accent-glow: rgba(124, 124, 244, 0.12);
-  --accent-rgb: 124, 124, 244;
-
-  /* Semantic */
-  --green: #10b981;
-  --green-dim: rgba(16, 185, 129, 0.1);
-  --amber: #f59e0b;
-  --amber-dim: rgba(245, 158, 11, 0.08);
-  --coral: #ef4444;
-  --coral-dim: rgba(239, 68, 68, 0.08);
-  --blue: #3b82f6;
-  --blue-dim: rgba(59, 130, 246, 0.1);
-  --purple: #7C7CF4;
-  --purple-dim: rgba(124, 124, 244, 0.1);
-
-  /* Text */
-  --text: #ffffff;
-  --text2: #a1a1aa;
-  --text3: #9494a3;
-
-  /* Shell */
-  --shell-bg: rgba(10, 10, 11, 0.85);
-  --shell-bg-solid: #111113;
-  --shell-border: rgba(124, 124, 244, 0.12);
-  --shell-border-subtle: rgba(255, 255, 255, 0.06);
-  --shell-inset-glow: rgba(124, 124, 244, 0.08);
-  --nav-active-bg: var(--accent-glow);
-  --nav-active-border: rgba(124, 124, 244, 0.28);
-  --nav-active-text: var(--accent2);
-
-  /* Typography */
-  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
-  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  /* Motion: five lengths and two curves. Loops and the opening brand sequence keep their own pace.
+     lib/motion.ts holds the same values for components. */
+  --dur-press: 120ms;
+  --dur-fast: 150ms;
+  --dur-base: 200ms;
+  --dur-slow: 280ms;
+  --dur-scene: 480ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }

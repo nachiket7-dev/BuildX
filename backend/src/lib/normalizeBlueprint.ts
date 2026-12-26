@@ -1,5 +1,6 @@
 import { Blueprint, BlueprintSchema, type BuildTask, type IntakeAnswers, type UserStory } from './types';
 import { generateMonorepoFiles } from './scaffold';
+import { matchTerms, type TermGroup } from './termMatch';
 import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
@@ -58,22 +59,34 @@ function safeParadigm(p: unknown): Blueprint['layoutParadigm'] {
   return undefined;
 }
 
+/** Whole-word terms per preview layout, listed in tie-break order. Anything else gets a dashboard. */
+const LAYOUT_TERMS: TermGroup<NonNullable<Blueprint['layoutParadigm']>>[] = [
+  {
+    value: 'TOP_NAV_STOREFRONT',
+    strong: ['food\\w*', 'shop(?!-?lift)\\w*', '\\w*commerce', 'storefronts?', 'online store', 'restaurants?', 'grocer(?:y|ies)', 'marketplaces?', 'carts?'],
+    weak: ['stores?', 'markets?', 'menus?', 'dish(?:es)?', 'orders', 'ordering', 'delivery', 'deliveries', 'checkout', 'products?'],
+  },
+  {
+    value: 'MOBILE_EMULATOR_SHELL',
+    strong: ['mobile(?![- ]friendly)', 'ios', 'android', 'iphone', 'fitness', 'workouts?', 'photo sharing', 'dating'],
+    weak: ['social', 'feeds?', 'chat', 'photos?', 'stories', 'reels?', 'friends', 'followers?'],
+  },
+  {
+    value: 'SPLIT_CONSOLE',
+    strong: ['developers?', 'devtools?', 'devops', 'console', 'terminal', 'infrastructure', 'telemetry', 'observability', 'clusters?'],
+    weak: ['apis?', 'dev', 'code', 'infra', 'servers?', 'deployments?', 'monitoring'],
+  },
+];
+
 export function deriveLayoutParadigm(partial: Record<string, unknown>): Blueprint['layoutParadigm'] {
   const explicit = safeParadigm(partial.layoutParadigm);
   if (explicit) return explicit;
 
-  const text = `${partial.appName ?? ''} ${partial.name ?? ''} ${partial.title ?? ''} ${partial.description ?? ''} ${partial.idea ?? ''} ${partial.targetUsers ?? ''}`.toLowerCase();
-
-  if (/(food|swift|delivery|store|shop|ecom|social|fit|restaurant|market|grocery|cart|menu|dish|order|biteswift|foodhub)/i.test(text)) {
-    return 'TOP_NAV_STOREFRONT';
-  }
-  if (/(mobile|app|ios|android|fitness|fitpal|workout|feed|chat|photo|pal|media|story|reel)/i.test(text)) {
-    return 'MOBILE_EMULATOR_SHELL';
-  }
-  if (/(dev|console|api|infra|terminal|cluster|codepro|devconnect|telemetry|monitor)/i.test(text)) {
-    return 'SPLIT_CONSOLE';
-  }
-  return 'LEFT_SIDEBAR_DASHBOARD';
+  const text = (...keys: string[]) => keys.map((key) => partial[key] ?? '').join(' ');
+  return (
+    matchTerms(LAYOUT_TERMS, text('appName', 'name', 'title', 'description', 'idea'), text('targetUsers')) ??
+    'LEFT_SIDEBAR_DASHBOARD'
+  );
 }
 
 export function deriveProductArchetype(

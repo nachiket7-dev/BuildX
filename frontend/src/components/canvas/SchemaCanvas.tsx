@@ -232,7 +232,7 @@ export function SchemaCanvas({
           fontFamily: "var(--font-mono)",
         },
         labelBgStyle: {
-          fill: "#14141C",
+          fill: "#18181B",
           fillOpacity: 0.92,
         },
       };

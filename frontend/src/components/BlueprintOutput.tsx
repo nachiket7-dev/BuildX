@@ -1,7 +1,6 @@
 import { queuedJobsEnabled } from '../lib/jobClient';
 import { stopSpecJob } from '../lib/specJobs';
 import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Check,
@@ -28,6 +27,7 @@ import {
 } from "../lib/blueprintExport";
 import type { Blueprint, TabId, PartialBlueprint } from "../lib/types";
 import { TabBar } from "./TabBar";
+import { useLinger } from "../hooks/useLinger";
 import { Dropdown, type DropdownItem } from "./ui/Dropdown";
 import {
   FeaturesPanel,
@@ -123,7 +123,6 @@ export function BlueprintOutput({
   const navigate = useNavigate();
   const { toast } = useToast();
   const [forking, setForking] = useState(false);
-  const reducedMotion = useReducedMotion();
   const codegen = useCodeGeneration();
   const visibility = useVisibilityMutation(blueprintId);
   const [publicState, setPublicState] = useState(isPublic);
@@ -131,6 +130,7 @@ export function BlueprintOutput({
   const [repoExists, setRepoExists] = useState<boolean | null>(null);
   const [checkingRepo, setCheckingRepo] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyMounted = useLinger(historyOpen);
   const consistencyReport = analyzeBlueprintConsistency(blueprint);
 
   useEffect(() => {
@@ -741,7 +741,7 @@ export function BlueprintOutput({
         {downloadError && (
           <p
             className="text-xs mb-4 font-sans"
-            style={{ color: "var(--coral)" }}
+            style={{ color: "var(--color-danger)" }}
             role="alert"
           >
             {downloadError}
@@ -751,7 +751,7 @@ export function BlueprintOutput({
         {visibility.isError && (
           <p
             className="text-xs mb-4 font-sans"
-            style={{ color: "var(--coral)" }}
+            style={{ color: "var(--color-danger)" }}
             role="alert"
           >
             Could not update visibility. Try again.
@@ -780,14 +780,7 @@ export function BlueprintOutput({
           aria-labelledby={`blueprint-tab-${activeTab}`}
           className="blueprint-content"
         >
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={activeTab}
-              initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: reducedMotion ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
-            >
+          <div key={activeTab} className="blueprint-panel">
               {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
               {activeTab === "plan" && <PlanPanel blueprint={blueprint} />}
               {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
@@ -805,8 +798,7 @@ export function BlueprintOutput({
               )}
 
               {activeTab === "effort" && <EffortPanel blueprint={blueprint} />}
-            </motion.div>
-          </AnimatePresence>
+            </div>
         </div>
         {refinement && isOwner && (
           <RefinementChat
@@ -821,7 +813,7 @@ export function BlueprintOutput({
             onStop={refinement.onStop}
           />
         )}
-        {blueprintId && isOwner && historyOpen && (
+        {blueprintId && isOwner && historyMounted && (
           <Suspense fallback={null}>
             <BlueprintHistoryModal
               isOpen={historyOpen}

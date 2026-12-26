@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { spring, timed } from '../lib/motion';
 import { AlertTriangle, Bell, Check, X } from '../components/ui/icons';
 
 export type ToastVariant = 'success' | 'error' | 'info';
@@ -91,8 +92,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 layout={!reducedMotion}
                 initial={reducedMotion ? { opacity: 1 } : { opacity: 0, x: 20, scale: 0.96 }}
                 animate={{ opacity: 1, x: 0, scale: 1 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, x: 18, scale: 0.96 }}
-                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                exit={{ ...(reducedMotion ? { opacity: 0 } : { opacity: 0, x: 20, scale: 0.96 }), transition: timed(reducedMotion, 'fast') }}
+                transition={spring(reducedMotion)}
                 className={`toast toast--${t.variant}`}
                 role="status"
               >

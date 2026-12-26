@@ -210,10 +210,12 @@ export function BlueprintPage() {
   }, [activeBlueprint?.modelUsed, loadedId]);
 
   useEffect(() => {
-    if (isStreaming) {
+    // Opening a saved project also sets isStreaming while it loads; only a new generation
+    // (started without a route id, or handed off to its own route) should be announced.
+    if (isStreaming && (!routeId || isStreamSavedRoute(routeId))) {
       wasStreamingRef.current = true;
     }
-  }, [isStreaming]);
+  }, [isStreaming, routeId, isStreamSavedRoute]);
 
   useEffect(() => {
     if (
