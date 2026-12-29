@@ -1,13 +1,14 @@
 import dependencyVersions from './generatedDependencyVersions.json';
-import { generatedAuth, generatedRepository, generatedHandler } from './scaffoldRuntime';
-import archiver from 'archiver';
-import { Response } from 'express';
+import { clerkSetting } from './codegen/accounts';
+import { databaseSql } from './codegen/schemaSql';
+import { toCamelCase, toKebabCase, toPascalCase } from './codegen/words';
+import type { AppPlan } from './codegen/appPlan';
 import type { Blueprint } from './types';
-import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
-import { generateAgentExportFiles, generateBlueprintJsonFile, type BlueprintExportMeta } from './agentExports';
-import { sampleRecords } from './sampleRecords';
+import { generateAgentExportFiles, type BlueprintExportMeta } from './agentExports';
 import { generateSpecDocFiles } from './specExports';
-import { matchTerms, type TermGroup } from './termMatch';
+
+/** Who signs people in. An app that needs no accounts has null. */
+type Accounts = AppPlan['accounts'];
 
 // ─── Helpers ───────────────────────────────────────────────
 
@@ -18,31 +19,6 @@ function escHtmlText(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function toKebabCase(str: string): string {
-  return str
-    .replace(/([a-z])([A-Z])/g, '$1-$2')
-    .replace(/[\s_]+/g, '-')
-    .toLowerCase();
-}
-
-function toPascalCase(str: string): string {
-  return str
-    .replace(/[\s_\-]+(.)/g, (_, c) => c.toUpperCase())
-    .replace(/^(.)/, (_, c) => c.toUpperCase());
-}
-
-function toCamelCase(str: string): string {
-  const pascal = toPascalCase(str);
-  return pascal.charAt(0).toLowerCase() + pascal.slice(1);
-}
-
-function toIdentifier(raw: string, prefix = 'item', pascal = false): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9\s_-]+/g, ' ').trim();
-  const base = pascal ? toPascalCase(cleaned) : toCamelCase(cleaned);
-  if (!base) return prefix;
-  return /^[0-9]/.test(base) ? `${prefix}${base}` : base;
 }
 
 // ─── File generators ───────────────────────────────────────
@@ -73,14 +49,11 @@ function generateRootPackageJson(bp: Blueprint): string {
   );
 }
 
-function generateBackendPackageJson(bp: Blueprint): string {
+function generateBackendPackageJson(bp: Blueprint, accounts: Accounts): string {
   const name = toKebabCase(bp.appName) + '-backend';
   const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-  const isSupabase = bp.architecture.database.toLowerCase().includes('supabase');
   const isFastify = bp.architecture.backend.toLowerCase().includes('fastify');
-  const isClerk = bp.architecture.auth.toLowerCase().includes('clerk');
-  const isNextAuth = bp.architecture.auth.toLowerCase().includes('nextauth') || bp.architecture.auth.toLowerCase().includes('auth.js');
-  
+
   const dependencies: Record<string, string> = {
     dotenv: '^16.3.1',
     zod: '^3.22.4',
@@ -105,23 +78,21 @@ function generateBackendPackageJson(bp: Blueprint): string {
   }
 
   if (isMongo) {
-    dependencies['mongoose'] = '^8.0.0';
-  } else if (isSupabase) {
-    dependencies['@supabase/supabase-js'] = '^2.39.0';
-  }
-
-  if (isClerk) {
-    dependencies['@clerk/backend'] = '^2.0.0';
-  } else if (isNextAuth) {
-    dependencies['next-auth'] = '^4.24.5';
+    dependencies['mongoose'] = '^9.0.0';
   } else {
-    dependencies['jsonwebtoken'] = '^9.0.2';
-    dependencies['bcryptjs'] = '^2.4.3';
-    devDependencies['@types/jsonwebtoken'] = '^9.0.5';
-    devDependencies['@types/bcryptjs'] = '^2.4.6';
+    dependencies['pg'] = '^8.20.0';
+    devDependencies['@types/pg'] = '^8.20.0';
   }
 
-  if (!isMongo) { dependencies.pg = '^8.20.0'; devDependencies['@types/pg'] = '^8.20.0'; }
+  if (accounts === 'clerk') {
+    dependencies['@clerk/backend'] = '^2.0.0';
+  } else if (accounts === 'nextauth') {
+    dependencies['next-auth'] = '^4.24.5';
+  } else if (accounts) {
+    dependencies['jsonwebtoken'] = '^9.0.2';
+    devDependencies['@types/jsonwebtoken'] = '^9.0.5';
+  }
+
   return JSON.stringify(
     {
       name,
@@ -197,106 +168,11 @@ app.listen(PORT, () => {
 `;
 }
 
-function generateBackendApp(bp: Blueprint): string {
-  const isFastify = bp.architecture.backend.toLowerCase().includes('fastify');
-  // Collect unique resource names from endpoints
-  const resources = new Set<string>();
-  if (/jwt/i.test(bp.architecture.auth)) resources.add('auth');
-  for (const ep of bp.endpoints) {
-    const parts = ep.path.split('/').filter(Boolean);
-    // e.g. /api/auth/login → auth, /api/products → products
-    if (parts.length >= 2) {
-      resources.add(parts[1]);
-    }
-  }
-
-  const imports = Array.from(resources)
-    .map((r) => `import ${toIdentifier(r, 'r')}Router from './routes/${r}';`)
-    .join('\n');
-
-  const routes = Array.from(resources)
-    .map((r) => `app.use('/api/${r}', ${toIdentifier(r, 'r')}Router);`)
-    .join('\n');
-
-  if (isFastify) {
-    const fastifyImports = Array.from(resources)
-      .map((r) => `import ${toIdentifier(r, 'r')}Routes from './routes/${r}';`)
-      .join('\n');
-    const fastifyRegistrations = Array.from(resources)
-      .map((r) => `app.register(${toIdentifier(r, 'r')}Routes, { prefix: '/api/${r}' });`)
-      .join('\n');
-    return `import Fastify from 'fastify';
-import cors from '@fastify/cors';
-import helmet from '@fastify/helmet';
-
-${fastifyImports}
-
-const app = Fastify({ logger: true });
-
-app.register(cors);
-app.register(helmet);
-app.get('/health', async () => ({ status: 'ok', timestamp: new Date().toISOString() }));
-
-${fastifyRegistrations}
-
-export default app;
-`;
-  }
-
-  return `import express from 'express';
-import cors from 'cors';
-import helmet from 'helmet';
-
-${imports}
-
-const app = express();
-
-app.use(helmet());
-app.use(cors());
-app.use(express.json());
-
-// Health check
-app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
-
-// Routes
-${routes}
-
-// 404
-app.use((_req, res) => {
-  res.status(404).json({ error: 'Route not found' });
-});
-
-export default app;
-`;
-}
-
-function generateRouteFile(resource: string, endpoints: Blueprint['endpoints'], isFastify = false): string {
-  const filtered = endpoints.filter(ep => ep.path.split('/').filter(Boolean)[1] === resource);
-  const imports = isFastify ? "import type { FastifyInstance } from 'fastify';" : "import { Router } from 'express';";
-  let code = imports + "\nimport { handle } from '../runtime/handler';\n";
-  code += isFastify ? 'export default async function routes(app: FastifyInstance) {\n' : 'const app = Router();\n';
-  for (const ep of filtered) {
-    const route = '/' + ep.path.split('/').filter(Boolean).slice(2).join('/').replace(/\[([A-Za-z_][A-Za-z0-9_]*)\]/g, ':$1');
-    const method = ep.method.toLowerCase();
-    code += `app.${method}(${JSON.stringify(route)}, async (req, res) => {
-  const params = (req.params || {}) as Record<string, string>;
-  const id = Object.values(params).slice(-1)[0];
-  const result = await handle(${JSON.stringify(resource)}, ${JSON.stringify(method)}, ${Boolean(ep.auth)}, req.headers.authorization, id, req.body, ${JSON.stringify(route)});
-  res.${isFastify ? 'code' : 'status'}(result.status).send(result.body);
-});\n`;
-  }
-  return code + (isFastify ? '}\n' : 'export default app;\n');
-}
-
-function generateFrontendPackageJson(bp: Blueprint): string {
+function generateFrontendPackageJson(bp: Blueprint, accounts: Accounts): string {
   const name = toKebabCase(bp.appName) + '-frontend';
   const isNext = bp.architecture.frontend.toLowerCase().includes('next');
-  const isSupabase = bp.architecture.database.toLowerCase().includes('supabase');
 
   const dependencies: Record<string, string> = {
-    axios: '^1.6.2',
     react: '^18.2.0',
     'react-dom': '^18.2.0',
     'lucide-react': '^0.300.0',
@@ -320,11 +196,8 @@ function generateFrontendPackageJson(bp: Blueprint): string {
     devDependencies['vite'] = '^5.0.8';
   }
 
-
-
-  if (isSupabase) {
-    dependencies['@supabase/supabase-js'] = '^2.39.0';
-  }
+  if (accounts === 'clerk') dependencies['@clerk/react'] = '^6.0.0';
+  if (accounts === 'nextauth') dependencies['next-auth'] = '^4.24.5';
 
   return JSON.stringify(
     {
@@ -349,32 +222,11 @@ function generateFrontendPackageJson(bp: Blueprint): string {
           },
       dependencies: Object.fromEntries(Object.entries(dependencies).map(([name, version]) => [name, (dependencyVersions as Record<string,string>)[name] || version])),
       devDependencies: Object.fromEntries(Object.entries(devDependencies).map(([name, version]) => [name, (dependencyVersions as Record<string,string>)[name] || version])),
-      overrides: { qs: '^6.16.0', ...(devDependencies.postcss ? { postcss: '$postcss', rolldown: '1.2.5' } : {}) },
+      overrides: { qs: '^6.16.0', ...(devDependencies.postcss ? { postcss: '$postcss', rolldown: '1.6.0' } : {}) },
     },
     null,
     2
   );
-}
-
-function generateFrontendViteConfig(): string {
-  return `import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-
-export default defineConfig({
-  plugins: [react()],
-});
-`;
-}
-
-function generateTailwindConfig(isNext: boolean): string {
-  const config = `{
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-}`;
-  return isNext
-    ? `/** @type {import('tailwindcss').Config} */\nmodule.exports = ${config};\n`
-    : `export default ${config};\n`;
 }
 
 function generatePostcssConfig(isNext: boolean): string {
@@ -382,1366 +234,44 @@ function generatePostcssConfig(isNext: boolean): string {
   return isNext ? `module.exports = ${config};\n` : `export default ${config};\n`;
 }
 
-function generateNextLayout(bp: Blueprint): string {
-  return `import type { ReactNode } from 'react';
-import './globals.css';
-
-export const metadata = {
-  title: ${JSON.stringify(bp.appName || 'BuildX App')},
-  description: ${JSON.stringify(bp.description || '')},
-};
-
-export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  return (
-    <html lang="en">
-      <body>{children}</body>
-    </html>
-  );
-}
-`;
-}
-
-function generateNextPage(bp: Blueprint): string {
-  const source = isPlausibleFrontendApp(bp.code.frontend)
-    ? bp.code.frontend.trim()
-    : generateFrontendApp(bp);
-  return /^['"]use client['"]/.test(source) ? `${source}\n` : `'use client';\n\n${source}\n`;
-}
-
-export function generateFrontendPage(screen: Blueprint['screens'][number], _bp?: Partial<Blueprint>): string {
-  const componentName = toIdentifier(screen.name, 'Screen', true);
-  const screenName = JSON.stringify(screen.name);
-  const text = `${screen.name} ${screen.components || ''}`.toLowerCase();
-
-  // 1. Authentication & Onboarding Screen
-  if (/login|signup|sign.?up|register|auth|onboarding|account/.test(text)) {
-    return `import React, { useState } from 'react';
-import { Shield, Lock, Mail, User, ArrowRight, CheckCircle2 } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [role, setRole] = useState<'customer' | 'partner'>('customer');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [isSuccess, setIsSuccess] = useState(false);
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSuccess(true);
-    setTimeout(() => setIsSuccess(false), 3500);
-  };
-
-  return (
-    <div className="min-h-[600px] w-full flex items-center justify-center p-6 bg-[#090a0f] text-slate-100 font-sans">
-      <div className="w-full max-w-md p-8 rounded-2xl bg-white/[0.03] border border-white/10 backdrop-blur-xl shadow-2xl space-y-6">
-        <div className="text-center space-y-2">
-          <div className="inline-flex p-3 rounded-2xl bg-gradient-to-tr from-indigo-500/20 to-purple-500/20 border border-indigo-500/30 text-indigo-400 mb-1">
-            <Shield size={26} />
-          </div>
-          <h2 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h2>
-          <p className="text-xs text-slate-400 font-mono">Secure Access & Partner Gateway</p>
-        </div>
-
-        {/* Mode & Role Switcher */}
-        <div className="flex p-1 rounded-xl bg-black/40 border border-white/5 text-xs font-mono">
-          <button
-            type="button"
-            onClick={() => setMode('login')}
-            className={\`flex-1 py-1.5 rounded-lg transition-all \${mode === 'login' ? 'bg-indigo-600 text-white font-semibold shadow-sm' : 'text-slate-400 hover:text-white'}\`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('register')}
-            className={\`flex-1 py-1.5 rounded-lg transition-all \${mode === 'register' ? 'bg-indigo-600 text-white font-semibold shadow-sm' : 'text-slate-400 hover:text-white'}\`}
-          >
-            Create Account
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {mode === 'register' && (
-            <div>
-              <label className="block text-xs font-mono text-slate-400 mb-1.5">Full Name</label>
-              <div className="relative">
-                <User size={14} className="absolute left-3.5 top-3 text-slate-500" />
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Sarah Jenkins"
-                  className="w-full pl-9 pr-4 py-2 bg-white/[0.04] border border-white/10 focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 rounded-xl text-xs text-white placeholder-slate-600 outline-none"
-                />
-              </div>
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs font-mono text-slate-400 mb-1.5">Email Address</label>
-            <div className="relative">
-              <Mail size={14} className="absolute left-3.5 top-3 text-slate-500" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="sarah.j@example.com"
-                className="w-full pl-9 pr-4 py-2 bg-white/[0.04] border border-white/10 focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 rounded-xl text-xs text-white placeholder-slate-600 outline-none"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-mono text-slate-400 mb-1.5">Password</label>
-            <div className="relative">
-              <Lock size={14} className="absolute left-3.5 top-3 text-slate-500" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full pl-9 pr-4 py-2 bg-white/[0.04] border border-white/10 focus:border-indigo-500/60 focus:ring-1 focus:ring-indigo-500/30 rounded-xl text-xs text-white placeholder-slate-600 outline-none"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between text-xs font-mono text-slate-400 pt-1">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={role === 'partner'}
-                onChange={(e) => setRole(e.target.checked ? 'partner' : 'customer')}
-                className="rounded border-white/10 bg-white/5 text-indigo-600 focus:ring-0"
-              />
-              <span>Restaurant Partner Onboarding</span>
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-600 hover:from-indigo-600 hover:to-purple-700 text-white font-semibold text-xs tracking-wide shadow-lg shadow-indigo-500/25 flex items-center justify-center gap-2 transition-all"
-          >
-            <span>{mode === 'login' ? 'Authenticate & Enter' : 'Complete Registration'}</span>
-            <ArrowRight size={14} />
-          </button>
-        </form>
-
-        {isSuccess && (
-          <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-mono animate-in fade-in">
-            <CheckCircle2 size={16} className="shrink-0 text-emerald-400" />
-            <span>Authentication successful! Access granted.</span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // 2. Discovery & Recommendation / Menu Screen
-  if (/discovery|menu|cart|catalog|store|shop|food|recommendation/.test(text)) {
-    return `import React, { useState } from 'react';
-import { Search, Star, Clock, ShoppingBag, Plus, Sparkles, Filter } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('All');
-  const [cartCount, setCartCount] = useState(3);
-
-  const categories = ['All', 'Wood-Fired Pizza', 'Artisan Sushi', 'Gourmet Burgers', 'Healthy Bowls', 'Desserts'];
-
-  const items = [
-    { id: 1, name: 'Truffle Wood-Fired Pizza', cat: 'Wood-Fired Pizza', price: '$19.50', rating: '4.9', time: '20-30 min', desc: 'San Marzano tomatoes, buffalo mozzarella, white truffle oil & wild arugula.', match: '98% AI Match', img: 'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=500&auto=format&fit=crop&q=60' },
-    { id: 2, name: 'Tokyo Tonkotsu Ramen', cat: 'Artisan Sushi', price: '$16.75', rating: '4.8', time: '15-25 min', desc: '16-hour simmered pork bone broth, soft-boiled egg, fresh scallions, chashu pork.', match: '95% AI Match', img: 'https://images.unsplash.com/photo-1569718212165-3a8278d5f624?w=500&auto=format&fit=crop&q=60' },
-    { id: 3, name: 'Avocado Quinoa Power Bowl', cat: 'Healthy Bowls', price: '$14.25', rating: '4.7', time: '10-20 min', desc: 'Organic tri-color quinoa, Hass avocado, roasted sweet potato, kale & tahini dressing.', match: '91% AI Match', img: 'https://images.unsplash.com/photo-1540420773420-3366772f4999?w=500&auto=format&fit=crop&q=60' },
-    { id: 4, name: 'Smoked Angus Truffle Burger', cat: 'Gourmet Burgers', price: '$18.00', rating: '4.9', time: '20-25 min', desc: 'Prime aged angus beef, smoked cheddar, caramelized shallots & brioche bun.', match: '89% AI Match', img: 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=500&auto=format&fit=crop&q=60' },
-    { id: 5, name: 'Classic Venetian Tiramisu', cat: 'Desserts', price: '$8.50', rating: '5.0', time: '10-15 min', desc: 'Espresso-soaked savoiardi, mascarpone cream & dusted Dutch cocoa.', match: '96% AI Match', img: 'https://images.unsplash.com/photo-1571877227200-a0d98ea607e9?w=500&auto=format&fit=crop&q=60' },
-    { id: 6, name: 'Wild Dragon Roll Combo', cat: 'Artisan Sushi', price: '$22.00', rating: '4.9', time: '20-30 min', desc: 'Fresh Atlantic salmon, unagi eel, tobiko caviar & avocado glaze.', match: '94% AI Match', img: 'https://images.unsplash.com/photo-1579871494447-9811cf80d66c?w=500&auto=format&fit=crop&q=60' }
-  ];
-
-  const filtered = items.filter(i => {
-    const matchCat = selectedCategory === 'All' || i.cat === selectedCategory;
-    const matchSearch = i.name.toLowerCase().includes(search.toLowerCase()) || i.desc.toLowerCase().includes(search.toLowerCase());
-    return matchCat && matchSearch;
-  });
-
-  return (
-    <div className="min-h-screen bg-[#090a0f] text-slate-100 p-6 space-y-6 font-sans">
-      {/* Header & Search */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/5 pb-5">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="p-2 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-400">
-              <Sparkles size={18} />
-            </span>
-            <h1 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h1>
-          </div>
-          <p className="text-xs text-slate-400 font-mono mt-1">Real-Time AI Curation & Dynamic Storefront</p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <div className="relative min-w-[260px]">
-            <Search size={14} className="absolute left-3.5 top-3 text-slate-500" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search dishes, ingredients, tags..."
-              className="w-full pl-9 pr-4 py-2 bg-white/[0.04] border border-white/10 focus:border-orange-500/50 rounded-xl text-xs text-white placeholder-slate-500 outline-none"
-            />
-          </div>
-
-          <button
-            onClick={() => setCartCount(c => c + 1)}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs shadow-lg shadow-orange-500/20 transition-all"
-          >
-            <ShoppingBag size={14} />
-            <span>Cart ({cartCount})</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Category Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-2 custom-scrollbar">
-        {categories.map((cat) => (
-          <button
-            key={cat}
-            onClick={() => setSelectedCategory(cat)}
-            className={\`px-3.5 py-1.5 rounded-xl text-xs font-mono whitespace-nowrap transition-all \${
-              selectedCategory === cat
-                ? 'bg-orange-500/20 text-orange-300 border border-orange-500/40 font-semibold shadow-sm'
-                : 'bg-white/[0.03] text-slate-400 border border-white/5 hover:text-white hover:bg-white/5'
-            }\`}
-          >
-            {cat}
-          </button>
-        ))}
-      </div>
-
-      {/* Product Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {filtered.map((item) => (
-          <div key={item.id} className="group rounded-2xl bg-white/[0.02] border border-white/5 hover:border-orange-500/30 overflow-hidden transition-all hover:-translate-y-1 hover:shadow-xl hover:shadow-orange-500/5 flex flex-col">
-            <div className="relative h-44 overflow-hidden bg-black/40">
-              <img src={item.img} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
-              <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 text-[10px] font-mono font-bold text-emerald-400 flex items-center gap-1">
-                <Sparkles size={10} />
-                <span>{item.match}</span>
-              </div>
-              <div className="absolute top-3 right-3 px-2 py-1 rounded-lg bg-black/70 backdrop-blur-md border border-white/10 text-[10px] font-mono font-bold text-amber-300 flex items-center gap-1">
-                <Star size={10} className="fill-amber-300" />
-                <span>{item.rating}</span>
-              </div>
-            </div>
-
-            <div className="p-4 flex-1 flex flex-col justify-between space-y-3">
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-bold text-sm text-white group-hover:text-orange-300 transition-colors">{item.name}</h3>
-                  <span className="font-mono text-sm font-bold text-orange-400">{item.price}</span>
-                </div>
-                <p className="text-xs text-slate-400 line-clamp-2 mt-1 leading-relaxed">{item.desc}</p>
-              </div>
-
-              <div className="pt-2 border-t border-white/5 flex items-center justify-between">
-                <div className="flex items-center gap-1 text-[11px] font-mono text-slate-500">
-                  <Clock size={12} />
-                  <span>{item.time}</span>
-                </div>
-                <button
-                  onClick={() => setCartCount(c => c + 1)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-orange-500 text-slate-200 hover:text-white text-xs font-semibold transition-all"
-                >
-                  <Plus size={13} />
-                  <span>Add</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // 3. Tracking & Live Map Screen
-  if (/tracking|map|telemetry|dispatch|live/.test(text)) {
-    return `import React, { useState, useEffect } from 'react';
-import { MapPin, Navigation, Phone, MessageSquare, CheckCircle2, Clock, ShieldCheck } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const [eta, setEta] = useState(18);
-
-  useEffect(() => {
-    const timer = setInterval(() => setEta(t => Math.max(t - 1, 1)), 60000);
-    return () => clearInterval(timer);
-  }, []);
-
-  return (
-    <div className="min-h-screen bg-[#090a0f] text-slate-100 p-6 space-y-6 font-sans">
-      <div className="flex items-center justify-between border-b border-white/5 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h1>
-          <p className="text-xs text-slate-400 font-mono">Order #BST-9482 · Live GPS Driver Telemetry</p>
-        </div>
-        <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 font-mono text-xs font-bold flex items-center gap-2 animate-pulse">
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span>Driver on Route ({eta} mins)</span>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Map Simulator Panel */}
-        <div className="lg:col-span-2 rounded-2xl bg-slate-900 border border-white/10 relative overflow-hidden h-[420px] flex items-center justify-center">
-          <div className="absolute inset-0 bg-[radial-gradient(#6366f1_1px,transparent_1px)] [background-size:24px_24px] opacity-20" />
-          
-          {/* Simulated Route Line */}
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="w-2/3 h-0.5 bg-gradient-to-r from-orange-500 via-indigo-500 to-emerald-500 relative">
-              <div className="absolute -top-3 left-0 p-1.5 rounded-full bg-orange-500 text-white shadow-lg shadow-orange-500/50">
-                <MapPin size={14} />
-              </div>
-              <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 p-2 rounded-full bg-indigo-600 text-white animate-bounce shadow-lg shadow-indigo-500/50">
-                <Navigation size={14} />
-              </div>
-              <div className="absolute -top-3 right-0 p-1.5 rounded-full bg-emerald-500 text-white shadow-lg shadow-emerald-500/50">
-                <CheckCircle2 size={14} />
-              </div>
-            </div>
-          </div>
-
-          <div className="absolute bottom-4 left-4 right-4 p-4 rounded-xl bg-black/70 backdrop-blur-md border border-white/10 flex items-center justify-between text-xs font-mono">
-            <div className="flex items-center gap-3">
-              <span className="p-2 rounded-lg bg-indigo-500/20 text-indigo-300">
-                <Navigation size={16} />
-              </span>
-              <div>
-                <p className="font-bold text-white">Carlos M. (Toyota Prius · CA 8KZ9)</p>
-                <p className="text-slate-400">0.8 miles away · Heading south on Mission St</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-white"><Phone size={14} /></button>
-              <button className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-white"><MessageSquare size={14} /></button>
-            </div>
-          </div>
-        </div>
-
-        {/* Stepper Timeline & Order Details */}
-        <div className="space-y-4">
-          <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-4">
-            <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-400">Status Stepper</h3>
-            <div className="space-y-3 font-mono text-xs">
-              <div className="flex items-center gap-3 text-emerald-400">
-                <CheckCircle2 size={16} />
-                <span>1. Order Confirmed & Paid</span>
-              </div>
-              <div className="flex items-center gap-3 text-emerald-400">
-                <CheckCircle2 size={16} />
-                <span>2. Kitchen Prepared Dish</span>
-              </div>
-              <div className="flex items-center gap-3 text-indigo-300 font-bold animate-pulse">
-                <Clock size={16} />
-                <span>3. Out for Delivery</span>
-              </div>
-              <div className="flex items-center gap-3 text-slate-600">
-                <CheckCircle2 size={16} />
-                <span>4. Delivered to Door</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-3 font-mono text-xs">
-            <h3 className="font-bold text-slate-300">Digital Receipt</h3>
-            <div className="flex justify-between text-slate-400">
-              <span>2x Truffle Wood-Fired Pizza</span>
-              <span className="text-white">$39.00</span>
-            </div>
-            <div className="flex justify-between text-slate-400">
-              <span>1x Classic Tiramisu</span>
-              <span className="text-white">$8.50</span>
-            </div>
-            <div className="flex justify-between text-slate-400 pt-2 border-t border-white/5">
-              <span>Delivery Fee & Tax</span>
-              <span className="text-white">$4.75</span>
-            </div>
-            <div className="flex justify-between font-bold text-sm text-orange-400 pt-1 border-t border-white/10">
-              <span>Total Paid</span>
-              <span>$52.25</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // 4. Admin & Kanban Portal
-  if (/admin|portal|fulfillment|kanban|management|kitchen/.test(text)) {
-    return `import React, { useState } from 'react';
-import { ChefHat, Check, Clock, AlertCircle, Plus, MoreHorizontal } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const [columns, setColumns] = useState({
-    pending: [
-      { id: '101', table: 'Order #101', items: '2x Truffle Pizza', time: '3m ago', priority: 'High' },
-      { id: '102', table: 'Order #102', items: '1x Dragon Roll', time: '5m ago', priority: 'Normal' }
-    ],
-    preparing: [
-      { id: '99', table: 'Order #99', items: '3x Tonkotsu Ramen', time: '12m ago', priority: 'High' }
-    ],
-    ready: [
-      { id: '97', table: 'Order #97', items: '1x Angus Burger', time: '18m ago', priority: 'Normal' }
-    ],
-    dispatched: [
-      { id: '94', table: 'Order #94', items: '2x Quinoa Bowl', time: '25m ago', priority: 'Completed' }
-    ]
-  });
-
-  const moveOrder = (from: keyof typeof columns, to: keyof typeof columns, id: string) => {
-    const item = columns[from].find(o => o.id === id);
-    if (!item) return;
-    setColumns(prev => ({
-      ...prev,
-      [from]: prev[from].filter(o => o.id !== id),
-      [to]: [...prev[to], item]
-    }));
-  };
-
-  return (
-    <div className="min-h-screen bg-[#090a0f] text-slate-100 p-6 space-y-6 font-sans">
-      <div className="flex items-center justify-between border-b border-white/5 pb-4">
-        <div className="flex items-center gap-3">
-          <span className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-purple-400">
-            <ChefHat size={20} />
-          </span>
-          <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h1>
-            <p className="text-xs text-slate-400 font-mono">Live Kitchen Fulfillment & Order Pipeline</p>
-          </div>
-        </div>
-        <button className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs transition-all">
-          <Plus size={14} />
-          <span>New Menu Item</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        {(Object.entries(columns) as [keyof typeof columns, typeof columns['pending']][]).map(([colKey, items]) => (
-          <div key={colKey} className="rounded-2xl bg-white/[0.02] border border-white/5 p-4 space-y-3">
-            <div className="flex items-center justify-between pb-2 border-b border-white/5">
-              <span className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">{colKey}</span>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-white/5 text-slate-400">{items.length}</span>
-            </div>
-
-            <div className="space-y-3 min-h-[300px]">
-              {items.map(order => (
-                <div key={order.id} className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 hover:border-purple-500/40 space-y-2 text-xs font-mono transition-all">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-white">{order.table}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300">{order.priority}</span>
-                  </div>
-                  <p className="text-slate-300 font-sans text-xs">{order.items}</p>
-                  <div className="flex items-center justify-between pt-2 border-t border-white/5 text-[10px] text-slate-500">
-                    <span>{order.time}</span>
-                    {colKey === 'pending' && <button onClick={() => moveOrder('pending', 'preparing', order.id)} className="text-purple-400 hover:text-purple-300 font-bold">Start Cooking →</button>}
-                    {colKey === 'preparing' && <button onClick={() => moveOrder('preparing', 'ready', order.id)} className="text-emerald-400 hover:text-emerald-300 font-bold">Mark Ready →</button>}
-                    {colKey === 'ready' && <button onClick={() => moveOrder('ready', 'dispatched', order.id)} className="text-indigo-400 hover:text-indigo-300 font-bold">Dispatch →</button>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // 5. Super-Admin Analytics Dashboard
-  if (/analytics|dashboard|metrics|revenue|stats/.test(text)) {
-    return `import React from 'react';
-import { TrendingUp, DollarSign, Users, Clock, ArrowUpRight, BarChart3 } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const kpis = [
-    { label: 'Total Platform Revenue', value: '$128,450', change: '+14.2%', up: true, icon: DollarSign, color: 'text-emerald-400' },
-    { label: 'Active Orders Today', value: '1,420', change: '+8.7%', up: true, icon: TrendingUp, color: 'text-indigo-400' },
-    { label: 'Registered Customers', value: '14,890', change: '+12.4%', up: true, icon: Users, color: 'text-purple-400' },
-    { label: 'Avg Delivery Time', value: '22 mins', change: '-4.1%', up: true, icon: Clock, color: 'text-amber-400' },
-  ];
-
-  return (
-    <div className="min-h-screen bg-[#090a0f] text-slate-100 p-6 space-y-6 font-sans">
-      <div className="flex items-center justify-between border-b border-white/5 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h1>
-          <p className="text-xs text-slate-400 font-mono">Platform Telemetry, Financials & Partner Health</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="px-3 py-1.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs font-mono text-slate-400">
-            Last 30 Days
-          </span>
-        </div>
-      </div>
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {kpis.map((kpi) => {
-          const Icon = kpi.icon;
-          return (
-            <div key={kpi.label} className="p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-mono text-slate-400">{kpi.label}</span>
-                <span className={\`p-2 rounded-xl bg-white/5 \${kpi.color}\`}>
-                  <Icon size={16} />
-                </span>
-              </div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-2xl font-bold text-white font-mono">{kpi.value}</span>
-                <span className="text-xs font-mono font-bold text-emerald-400 flex items-center gap-0.5">
-                  <ArrowUpRight size={12} />
-                  {kpi.change}
-                </span>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Charts & User Table */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-sm text-white">Revenue Growth Velocity</h3>
-            <span className="text-xs font-mono text-emerald-400">+22.4% vs last month</span>
-          </div>
-          <div className="h-56 flex items-end gap-3 pt-6 px-2">
-            {[45, 60, 52, 78, 65, 90, 85, 110, 95, 120, 115, 140].map((h, i) => (
-              <div key={i} className="flex-1 flex flex-col items-center gap-2 h-full justify-end group">
-                <div
-                  style={{ height: \`\${h * 1.2}px\` }}
-                  className="w-full rounded-t-lg bg-gradient-to-t from-indigo-600 to-purple-500 opacity-70 group-hover:opacity-100 transition-all"
-                />
-                <span className="text-[9px] font-mono text-slate-500">{i + 1}w</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="p-5 rounded-2xl bg-white/[0.02] border border-white/5 space-y-4">
-          <h3 className="font-bold text-sm text-white">Top Performing Partners</h3>
-          <div className="space-y-3 text-xs font-mono">
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5">
-              <span>Bella Italia</span>
-              <span className="text-emerald-400 font-bold">$34,200</span>
-            </div>
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5">
-              <span>Sakura Sushi</span>
-              <span className="text-emerald-400 font-bold">$28,950</span>
-            </div>
-            <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5">
-              <span>The Burger Lab</span>
-              <span className="text-emerald-400 font-bold">$21,400</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // 6. Generic / Fallback Screen (Rich interactive record table with modal and search)
-  return `import React, { useMemo, useState } from 'react';
-import { Search, Plus, Filter, CheckCircle2, MoreVertical, Layout } from 'lucide-react';
-
-export default function ${componentName}Page() {
-  const [query, setQuery] = useState('');
-  const [items, setItems] = useState([
-    { id: '1', name: 'Standard Transaction #481', status: 'Completed', date: 'Today, 2:40 PM', value: '$42.50' },
-    { id: '2', name: 'Priority Dispatch #482', status: 'In Progress', date: 'Today, 1:15 PM', value: '$89.00' },
-    { id: '3', name: 'Customer Verification #483', status: 'Verified', date: 'Yesterday', value: '$12.00' },
-    { id: '4', name: 'Partner Settlement #484', status: 'Pending', date: '2 days ago', value: '$340.00' },
-  ]);
-  const [draft, setDraft] = useState('');
-
-  const filtered = useMemo(() => items.filter(i => i.name.toLowerCase().includes(query.toLowerCase())), [items, query]);
-
-  return (
-    <div className="min-h-screen bg-[#090a0f] text-slate-100 p-6 space-y-6 font-sans">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/5 pb-4">
-        <div className="flex items-center gap-3">
-          <span className="p-2.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
-            <Layout size={20} />
-          </span>
-          <div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">{${screenName}}</h1>
-            <p className="text-xs text-slate-400 font-mono">Managed Workflows & Domain Records</p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="relative">
-            <Search size={13} className="absolute left-3.5 top-3 text-slate-500" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search records..."
-              className="pl-9 pr-4 py-2 bg-white/[0.04] border border-white/10 rounded-xl text-xs text-white outline-none focus:border-indigo-500/50"
-            />
-          </div>
-          <button className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition-all">
-            <Plus size={14} />
-            <span>New Record</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="rounded-2xl bg-white/[0.02] border border-white/5 overflow-hidden">
-        <table className="w-full text-left text-xs font-mono">
-          <thead className="bg-white/[0.02] text-slate-400 border-b border-white/5">
-            <tr>
-              <th className="p-4">Record Name</th>
-              <th className="p-4">Status</th>
-              <th className="p-4">Timestamp</th>
-              <th className="p-4">Value</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5">
-            {filtered.map(i => (
-              <tr key={i.id} className="hover:bg-white/[0.02] transition-colors">
-                <td className="p-4 font-semibold text-white">{i.name}</td>
-                <td className="p-4"><span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px]">{i.status}</span></td>
-                <td className="p-4 text-slate-400">{i.date}</td>
-                <td className="p-4 font-bold text-indigo-300">{i.value}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-`;
-}
-
-type AppDomain = 'crm' | 'medical' | 'dev' | 'commerce';
-
-/** Whole-word terms per starter template, listed in tie-break order. */
-const APP_DOMAIN_TERMS: TermGroup<AppDomain>[] = [
-  {
-    value: 'crm',
-    strong: ['\\w*crm', 'sales'],
-    weak: ['pipelines?', 'deals?', 'leads?', 'prospects?'],
-  },
-  {
-    value: 'medical',
-    strong: ['medical', 'medications?', 'healthcare', 'telehealth', 'patients?', 'doctors?', 'clinics?', 'clinical', 'triage', 'hospitals?'],
-    weak: ['health', 'medicines?'],
-  },
-  {
-    value: 'dev',
-    strong: ['developers?', 'devops', 'devtools?', 'infrastructure', 'deployments?', 'git', 'github', 'gitlab', 'source code', 'code reviews?'],
-    weak: ['code', 'dev', 'cloud', 'servers?', 'deploy', 'apis?'],
-  },
-  {
-    value: 'commerce',
-    strong: ['e-?commerce', 'shops?', 'shopping', 'storefronts?', 'online store', 'carts?'],
-    weak: ['food', 'stores?', 'orders?', 'delivery', 'deliveries'],
-  },
-];
-
-/** Pick the closest starter template, or null for the general-purpose one. */
-export function detectAppDomain(
-  bp: Pick<Blueprint, 'appName' | 'description' | 'screens' | 'features'>,
-): AppDomain | null {
-  // Name and description say what the product is; screens and features only support that.
-  // Icon names are left out: a "code" icon says nothing about the product.
-  const primary = `${bp.appName || ''} ${bp.description || ''}`;
-  const supporting = [
-    ...(bp.screens || []).flatMap((screen) => [screen.name, screen.components]),
-    ...Object.values(bp.features || {}).flat(),
-  ].join(' ');
-  return matchTerms(APP_DOMAIN_TERMS, primary, supporting);
-}
-
-export function generateFrontendApp(bp: Blueprint): string {
-  const name = bp.appName || 'BuildX App';
-  const desc = bp.description || '';
-  const safeNameJsx = `{${JSON.stringify(name)}}`;
-  const safeDescJsx = `{${JSON.stringify(desc.length > 80 ? `${desc.slice(0, 80)}...` : desc)}}`;
-  const domain = detectAppDomain(bp);
-
-  if (domain === 'crm') {
-    return `import React, { useState } from 'react';
-
-export default function App() {
-  const [selectedDeal, setSelectedDeal] = useState<any>(null);
-  const [filter, setFilter] = useState('all');
-  const [searchQuery, setSearchQuery] = useState('');
-
-  const metrics = [
-    { label: 'MRR', value: '$184,200', change: '+14.2%', note: 'vs last month' },
-    { label: 'Active Deals', value: '42', change: '+8', note: 'in pipeline' },
-    { label: 'Win Rate', value: '84.2%', change: '+3.1%', note: 'target 80%' },
-    { label: 'Avg Deal Size', value: '$24,500', change: '+$2.1k', note: 'Q3 average' },
-  ];
-
-  const deals = [
-    { id: 'DEAL-9041', company: 'Acme Corp', val: '$24,000', stage: 'qualified', priority: 'High', rep: 'Sarah K.', avatar: 'AC', days: '3 days in stage', email: 'sarah.k@acme.corp', phone: '+1 (555) 019-2834', notes: 'Evaluating Enterprise Tier for 250 seats.' },
-    { id: 'DEAL-9042', company: 'Vercel Inc', val: '$48,500', stage: 'qualified', priority: 'Critical', rep: 'Alex M.', avatar: 'VC', days: '1 day in stage', email: 'alex.m@vercel.com', phone: '+1 (555) 012-9982', notes: 'Needs SSO SAML integration & custom SLA.' },
-    { id: 'DEAL-9043', company: 'Supabase', val: '$15,500', stage: 'qualified', priority: 'Medium', rep: 'David R.', avatar: 'SB', days: '5 days in stage', email: 'david.r@supabase.io', phone: '+1 (555) 014-4431', notes: 'Interested in Postgres database migration assistance.' },
-    { id: 'DEAL-9044', company: 'Stripe', val: '$65,000', stage: 'meeting', priority: 'Critical', rep: 'Sarah K.', avatar: 'ST', days: '2 days in stage', email: 'billing@stripe.com', phone: '+1 (555) 018-7721', notes: 'Technical demo completed with VP of Eng.' },
-    { id: 'DEAL-9045', company: 'Linear', val: '$32,000', stage: 'meeting', priority: 'High', rep: 'Elena R.', avatar: 'LN', days: '4 days in stage', email: 'elena.r@linear.app', phone: '+1 (555) 011-3329', notes: 'Discussing annual prepay discount.' },
-    { id: 'DEAL-9046', company: 'OpenAI', val: '$95,000', stage: 'meeting', priority: 'Critical', rep: 'Alex M.', avatar: 'AI', days: '1 day in stage', email: 'procurement@openai.com', phone: '+1 (555) 017-8812', notes: 'Security audit questionnaire submitted.' },
-    { id: 'DEAL-9047', company: 'Datadog', val: '$42,000', stage: 'proposal', priority: 'High', rep: 'David R.', avatar: 'DD', days: '6 days in stage', email: 'ops@datadog.com', phone: '+1 (555) 013-5591', notes: 'Proposal v2 delivered. Legal reviewing redlines.' },
-    { id: 'DEAL-9048', company: 'Figma', val: '$54,000', stage: 'proposal', priority: 'High', rep: 'Sarah K.', avatar: 'FG', days: '2 days in stage', email: 'design@figma.com', phone: '+1 (555) 016-1120', notes: 'Contract sent via DocuSign.' },
-    { id: 'DEAL-9049', company: 'GitHub', val: '$120,000', stage: 'won', priority: 'Critical', rep: 'Alex M.', avatar: 'GH', days: 'Closed Today', email: 'partners@github.com', phone: '+1 (555) 019-9944', notes: 'Signed 3-year enterprise contract!' },
-    { id: 'DEAL-9050', company: 'Notion', val: '$28,000', stage: 'won', priority: 'High', rep: 'Elena R.', avatar: 'NT', days: 'Closed Yesterday', email: 'sales@notion.so', phone: '+1 (555) 015-6677', notes: 'Kickoff call scheduled for Monday.' },
-  ];
-
-  const columns = [
-    { id: 'qualified', title: 'Qualified', color: 'text-blue-400 border-blue-500/30' },
-    { id: 'meeting', title: 'Meeting Scheduled', color: 'text-indigo-400 border-indigo-500/30' },
-    { id: 'proposal', title: 'Proposal Sent', color: 'text-purple-400 border-purple-500/30' },
-    { id: 'won', title: 'Closed Won', color: 'text-emerald-400 border-emerald-500/30' },
-  ];
-
-  const filteredDeals = deals.filter(d => {
-    if (searchQuery && !d.company.toLowerCase().includes(searchQuery.toLowerCase()) && !d.id.toLowerCase().includes(searchQuery.toLowerCase())) return false;
-    if (filter === 'enterprise' && parseInt(d.val.replace(/[^0-9]/g, '')) < 40000) return false;
-    if (filter === 'critical' && d.priority !== 'Critical') return false;
-    return true;
-  });
-
-  return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
-              LIVE PIPELINE
-            </span>
-          </div>
-          <p className="text-xs text-zinc-400 font-mono mt-1">REAL-TIME REVENUE & DEAL STAGE TELEMETRY</p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <input
-            type="text"
-            placeholder="Search deals, companies, IDs..."
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-indigo-500 font-mono w-64"
-          />
-          <button className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-semibold text-xs transition-all shadow-lg shadow-indigo-500/20">
-            + Add Deal
-          </button>
-        </div>
-      </header>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {metrics.map((m, idx) => (
-          <div key={idx} className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl">
-            <span className="font-mono text-[10px] text-zinc-500 uppercase tracking-widest block">{m.label}</span>
-            <div className="flex items-baseline justify-between mt-1">
-              <span className="text-xl font-bold text-white font-mono">{m.value}</span>
-              <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                {m.change}
-              </span>
-            </div>
-            <span className="text-[10px] text-zinc-500 mt-1 block font-mono">{m.note}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="flex items-center justify-between gap-4 mb-4 bg-zinc-900/40 p-2 rounded-xl border border-white/5">
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-zinc-400 font-mono pl-2">Filter:</span>
-          {['all', 'enterprise', 'critical'].map(f => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={\`px-3 py-1 rounded-lg text-xs font-mono capitalize transition-all \${
-                filter === f ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'text-zinc-400 hover:text-white'
-              }\`}
-            >
-              {f === 'all' ? 'All Reps' : f === 'enterprise' ? 'Enterprise Only ($40k+)' : 'Critical Only'}
-            </button>
-          ))}
-        </div>
-        <span className="text-xs text-zinc-500 font-mono pr-2">{filteredDeals.length} deals active</span>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        {columns.map(col => {
-          const colDeals = filteredDeals.filter(d => d.stage === col.id);
-          const colTotal = colDeals.reduce((sum, d) => sum + parseInt(d.val.replace(/[^0-9]/g, '') || '0'), 0);
-
-          return (
-            <div key={col.id} className="bg-zinc-900/50 border border-white/10 rounded-2xl p-3 flex flex-col gap-3 min-h-[480px]">
-              <div className="flex items-center justify-between pb-2 border-b border-white/5">
-                <span className={\`text-xs font-bold uppercase tracking-wider font-mono \${col.color.split(' ')[0]}\`}>
-                  {col.title} ({colDeals.length})
-                </span>
-                <span className="font-mono text-xs text-zinc-400">\${colTotal.toLocaleString()}</span>
-              </div>
-
-              <div className="space-y-3 flex-1 overflow-y-auto">
-                {colDeals.map(deal => (
-                  <div
-                    key={deal.id}
-                    onClick={() => setSelectedDeal(deal)}
-                    className="bg-zinc-900/90 hover:bg-zinc-800/90 border border-white/10 hover:border-indigo-500/40 rounded-xl p-3.5 shadow-lg transition-all cursor-pointer space-y-2.5 group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-lg bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 flex items-center justify-center font-bold text-[10px] font-mono">
-                          {deal.avatar}
-                        </div>
-                        <span className="font-semibold text-xs text-white group-hover:text-indigo-300 transition-colors">
-                          {deal.company}
-                        </span>
-                      </div>
-                      <span className="font-mono text-xs font-bold text-emerald-400">{deal.val}</span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
-                      <span className="text-zinc-500">{deal.id}</span>
-                      <span className={\`px-1.5 py-0.5 rounded border \${
-                        deal.priority === 'Critical' ? 'bg-red-500/10 text-red-400 border-red-500/20' : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                      }\`}>
-                        {deal.priority}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-2 border-t border-white/5 text-[10px] font-mono text-zinc-500">
-                      <span>👤 {deal.rep}</span>
-                      <span>⏱ {deal.days}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {selectedDeal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end" onClick={() => setSelectedDeal(null)}>
-          <div className="w-full max-w-md bg-[#121216] border-l border-white/10 p-6 flex flex-col gap-5 h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between pb-4 border-b border-white/10">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/30 text-indigo-300 flex items-center justify-center font-bold text-sm font-mono">
-                  {selectedDeal.avatar}
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-white">{selectedDeal.company}</h3>
-                  <span className="text-xs font-mono text-zinc-400">{selectedDeal.id}</span>
-                </div>
-              </div>
-              <button onClick={() => setSelectedDeal(null)} className="p-1 rounded-lg hover:bg-white/10 text-zinc-400 text-xs">✕</button>
-            </div>
-
-            <div className="space-y-4 font-mono text-xs">
-              <div className="bg-zinc-900/80 p-4 rounded-xl border border-white/10 space-y-2">
-                <div className="flex justify-between"><span className="text-zinc-500">Deal Value:</span><span className="text-emerald-400 font-bold">{selectedDeal.val}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Priority:</span><span className="text-amber-400">{selectedDeal.priority}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Assigned Rep:</span><span className="text-white">{selectedDeal.rep}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Stage Duration:</span><span className="text-zinc-300">{selectedDeal.days}</span></div>
-              </div>
-
-              <div className="bg-zinc-900/80 p-4 rounded-xl border border-white/10 space-y-2">
-                <span className="text-zinc-400 font-bold block mb-2">Contact Details</span>
-                <div className="flex justify-between"><span className="text-zinc-500">Email:</span><span className="text-indigo-400">{selectedDeal.email}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Phone:</span><span className="text-zinc-300">{selectedDeal.phone}</span></div>
-              </div>
-
-              <div className="bg-zinc-900/80 p-4 rounded-xl border border-white/10 space-y-2">
-                <span className="text-zinc-400 font-bold block mb-2">Activity History</span>
-                <p className="text-zinc-300 font-sans text-xs leading-relaxed">{selectedDeal.notes}</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-`;
-  }
-
-  if (domain === 'medical') {
-    return `import React, { useState } from 'react';
-
-export default function App() {
-  const [selectedPatient, setSelectedPatient] = useState<any>(null);
-  const [filter, setFilter] = useState('all');
-  const [search, setSearch] = useState('');
-
-  const metrics = [
-    { label: 'Active Patients', val: '28', status: '2 In ICU' },
-    { label: 'On-Call Physicians', val: '4', status: 'Active Shift' },
-    { label: 'System SLA', val: '99.8%', status: 'HIPAA Compliant' },
-    { label: 'Triage Queue', val: '12', status: 'Avg 4.2m Wait' },
-  ];
-
-  const patients = [
-    { mrn: '#MRN-8942', name: 'Eleanor Vance', age: 48, status: 'Triage', bp: '138/88 mmHg', hr: '84 bpm', spo2: '97%', doctor: 'Dr. Vance', room: 'Bay 4', notes: 'Acute chest discomfort, ECG normal.' },
-    { mrn: '#MRN-9104', name: 'Marcus Brody', age: 62, status: 'In Consultation', bp: '120/80 mmHg', hr: '72 bpm', spo2: '99%', doctor: 'Dr. Chen', room: 'Exam 2', notes: 'Routine post-op checkup.' },
-    { mrn: '#MRN-7731', name: 'Sophia Martinez', age: 34, status: 'Discharged', bp: '118/76 mmHg', hr: '68 bpm', spo2: '98%', doctor: 'Dr. Al-Mansoor', room: 'Outpatient', notes: 'Medication prescribed, follow up in 2 weeks.' },
-    { mrn: '#MRN-6420', name: 'Jonathan Reed', age: 55, status: 'Observation', bp: '142/92 mmHg', hr: '90 bpm', spo2: '95%', doctor: 'Dr. Ramirez', room: 'Bed 12', notes: 'Elevated blood pressure, monitoring response.' },
-    { mrn: '#MRN-8193', name: 'Clara Oswald', age: 29, status: 'Triage', bp: '110/70 mmHg', hr: '75 bpm', spo2: '99%', doctor: 'Dr. Vance', room: 'Bay 1', notes: 'Mild fever and dehydration.' },
-    { mrn: '#MRN-5512', name: 'Arthur Pendelton', age: 71, status: 'In Consultation', bp: '135/85 mmHg', hr: '80 bpm', spo2: '96%', doctor: 'Dr. Chen', room: 'Exam 4', notes: 'Joint mobility assessment.' },
-  ];
-
-  const filtered = patients.filter(p => {
-    if (search && !p.name.toLowerCase().includes(search.toLowerCase()) && !p.mrn.toLowerCase().includes(search.toLowerCase())) return false;
-    if (filter !== 'all' && p.status.toLowerCase() !== filter) return false;
-    return true;
-  });
-
-  return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
-              HIPAA COMPLIANT
-            </span>
-          </div>
-          <p className="text-xs text-zinc-400 font-mono mt-1">PATIENT TRIAGE & CLINICAL TELEMETRY QUEUE</p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <input
-            type="text"
-            placeholder="Search patients, records, MRNs..."
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-indigo-500 font-mono w-64"
-          />
-        </div>
-      </header>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {metrics.map((m, i) => (
-          <div key={i} className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl">
-            <span className="font-mono text-[10px] text-zinc-500 uppercase tracking-widest block">{m.label}</span>
-            <div className="flex items-baseline justify-between mt-1">
-              <span className="text-xl font-bold text-white font-mono">{m.val}</span>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                {m.status}
-              </span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl overflow-hidden shadow-2xl">
-        <div className="p-4 border-b border-white/10 flex items-center justify-between">
-          <span className="font-mono text-xs text-zinc-300 font-bold">CLINICAL PATIENT QUEUE</span>
-          <div className="flex gap-2">
-            {['all', 'triage', 'in consultation', 'discharged'].map(s => (
-              <button
-                key={s}
-                onClick={() => setFilter(s)}
-                className={\`px-2.5 py-1 rounded-lg text-[11px] font-mono capitalize \${filter === s ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'text-zinc-400 hover:text-white'}\`}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <table className="w-full text-left font-mono text-xs">
-          <thead className="bg-zinc-950 text-zinc-500 border-b border-white/10 text-[10px] uppercase tracking-wider">
-            <tr>
-              <th className="p-4">MRN</th>
-              <th className="p-4">Patient Name</th>
-              <th className="p-4">Status</th>
-              <th className="p-4">Vital Signs</th>
-              <th className="p-4">Attending Doctor</th>
-              <th className="p-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5 text-zinc-300">
-            {filtered.map(p => (
-              <tr key={p.mrn} onClick={() => setSelectedPatient(p)} className="hover:bg-white/5 cursor-pointer transition-colors">
-                <td className="p-4 font-bold text-indigo-400">{p.mrn}</td>
-                <td className="p-4 font-sans font-semibold text-white">{p.name} <span className="text-xs text-zinc-500">({p.age}y)</span></td>
-                <td className="p-4">
-                  <span className={\`px-2 py-0.5 rounded-full border text-[10px] \${
-                    p.status === 'Triage' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
-                    p.status === 'Discharged' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
-                    'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'
-                  }\`}>
-                    {p.status}
-                  </span>
-                </td>
-                <td className="p-4 text-zinc-300">{p.bp} · {p.hr} · {p.spo2}</td>
-                <td className="p-4 text-zinc-400">{p.doctor}</td>
-                <td className="p-4 text-right">
-                  <button className="px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded border border-white/10 text-xs">View Chart</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {selectedPatient && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex justify-end" onClick={() => setSelectedPatient(null)}>
-          <div className="w-full max-w-md bg-[#121216] border-l border-white/10 p-6 flex flex-col gap-4 h-full overflow-y-auto" onClick={e => e.stopPropagation()}>
-            <div className="flex justify-between items-center pb-4 border-b border-white/10">
-              <div>
-                <h3 className="text-base font-bold text-white">{selectedPatient.name}</h3>
-                <span className="text-xs font-mono text-indigo-400">{selectedPatient.mrn}</span>
-              </div>
-              <button onClick={() => setSelectedPatient(null)} className="text-zinc-400 hover:text-white">✕</button>
-            </div>
-            <div className="space-y-3 font-mono text-xs">
-              <div className="bg-zinc-900 p-4 rounded-xl border border-white/10 space-y-2">
-                <div className="flex justify-between"><span className="text-zinc-500">Blood Pressure:</span><span className="text-white">{selectedPatient.bp}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Heart Rate:</span><span className="text-white">{selectedPatient.hr}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Oxygen Saturation:</span><span className="text-emerald-400">{selectedPatient.spo2}</span></div>
-                <div className="flex justify-between"><span className="text-zinc-500">Assigned Location:</span><span className="text-zinc-300">{selectedPatient.room}</span></div>
-              </div>
-              <div className="bg-zinc-900 p-4 rounded-xl border border-white/10">
-                <span className="text-zinc-400 font-bold block mb-2">Clinical Notes & Diagnosis</span>
-                <p className="text-zinc-300 font-sans text-xs leading-relaxed">{selectedPatient.notes}</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-`;
-  }
-
-  if (domain === 'dev') {
-    return `import React, { useState } from 'react';
-
-export default function App() {
-  const metrics = [
-    { label: 'CPU Usage', val: '24.8%', status: 'Normal' },
-    { label: 'Memory Usage', val: '4.2 / 16 GB', status: 'Stable' },
-    { label: 'API Latency', val: '24ms avg', status: 'p95 18ms' },
-    { label: 'System Uptime', val: '99.99%', status: 'SLA Met' },
-  ];
-
-  const endpoints = [
-    { path: '/api/v1/auth/verify', latency: '18ms', status: '200 OK', load: '1,420 req/s' },
-    { path: '/api/v1/deployments', latency: '34ms', status: '200 OK', load: '840 req/s' },
-    { path: '/api/v1/webhooks', latency: '12ms', status: '200 OK', load: '3,100 req/s' },
-    { path: '/api/v1/analytics', latency: '42ms', status: '200 OK', load: '520 req/s' },
-  ];
-
-  const logs = [
-    '10:42:01.104 [sys] Container build succeeded in 3.4s',
-    '10:42:02.310 [net] Route /api/v1/deployments bound to port 3001',
-    '10:42:03.001 [db] Postgres connection pool initialized (10 connections)',
-    '10:42:04.882 [auth] OAuth provider GitHub verified successfully',
-  ];
-
-  return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-mono text-xs p-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
-        <div>
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1.5 text-xs text-emerald-400 font-bold">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" /> ● All Systems Operational
-            </span>
-            <span className="text-zinc-600">|</span>
-            <span className="text-zinc-400">Environment: Production (us-east-1)</span>
-          </div>
-          <h1 className="text-xl font-bold text-white font-sans mt-1">${safeNameJsx} Developer Console</h1>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <span className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-white/10 text-zinc-400 text-xs">
-            Commit: <span className="text-indigo-400">v2.4.1-beta</span>
-          </span>
-          <button className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-sans font-semibold text-xs">
-            + New Deployment
-          </button>
-        </div>
-      </header>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {metrics.map((m, i) => (
-          <div key={i} className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl">
-            <span className="text-[10px] text-zinc-500 uppercase tracking-widest block">{m.label}</span>
-            <div className="flex items-baseline justify-between mt-1">
-              <span className="text-xl font-bold text-white">{m.val}</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">{m.status}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl space-y-3">
-          <span className="text-zinc-300 font-bold block border-b border-white/10 pb-2">API ENDPOINT LATENCY & HEALTH</span>
-          <div className="space-y-2">
-            {endpoints.map((ep, i) => (
-              <div key={i} className="flex items-center justify-between p-2.5 rounded-xl bg-black/40 border border-white/5">
-                <span className="text-indigo-300 font-bold">{ep.path}</span>
-                <div className="flex items-center gap-3">
-                  <span className="text-zinc-400">{ep.load}</span>
-                  <span className="text-emerald-400 font-bold">{ep.latency}</span>
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 text-[10px]">{ep.status}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl p-4 shadow-2xl space-y-3">
-          <span className="text-zinc-300 font-bold block border-b border-white/10 pb-2">DEPLOYMENT LOG STREAM</span>
-          <div className="bg-black/60 p-3 rounded-xl border border-white/10 space-y-1.5 text-[11px] text-zinc-400 font-mono">
-            {logs.map((l, i) => (
-              <div key={i} className="leading-relaxed hover:text-zinc-200">{l}</div>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  if (domain === 'commerce') {
-    return `import React, { useState } from 'react';
-
-export default function App() {
-  const [filter, setFilter] = useState('all');
-
-  const orders = [
-    { id: '#ORD-9421', customer: 'Elena Rostova', items: '2x Organic Acai Bowl, 1x Cold Brew', total: '$38.50', status: 'In Transit', driver: 'Marcus V. · ETA 12 mins' },
-    { id: '#ORD-9422', customer: 'Michael Chang', items: '1x Salmon Poke Bowl, 1x Green Juice', total: '$27.80', status: 'Preparing', driver: 'Assigning driver...' },
-    { id: '#ORD-9423', customer: 'Sarah Jenkins', items: '3x Avocado Toast, 2x Espresso', total: '$44.00', status: 'Delivered', driver: 'Completed' },
-    { id: '#ORD-9424', customer: 'David Kim', items: '1x Protein Smoothie Bowl', total: '$14.50', status: 'Pending', driver: 'Awaiting Kitchen' },
-  ];
-
-  return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100 font-sans p-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx} Operations Console</h1>
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-mono text-[10px]">
-              LIVE DISPATCH
-            </span>
-          </div>
-          <p className="text-xs text-zinc-400 font-mono mt-1">REAL-TIME FULFILLMENT & DISPATCH MONITOR</p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <span className="font-mono text-xs text-zinc-400 bg-zinc-900 px-3 py-1.5 rounded-xl border border-white/10">
-            Today's Orders: <span className="text-emerald-400 font-bold">1,240</span> ($34.2k)
-          </span>
-        </div>
-      </header>
-
-      <div className="bg-zinc-900/80 border border-white/10 backdrop-blur-xl rounded-2xl overflow-hidden shadow-2xl">
-        <div className="p-4 border-b border-white/10 flex justify-between items-center">
-          <span className="font-mono text-xs font-bold text-zinc-300">LIVE ORDER DISPATCH GRID</span>
-          <div className="flex gap-2 font-mono text-xs">
-            {['all', 'pending', 'preparing', 'in transit', 'delivered'].map(s => (
-              <button key={s} onClick={() => setFilter(s)} className={\`px-2.5 py-1 rounded-lg capitalize \${filter === s ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'text-zinc-400'}\`}>{s}</button>
-            ))}
-          </div>
-        </div>
-
-        <table className="w-full text-left font-mono text-xs">
-          <thead className="bg-zinc-950 text-zinc-500 border-b border-white/10 text-[10px] uppercase">
-            <tr>
-              <th className="p-4">Order ID</th>
-              <th className="p-4">Customer</th>
-              <th className="p-4">Itemized Receipt</th>
-              <th className="p-4">Total</th>
-              <th className="p-4">Status</th>
-              <th className="p-4">Driver Assignment</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-white/5 text-zinc-300">
-            {orders.filter(o => filter === 'all' || o.status.toLowerCase() === filter).map(o => (
-              <tr key={o.id} className="hover:bg-white/5 transition-colors">
-                <td className="p-4 font-bold text-indigo-400">{o.id}</td>
-                <td className="p-4 font-sans text-white">{o.customer}</td>
-                <td className="p-4 text-zinc-400">{o.items}</td>
-                <td className="p-4 font-bold text-emerald-400">{o.total}</td>
-                <td className="p-4">
-                  <span className={\`px-2 py-0.5 rounded-full border text-[10px] \${
-                    o.status === 'In Transit' ? 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20' :
-                    o.status === 'Delivered' ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20' :
-                    'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                  }\`}>{o.status}</span>
-                </td>
-                <td className="p-4 text-zinc-400">{o.driver}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-`;
-  }
-
-  // General-purpose starter page: the project's own features and data shape, with neutral sample values
-  const { title, singular, columns, rows } = sampleRecords(bp);
-  const features = (bp.features?.core || []).slice(0, 4);
-  const literal = (value: unknown) => JSON.stringify(value, null, 2).replace(/\n/g, '\n  ');
-  return `import React, { useState } from 'react';
-
-export default function App() {
-  const features: string[] = ${literal(features)};
-  const columns: { key: string; label: string }[] = ${literal(columns)};
-  const sampleRows: Record<string, string>[] = ${literal(rows)};
-  const [rows, setRows] = useState(sampleRows.slice(0, 4));
-
-  return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 font-sans p-6">
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 mb-6 border-b border-white/10">
-        <div>
-          <h1 className="text-xl font-bold text-white tracking-tight">${safeNameJsx}</h1>
-          <p className="text-sm text-zinc-400 mt-1">${safeDescJsx}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setRows((current) => [...current, sampleRows[current.length % sampleRows.length]])}
-          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm transition-colors"
-        >
-          {${JSON.stringify(`Add ${singular}`)}}
-        </button>
-      </header>
-
-      {features.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-          {features.map((feature) => (
-            <div key={feature} className="bg-zinc-900 border border-white/10 rounded-2xl p-4 text-sm text-zinc-200">
-              {feature}
-            </div>
-          ))}
-        </div>
-      )}
-
-      <section className="bg-zinc-900 border border-white/10 rounded-2xl overflow-hidden">
-        <div className="p-4 border-b border-white/10 flex justify-between items-center gap-4">
-          <h2 className="text-sm font-semibold text-white">{${JSON.stringify(title)}}</h2>
-          <span className="text-xs text-zinc-400">Sample data</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-xs text-zinc-400 border-b border-white/10">
-              <tr>
-                {columns.map((column) => (
-                  <th key={column.key} className="p-4 font-medium">{column.label}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/5 text-zinc-300">
-              {rows.map((row, index) => (
-                <tr key={index} className="hover:bg-white/5 transition-colors">
-                  {columns.map((column) => (
-                    <td key={column.key} className="p-4">{row[column.key]}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  );
-}
-`;
-}
-
-function generateApiClient(bp: Blueprint): string {
-  let code = `import axios from 'axios';
-
-const api = axios.create({
-  baseURL: ${bp.architecture.frontend.toLowerCase().includes('next') ? "process.env.NEXT_PUBLIC_API_URL" : "import.meta.env.VITE_API_URL"} || 'http://localhost:3001',
-  timeout: 10000,
-  headers: { 'Content-Type': 'application/json' },
-});
-
+const MAIN = `import React from 'react';
+import ReactDOM from 'react-dom/client';
+import App from './App';
+import './index.css';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
 `;
 
-  // Group endpoints by resource
-  const groups = new Map<string, Blueprint['endpoints']>();
-  for (const ep of bp.endpoints) {
-    const parts = ep.path.split('/').filter(Boolean);
-    const resource = parts.length >= 2 ? parts[1] : 'misc';
-    if (!groups.has(resource)) groups.set(resource, []);
-    groups.get(resource)!.push(ep);
-  }
+const indexHtml = (title: string) => `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escHtmlText(title)}</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
+`;
 
-  const usedNames = new Set<string>();
-  for (const [resource, endpoints] of groups) {
-    code += `// ─── ${toPascalCase(resource)} ─────────────────────────────\n\n`;
-    for (const ep of endpoints) {
-      const parts = ep.path.split('/').filter(Boolean);
-      const baseName = toIdentifier(ep.method.toLowerCase() + '_' + parts.slice(1).join('_').replace(/[^a-zA-Z0-9_]/g, '_'), 'request');
-      let funcName = baseName;
-      let suffix = 2;
-      while (usedNames.has(funcName)) {
-        funcName = `${baseName}${suffix++}`;
-      }
-      usedNames.add(funcName);
-      const method = ep.method.toLowerCase();
-      const hasBody = ['post', 'put', 'patch'].includes(method);
-
-      const params = Array.from(ep.path.matchAll(/:([A-Za-z_][A-Za-z0-9_]*)|\[([A-Za-z_][A-Za-z0-9_]*)\]/g)).map(m => m[1] || m[2]);
-      const requestPath = ep.path.replace(/:([A-Za-z_][A-Za-z0-9_]*)|\[([A-Za-z_][A-Za-z0-9_]*)\]/g, (_, a, b) => '${encodeURIComponent(params[' + JSON.stringify(a || b) + '])}');
-      const args = [...(params.length ? ['params: Record<string, string>'] : []), ...(hasBody ? ['data: Record<string, unknown>'] : [])].join(', ');
-      code += `/** ${ep.description.replace(/\*\//g, '')} */\n`;
-      code += `export async function ${funcName}(${args}) {\n`;
-      if (hasBody) {
-        code += `  const response = await api.${method}(\`${requestPath}\`, data);\n`;
-      } else {
-        code += `  const response = await api.${method}(\`${requestPath}\`);\n`;
-      }
-      code += '  return response.data;\n';
-      code += '}\n\n';
-    }
-  }
-
-  code += 'export default api;\n';
-  return code;
+/** The database while developing. The server itself runs with `npm run dev` and finds it under this address. */
+function localDatabase(bp: Blueprint) {
+  const name = toKebabCase(bp.appName).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'app';
+  return bp.architecture.database.toLowerCase().includes('mongo')
+    ? { name, isMongo: true, url: `mongodb://admin:admin_password@localhost:27017/${name}_dev?authSource=admin` }
+    : { name, isMongo: false, url: `postgresql://${name}:${name}_secret@localhost:5432/${name}_dev` };
 }
 
 function generateDockerCompose(bp: Blueprint): string {
-  const name = toKebabCase(bp.appName);
-  const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-  
-  if (isMongo) {
-    return `version: '3.8'
-
-services:
+  const { name, isMongo } = localDatabase(bp);
+  // Only this computer can reach the database, because its password is written here.
+  return isMongo ? `services:
   db:
     image: mongo:6.0
     environment:
@@ -1749,80 +279,58 @@ services:
       MONGO_INITDB_ROOT_PASSWORD: admin_password
       MONGO_INITDB_DATABASE: ${name}_dev
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongodata:/data/db
 
-  backend:
-    build: ./backend
-    ports:
-      - "3001:3001"
-    environment:
-      DATABASE_URL: mongodb://admin:admin_password@db:27017/${name}_dev?authSource=admin
-      PORT: 3001
-      NODE_ENV: development
-    depends_on:
-      - db
-
-  frontend:
-    build: ./frontend
-    ports:
-      - "5173:5173"
-    environment:
-      VITE_API_URL: http://localhost:3001
-
 volumes:
   mongodata:
-`;
-  }
-
-  return `version: '3.8'
-
-services:
+` : `services:
   db:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: ${name}
-      POSTGRES_PASSWORD: ${name}_secret
-      POSTGRES_DB: ${name}_dev
+      POSTGRES_USER: "${name}"
+      POSTGRES_PASSWORD: "${name}_secret"
+      POSTGRES_DB: "${name}_dev"
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-
-  backend:
-    build: ./backend
-    ports:
-      - "3001:3001"
-    environment:
-      DATABASE_URL: postgresql://${name}:${name}_secret@db:5432/${name}_dev
-      PORT: 3001
-      NODE_ENV: development
-    depends_on:
-      - db
-
-  frontend:
-    build: ./frontend
-    ports:
-      - "5173:5173"
-    environment:
-      VITE_API_URL: http://localhost:3001
 
 volumes:
   pgdata:
 `;
 }
 
-function generateReadme(bp: Blueprint): string {
-  const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-  const dbPrereq = isMongo ? '- MongoDB (or use Docker)' : '- PostgreSQL 15+ (or use Docker)';
-  const dbSetupInstructions = isMongo
-    ? `cd backend
-cp .env.example .env
-# Edit .env with your DATABASE_URL`
-    : `cd backend
-cp .env.example .env
-# Edit .env with your DATABASE_URL and ensure PostgreSQL is running`;
+/** Where the website runs while developing. */
+const localWebsite = (bp: Blueprint) => `http://localhost:${bp.architecture.frontend.toLowerCase().includes('next') ? 3000 : 5173}`;
+
+/** The settings that the sign-in of this app needs in its two halves, and what to enter for them. */
+function signInSettings(bp: Blueprint, accounts: Accounts): { server: string[]; website: string[]; help: string } {
+  const isNext = bp.architecture.frontend.toLowerCase().includes('next');
+  if (!accounts) return { server: [], website: [], help: '' };
+  if (accounts === 'clerk') {
+    return {
+      server: ['CLERK_SECRET_KEY=', `AUTHORIZED_PARTIES=${localWebsite(bp)}`],
+      website: [`${clerkSetting(isNext)}=`],
+      help: `People sign in with [Clerk](https://clerk.com). Create an application there and copy its two keys: the secret key belongs in \`backend/.env\` as \`CLERK_SECRET_KEY\`, and the publishable key in \`frontend/.env\` as \`${clerkSetting(isNext)}\`. When you publish the app, enter the address of the website as \`AUTHORIZED_PARTIES\`.`,
+    };
+  }
+  const random = 'a random text of at least 32 characters. `openssl rand -hex 32` prints one.';
+  if (accounts === 'nextauth') {
+    return {
+      server: ['NEXTAUTH_SECRET='],
+      website: ['NEXTAUTH_SECRET=', `NEXTAUTH_URL=${localWebsite(bp)}`, 'API_URL=http://localhost:3001'],
+      help: `Set \`NEXTAUTH_SECRET\` to ${random} It has to be the same in both files. People sign in with email and password. For other ways, such as Google or GitHub, add them to the providers in \`frontend/src/app/api/auth/[...nextauth]/route.ts\`. When you publish the app, enter the address of the website as \`NEXTAUTH_URL\` and the address of the server as \`API_URL\`.`,
+    };
+  }
+  const instead = /next-?auth|auth\.js/i.test(bp.architecture.auth) ? ' NextAuth only works with Next.js, so this app signs people in itself, with email and password.' : '';
+  return { server: ['JWT_SECRET=', 'JWT_ISSUER=buildx-app', 'JWT_AUDIENCE=buildx-api'], website: [], help: `Set \`JWT_SECRET\` to ${random}${instead}` };
+}
+
+function generateReadme(bp: Blueprint, accounts: Accounts): string {
+  const { isMongo } = localDatabase(bp);
+  const settings = signInSettings(bp, accounts);
 
   const schemaHeader = isMongo ? 'Field' : 'Column';
   const dbSchemaSection = bp.schema.map((t) => `### ${t.table}
@@ -1837,7 +345,7 @@ ${bp.description}
 **Target Users:** ${bp.targetUsers}
 **Complexity:** ${bp.complexity}
 
-> Generated by [BuildX](https://github.com) — AI-powered app blueprint generator.
+> Generated by [BuildX](https://my-buildx.vercel.app) — AI-powered app blueprint generator.
 
 ## Tech Stack
 
@@ -1846,42 +354,39 @@ ${bp.description}
 | Frontend | ${bp.architecture.frontend} |
 | Backend | ${bp.architecture.backend} |
 | Database | ${bp.architecture.database} |
-| Auth | ${bp.architecture.auth} |
-| Hosting | ${bp.architecture.hosting} |
+${accounts ? `| Auth | ${bp.architecture.auth} |\n` : ''}| Hosting | ${bp.architecture.hosting} |
 
 ## Getting Started
 
 ### Prerequisites
-- Node.js 18+
-${dbPrereq}
+- Node.js 20+
+- Docker for the database, or ${isMongo ? 'MongoDB 6+' : 'PostgreSQL 15+'} of your own
 
-### Quick Start with Docker
+### Start the app
 
+1. **Install the packages** of both parts from the main folder:
 \`\`\`bash
-docker-compose up -d
+npm install
 \`\`\`
 
-### Manual Setup
-
-1. **Install dependencies:**
+2. **Enter your settings:**
 \`\`\`bash
-cd backend && npm install
-cd ../frontend && npm install
+cp backend/.env.example backend/.env
+${settings.website.length ? 'cp frontend/.env.example frontend/.env\n' : ''}\`\`\`
+${settings.help && `${settings.help}\n\n`}\`DATABASE_URL\` already fits the database of the next step. If you have your own, enter its address.
+
+3. **Start the database:**
+\`\`\`bash
+docker compose up -d
 \`\`\`
 
-2. **Set up the database:**
+4. **Start the app:**
 \`\`\`bash
-${dbSetupInstructions}
-\`\`\`
-
-3. **Start development servers:**
-\`\`\`bash
-# From root
 npm run dev
 \`\`\`
 
 Backend: http://localhost:3001
-Frontend: http://localhost:5173
+Frontend: ${localWebsite(bp)}
 
 ## API Endpoints
 
@@ -1890,6 +395,8 @@ Frontend: http://localhost:5173
 ${bp.endpoints.map((ep) => `| ${ep.method} | \`${ep.path}\` | ${ep.description} | ${ep.auth ? '✅' : '—'} |`).join('\n')}
 
 ## Database Schema
+
+The app creates ${isMongo ? 'one collection, `buildxrecords`' : 'one table, `buildx_records`'}, by itself and keeps all of its rows there. \`${isMongo ? 'backend/schema.js' : 'backend/schema.sql'}\` has what follows as ${isMongo ? 'Mongoose models' : 'SQL'}, in case you want to give every kind of row its own.
 
 ${dbSchemaSection}
 
@@ -1910,33 +417,29 @@ ${bp.screens.map((s) => `- **${s.icon} ${s.name}** — ${s.components}`).join('\
 `;
 }
 
-function generateEnvExample(bp: Blueprint): string {
-  const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-  const defaultUrl = isMongo
-    ? 'mongodb://admin:admin_password@localhost:27017/mydb?authSource=admin'
-    : 'postgresql://user:password@localhost:5432/mydb';
-  
+function generateEnvExample(bp: Blueprint, accounts: Accounts): string {
+  const { server } = signInSettings(bp, accounts);
   return `# Database
-DATABASE_URL=${defaultUrl}
-
-# Authentication: configure only the selected provider
-JWT_SECRET=
-JWT_ISSUER=buildx-app
-JWT_AUDIENCE=buildx-api
-CLERK_SECRET_KEY=
-AUTHORIZED_PARTIES=http://localhost:5173
-NEXTAUTH_SECRET=
-
+DATABASE_URL=${localDatabase(bp).url}
+${server.length ? `\n# Sign-in\n${server.join('\n')}\n` : ''}
 # Server
 PORT=3001
 NODE_ENV=development
 `;
 }
 
+/** The settings of the website, if it has any that somebody has to enter. */
+function websiteSettings(bp: Blueprint, accounts: Accounts): Record<string, string> {
+  const { website } = signInSettings(bp, accounts);
+  return website.length ? { 'frontend/.env.example': `# Sign-in\n${website.join('\n')}\n` } : {};
+}
+
 function generateGitignore(): string {
   return `node_modules/
 dist/
+.next/
 .env
+.env.local
 *.log
 .DS_Store
 `;
@@ -1988,126 +491,44 @@ function generateMongooseSchema(bp: Blueprint): string {
   return out;
 }
 
-/** Detect whether a string looks like raw SQL (vs Mongoose/JS). */
+/** Detect whether a string looks like raw SQL (vs Mongoose/JS), or like the comment that stands in for it. */
 function looksLikeSql(code: string): boolean {
-  return /\bCREATE\s+TABLE\b|\bALTER\s+TABLE\b|\bINSERT\s+INTO\b/i.test(code);
+  return /^\s*--|\bCREATE\s+TABLE\b|\bALTER\s+TABLE\b|\bINSERT\s+INTO\b/i.test(code);
 }
 
-export function streamScaffoldZip(
-  bp: Blueprint,
-  res: Response,
-  savedFiles?: Record<string, string>,
-  options?: { mode?: 'full' | 'agent'; meta?: BlueprintExportMeta },
-): void {
-  const mode = options?.mode === 'agent' ? 'agent' : 'full';
-  const slug = toKebabCase(bp.appName).replace(/[^a-z0-9-]/g, '') || 'project';
-  const filename = mode === 'agent' ? `${slug}-agent-kit.zip` : `${slug}-scaffold.zip`;
-  const filesMap =
-    mode === 'agent'
-      ? generateAgentExportFiles(bp, options?.meta)
-      : savedFiles
-        ? {
-            ...generateAgentExportFiles(bp, options?.meta),
-            ...generateSpecDocFiles(bp),
-            ...savedFiles,
-            ...(options?.meta ? { 'blueprint.json': generateBlueprintJsonFile(bp, options.meta) } : {}),
-          }
-        : generateMonorepoFiles(bp, options?.meta);
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-  const archive = archiver('zip', { zlib: { level: 6 } });
-  archive.on('error', () => res.destroy());
-  archive.pipe(res);
-  for (const [name, content] of Object.entries(filesMap)) {
-    if (!name || name.startsWith('/') || name.includes('\\') || name.split('/').includes('..')) continue;
-    archive.append(content, { name });
-  }
-  void archive.finalize();
-}
-
-export function generateMonorepoFiles(bp: Blueprint, meta?: BlueprintExportMeta): Record<string, string> {
-  const files: Record<string, string> = {};
+/**
+ * The files around an app: settings, packages, database, and the texts for people and AI tools.
+ * What runs is written by codegen/appFiles.ts and codegen/serverFiles.ts.
+ */
+export function projectFiles(bp: Blueprint, accounts: Accounts, meta?: BlueprintExportMeta): Record<string, string> {
   const isMongo = bp.architecture.database.toLowerCase().includes('mongo');
-
-  // ─── Root & AI Agent files ─────────────────────────────
-  files['package.json'] = generateRootPackageJson(bp);
-  files['docker-compose.yml'] = generateDockerCompose(bp);
-  files['README.md'] = generateReadme(bp);
-  files['.gitignore'] = generateGitignore();
-  Object.assign(files, generateAgentExportFiles(bp, meta), generateSpecDocFiles(bp));
-
-  // ─── Backend ───────────────────────────────────────────
-  files['backend/package.json'] = generateBackendPackageJson(bp);
-  files['backend/tsconfig.json'] = generateBackendTsconfig();
-  files['backend/.env.example'] = generateEnvExample(bp);
-  files['backend/src/runtime/auth.ts'] = generatedAuth(bp);
-  files['backend/src/runtime/repository.ts'] = generatedRepository(bp);
-  files['backend/src/runtime/handler.ts'] = generatedHandler();
-  files['backend/src/index.ts'] = generateBackendIndex(bp);
-  files['backend/src/app.ts'] = isPlausibleBackendApp(bp.code.backend) ? bp.code.backend : generateBackendApp(bp);
-
-  // Route files — one per resource
-  const resources = new Set<string>();
-  if (/jwt/i.test(bp.architecture.auth)) resources.add('auth');
-  for (const ep of bp.endpoints) {
-    const parts = ep.path.split('/').filter(Boolean);
-    if (parts.length >= 2) resources.add(parts[1]);
-  }
-  for (const resource of resources) {
-    files[`backend/src/routes/${resource}.ts`] = generateRouteFile(
-      resource,
-      resource === 'auth' && /jwt/i.test(bp.architecture.auth) ? [...bp.endpoints.filter(ep => !['/api/auth/login','/api/auth/signup'].includes(ep.path)), { method: 'POST', path: '/api/auth/login', description: 'Sign in', auth: false }, { method: 'POST', path: '/api/auth/signup', description: 'Create account', auth: false }] : bp.endpoints,
-      bp.architecture.backend.toLowerCase().includes('fastify')
-    );
-  }
-
-  // ─── Frontend ──────────────────────────────────────────
   const isNext = bp.architecture.frontend.toLowerCase().includes('next');
-  files['frontend/package.json'] = generateFrontendPackageJson(bp);
-  files['frontend/tsconfig.json'] = JSON.stringify({ compilerOptions: { target: 'ES2020', lib: ['DOM', 'DOM.Iterable', 'ES2020'], module: 'ESNext', moduleResolution: 'Bundler', jsx: isNext ? 'preserve' : 'react-jsx', strict: true, esModuleInterop: true, skipLibCheck: true, resolveJsonModule: true, noEmit: true, ...(isNext ? { plugins: [{ name: 'next' }] } : { types: ['vite/client'] }) }, include: ['src', ...(isNext ? ['next-env.d.ts', '.next/types/**/*.ts'] : [])] }, null, 2);
-  files[isNext ? 'frontend/tailwind.config.cjs' : 'frontend/tailwind.config.js'] = generateTailwindConfig(isNext);
-  files[isNext ? 'frontend/postcss.config.cjs' : 'frontend/postcss.config.js'] = generatePostcssConfig(isNext);
-  if (!isNext) {
-    files['frontend/vite.config.ts'] = generateFrontendViteConfig();
-  }
-  if (isNext) {
-    files['frontend/next-env.d.ts'] = '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n';
-    files['frontend/next.config.js'] = 'module.exports = { experimental: { cpus: 1 } };\n';
-    files['frontend/src/app/page.tsx'] = generateNextPage(bp);
-    files['frontend/src/app/layout.tsx'] = generateNextLayout(bp);
-    files['frontend/src/app/globals.css'] = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n';
-  } else {
-    files['frontend/src/App.tsx'] = isPlausibleFrontendApp(bp.code.frontend) ? bp.code.frontend : generateFrontendApp(bp);
-    files['frontend/src/main.tsx'] = `import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App';\nimport './index.css';\n\nReactDOM.createRoot(document.getElementById('root')!).render(\n  <React.StrictMode>\n    <App />\n  </React.StrictMode>\n);\n`;
-    files['frontend/src/index.css'] = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n';
-  }
-  files['frontend/src/lib/api.ts'] = generateApiClient(bp);
-
-  // Screen files — pages/ for Vite, components/screens/ for Next App Router
-  for (const screen of bp.screens) {
-    const screenName = toIdentifier(screen.name, 'Screen', true);
-    if (isNext) {
-      files[`frontend/src/components/screens/${screenName}View.tsx`] = `'use client';\n\n${generateFrontendPage(screen)}`;
-    } else {
-      files[`frontend/src/pages/${screenName}Page.tsx`] = generateFrontendPage(screen);
-    }
-  }
-
-  // Index HTML (Vite only; Next owns the document shell in layout.tsx)
-  if (!isNext) {
-    files['frontend/index.html'] = `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escHtmlText(bp.appName)}</title>\n</head>\n<body>\n  <div id="root"></div>\n  <script type="module" src="/src/main.tsx"></script>\n</body>\n</html>\n`;
-  }
-
-  // DB Schema File
-  if (isMongo) {
-    const aiCode = (bp.code.sql || '').trim();
-    const useAiCode = aiCode.length > 0 && !looksLikeSql(aiCode);
-    files['backend/schema.js'] = useAiCode ? aiCode : generateMongooseSchema(bp);
-  } else {
-    const sql = (bp.code.sql || '').trim();
-    files['backend/schema.sql'] = sql.length > 0 ? sql : '-- No SQL schema generated';
-  }
-
-  return files;
+  const code = (bp.code.sql || '').trim();
+  const compilerOptions = {
+    target: 'ES2020', lib: ['DOM', 'DOM.Iterable', 'ES2020'], module: 'ESNext', moduleResolution: 'Bundler', jsx: isNext ? 'preserve' : 'react-jsx',
+    strict: true, esModuleInterop: true, skipLibCheck: true, resolveJsonModule: true, noEmit: true,
+    ...(isNext ? { plugins: [{ name: 'next' }] } : { types: ['vite/client'] }),
+  };
+  return {
+    'package.json': generateRootPackageJson(bp),
+    'docker-compose.yml': generateDockerCompose(bp),
+    'README.md': generateReadme(bp, accounts),
+    '.gitignore': generateGitignore(),
+    ...generateAgentExportFiles(bp, meta),
+    ...generateSpecDocFiles(bp),
+    'backend/package.json': generateBackendPackageJson(bp, accounts),
+    'backend/tsconfig.json': generateBackendTsconfig(),
+    'backend/.env.example': generateEnvExample(bp, accounts),
+    'backend/src/index.ts': generateBackendIndex(bp),
+    ...(isMongo
+      ? { 'backend/schema.js': code && !looksLikeSql(code) ? code : generateMongooseSchema(bp) }
+      : { 'backend/schema.sql': databaseSql(bp) }),
+    'frontend/package.json': generateFrontendPackageJson(bp, accounts),
+    ...websiteSettings(bp, accounts),
+    'frontend/tsconfig.json': JSON.stringify({ compilerOptions, include: ['src', ...(isNext ? ['next-env.d.ts', '.next/types/**/*.ts'] : [])] }, null, 2),
+    [`frontend/postcss.config.${isNext ? 'cjs' : 'js'}`]: generatePostcssConfig(isNext),
+    ...(isNext
+      ? { 'frontend/next-env.d.ts': '/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n' }
+      : { 'frontend/src/main.tsx': MAIN, 'frontend/index.html': indexHtml(bp.appName) }),
+  };
 }

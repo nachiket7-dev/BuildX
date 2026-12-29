@@ -1,9 +1,11 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { generateBlueprintStream, fetchBlueprint, SSEEvent } from '../lib/api';
+import { generateBlueprintStream, SSEEvent } from '../lib/api';
 import type { Blueprint, PartialBlueprint, SavedBlueprint, AgentEvent, PipelineStage, PipelineStageEvent, StackSpec, IntakeAnswers } from '../lib/types';
 
+import { useFetchBlueprint } from './useBlueprints';
 import { jobClient, queuedJobsEnabled } from '../lib/jobClient';
 import { jobProgressLabel, type PendingJob } from '../lib/durableJobs';
+import { Refusal } from '../lib/request';
 
 export type { AgentEvent };
 
@@ -13,9 +15,12 @@ interface UseStreamBlueprintOptions {
   recover?: boolean;
 }
 
+type SavedMeta = Pick<SavedBlueprint, 'isPublic' | 'views' | 'isOwner' | 'idea'>;
+const metaOf = ({ isPublic = false, views, isOwner = false, idea }: SavedBlueprint): SavedMeta => ({ isPublic, views, isOwner, idea });
+
 interface UseStreamBlueprintResult {
   blueprint: Blueprint | null;
-  savedMeta: Pick<SavedBlueprint, 'isPublic' | 'views' | 'isOwner'> | null;
+  savedMeta: SavedMeta | null;
   partialBlueprint: PartialBlueprint;
   isStreaming: boolean;
   isComplete: boolean;
@@ -43,13 +48,14 @@ const SECTION_ORDER = [
 
 export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): UseStreamBlueprintResult {
   const { onSaved, ownerId, recover } = options;
+  const fetchBlueprint = useFetchBlueprint();
   const jobs = useMemo(() => queuedJobsEnabled && ownerId ? jobClient(ownerId) : null, [ownerId]);
   const queuedRef = useRef<PendingJob | null>(null);
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
 
   const [blueprint, setBlueprint] = useState<Blueprint | null>(null);
-  const [savedMeta, setSavedMeta] = useState<Pick<SavedBlueprint, 'isPublic' | 'views' | 'isOwner'> | null>(null);
+  const [savedMeta, setSavedMeta] = useState<SavedMeta | null>(null);
   const [partialBlueprint, setPartialBlueprint] = useState<PartialBlueprint>({});
   const [isStreaming, setIsStreaming] = useState(false);
   const [isComplete, setIsComplete] = useState(false);
@@ -241,9 +247,13 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         setIsComplete(true);
       } else if (!controller.signal.aborted && gotComplete && !gotSaved) {
         setError('Blueprint generated but could not be saved. Check your database connection.');
+      } else if (!controller.signal.aborted) {
+        setRetryable(true);
+        setError('The connection closed before the blueprint was finished. Try again.');
       }
     } catch (err) {
-      if (controller.signal.aborted) return;
+      // A notice says that the sign-in has ended. The idea waits in the form.
+      if (controller.signal.aborted || (err instanceof Refusal && err.status === 401)) return;
       setRetryable(true);
       setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
     } finally {
@@ -304,18 +314,10 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         if (generation !== loadGenerationRef.current) return;
         if (streamSavedForRouteRef.current === id || streamBlueprintRef.current) {
           streamSavedForRouteRef.current = null;
-          setSavedMeta({
-            isPublic: saved.isPublic ?? false,
-            views: saved.views,
-            isOwner: saved.isOwner ?? false,
-          });
+          setSavedMeta(metaOf(saved));
           return;
         }
-        setSavedMeta({
-          isPublic: saved.isPublic ?? false,
-          views: saved.views,
-          isOwner: saved.isOwner ?? false,
-        });
+        setSavedMeta(metaOf(saved));
       } catch (err) {
         if (generation !== loadGenerationRef.current) return;
         setError(err instanceof Error ? err.message : 'Failed to load blueprint.');
@@ -347,22 +349,14 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         setBlueprint(streamBlueprintRef.current);
         setPartialBlueprint(streamBlueprintRef.current);
         streamSavedForRouteRef.current = null;
-        setSavedMeta({
-          isPublic: saved.isPublic ?? false,
-          views: saved.views,
-          isOwner: saved.isOwner ?? false,
-        });
+        setSavedMeta(metaOf(saved));
         setProgress(100);
         setIsComplete(true);
         return;
       }
       setBlueprint(saved);
       setPartialBlueprint(saved);
-      setSavedMeta({
-        isPublic: saved.isPublic ?? false,
-        views: saved.views,
-        isOwner: saved.isOwner ?? false,
-      });
+      setSavedMeta(metaOf(saved));
       setProgress(100);
       setIsComplete(true);
     } catch (err) {
@@ -373,7 +367,7 @@ export function useStreamBlueprint(options: UseStreamBlueprintOptions = {}): Use
         setIsStreaming(false);
       }
     }
-  }, [detach, blueprintId]);
+  }, [detach, blueprintId, fetchBlueprint]);
 
   const reset = useCallback(() => {
     detach();

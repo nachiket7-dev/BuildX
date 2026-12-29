@@ -115,7 +115,7 @@ export function LandingPreloader({ onComplete }: { onComplete: () => void }) {
         <p>A foundation for what comes next.</p>
       </div>
       <button type="button" className="entrance-skip" onClick={complete}>
-        Continue to BuildX <span aria-hidden="true">↗</span>
+        Continue to BuildX
       </button>
     </motion.div>
   );

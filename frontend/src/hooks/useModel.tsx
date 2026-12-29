@@ -3,26 +3,16 @@ import { fetchLlmProviderHealth } from '../lib/api';
 
 /** Supported models — must stay in sync with backend MODEL_MAP primary keys */
 export const AVAILABLE_MODELS = [
-  { id: 'pipeline',              label: 'Auto',                  badge: 'Task-based routing',        provider: 'auto' as const },
-  { id: 'gemini-4-hydrogen',     label: 'Gemini 4 Hydrogen',     badge: 'Free · Recommended',        provider: 'gemini' as const },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'Free · High Quota',         provider: 'gemini' as const },
-  { id: 'gemma-4-31b-it',        label: 'Gemma 4 31B',           badge: 'Free · Open Weights',       provider: 'gemini' as const },
-  { id: 'flint-v1-free',         label: 'Flint v1.1',            badge: 'OpenRouter · Coding Free',  provider: 'openrouter' as const },
-  { id: 'glm-4.7-flash',         label: 'GLM 4.7 Flash',         badge: 'Z.ai · Free',               provider: 'zai' as const },
-  { id: 'gpt-oss-120b',          label: 'GPT-OSS 120B',          badge: 'Groq · Fast & Compact',     provider: 'groq' as const },
+  { id: 'pipeline',              label: 'Auto',                  badge: 'picks one for each task',        provider: 'auto' as const },
+  { id: 'gemini-4-hydrogen',     label: 'Gemini 4 Hydrogen',     badge: 'free, recommended',        provider: 'gemini' as const },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', badge: 'free, for many requests',         provider: 'gemini' as const },
+  { id: 'gemma-4-31b-it',        label: 'Gemma 4 31B',           badge: 'free, open weights',       provider: 'gemini' as const },
+  { id: 'flint-v1-free',         label: 'Flint v1.1',            badge: 'OpenRouter, free, for code',  provider: 'openrouter' as const },
+  { id: 'glm-4.7-flash',         label: 'GLM 4.7 Flash',         badge: 'Z.ai, free',               provider: 'zai' as const },
+  { id: 'gpt-oss-120b',          label: 'GPT-OSS 120B',          badge: 'Groq, fast',     provider: 'groq' as const },
 ] as const;
 
 export type ModelId = typeof AVAILABLE_MODELS[number]['id'];
-
-export const MODEL_PROVIDER_LABELS: Record<string, string> = {
-  gemini:     'Google AI Studio — Free tier',
-  openrouter: 'OpenRouter — Free tier ($0 verified)',
-  zai:        'Z.ai — Free tier (Serialized)',
-  groq:       'Groq — Fast & Compact (8K TPM)',
-  nvidia:     'NVIDIA NIM — Prototyping',
-  mistral:    'Mistral Free Mode — Prototyping',
-  custom:     'Custom OpenAI Endpoint',
-};
 
 /** Maps old localStorage / saved blueprint keys to current model IDs */
 export const LEGACY_MODEL_ALIASES: Record<string, ModelId> = {

@@ -1,4 +1,5 @@
 import { buildBlueprint } from './agent/blueprint';
+import { repairCode, undoDoubleEscaping } from './codeText';
 import { completeWithPipelineFallback, getPipelineMaxTokens } from './llm/router';
 import { extractJSON } from './jsonExtract';
 import { tryParsePartial } from './stream';
@@ -10,9 +11,7 @@ import {
   normalizeBuildTasks,
   normalizeStringArray,
   normalizeUserStories,
-  syncBlueprintCodeFiles,
 } from './normalizeBlueprint';
-import { generateMonorepoFiles } from './scaffold';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 type ValidMethod = (typeof VALID_METHODS)[number];
@@ -62,14 +61,6 @@ function buildTrimmedContext(blueprint: Blueprint): Record<string, unknown> {
       sql: trim(code.sql),
     },
   };
-}
-
-function unescapeString(str: string): string {
-  return str
-    .replace(/\\n/g, '\n')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
 }
 
 function mergeStringArrays(orig: string[], pat: string[]): string[] {
@@ -185,7 +176,7 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
     }
   }
 
-  const sqlRaw = unescapeString(String(code.sql ?? original.code.sql));
+  const sqlRaw = undoDoubleEscaping(String(code.sql ?? original.code.sql));
   const userStories = partial.userStories !== undefined
     ? normalizeUserStories(partial.userStories) ?? original.userStories
     : original.userStories;
@@ -207,9 +198,9 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
         : original.effort.time;
 
   const blueprint: Blueprint = {
-    appName: unescapeString(String(partial.appName ?? original.appName)),
-    description: unescapeString(String(partial.description ?? original.description)),
-    targetUsers: unescapeString(String(partial.targetUsers ?? original.targetUsers)),
+    appName: undoDoubleEscaping(String(partial.appName ?? original.appName)),
+    description: undoDoubleEscaping(String(partial.description ?? original.description)),
+    targetUsers: undoDoubleEscaping(String(partial.targetUsers ?? original.targetUsers)),
     complexity: safeComplexity(partial.complexity ?? original.complexity),
     features,
     schema,
@@ -229,14 +220,9 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
       flow: String(a.flow ?? original.architecture.flow),
     },
     code: {
-      frontend: unescapeString(String(code.frontend ?? original.code.frontend)),
-      backend: unescapeString(String(code.backend ?? original.code.backend)),
+      frontend: repairCode(String(code.frontend ?? original.code.frontend), 'tsx'),
+      backend: repairCode(String(code.backend ?? original.code.backend), 'ts'),
       sql: isMongo ? sqlRaw : formatSQL(sqlRaw),
-      files: (typeof code.files === 'object' && code.files !== null && !Array.isArray(code.files))
-        ? { ...code.files } as Record<string, string>
-        : original.code.files
-        ? { ...original.code.files }
-        : undefined,
     },
     effort: {
       time: effortTime,
@@ -253,24 +239,6 @@ function applyFallbacks(partial: Record<string, unknown>, original: Blueprint): 
     ...(openQuestions !== undefined ? { openQuestions } : {}),
     githubUrl: original.githubUrl,
   };
-
-  const hasDbMismatch = blueprint.code.files && (
-    isMongo
-      ? !blueprint.code.files['backend/schema.js']
-      : (!blueprint.code.files['backend/schema.sql'] || Boolean(blueprint.code.files['backend/schema.js']))
-  );
-
-  if (!blueprint.code.files || isMongo !== originalIsMongo || hasDbMismatch) {
-    try {
-      blueprint.code.files = generateMonorepoFiles(blueprint);
-    } catch {
-      // ignore
-    }
-  }
-
-  if (blueprint.code.files) {
-    syncBlueprintCodeFiles(blueprint, isMongo);
-  }
 
   return blueprint;
 }
@@ -342,13 +310,14 @@ RULES:
 export async function refineBlueprint(
   originalBlueprint: Blueprint,
   refinementMessage: string,
-  requestedModel?: string
+  requestedModel?: string,
+  signal?: AbortSignal
 ): Promise<Blueprint> {
-  if (process.env.AGENT_RUNTIME !== 'legacy') return buildBlueprint(refinementMessage, requestedModel, originalBlueprint.stack, {}, undefined, originalBlueprint);
+  if (process.env.AGENT_RUNTIME !== 'legacy') return buildBlueprint(refinementMessage, requestedModel, originalBlueprint.stack, {}, signal, originalBlueprint);
   const maxTokens = getPipelineMaxTokens('REFINEMENT');
   const context = buildRefineContext(originalBlueprint);
 
-  console.log(`[Refine] model=${requestedModel || 'default'} | max_tokens=${maxTokens} | request="${refinementMessage.slice(0, 100)}"`);
+  console.log(`[Refine] model=${requestedModel || 'default'} | max_tokens=${maxTokens} | request of ${refinementMessage.length} characters`);
 
   const userContent = `Modification request: ${refinementMessage}
 

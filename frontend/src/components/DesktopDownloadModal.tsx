@@ -19,8 +19,8 @@ export function DesktopDownloadModal({
   const platform = typeof navigator === 'undefined' ? '' : navigator.userAgent;
   const recommended = /Windows/i.test(platform) ? 'windows' : /Macintosh/i.test(platform) ? 'mac' : '';
   const options = [
-    { id: 'mac' as const, title: 'macOS', detail: 'Apple Silicon and Intel · DMG' },
-    { id: 'windows' as const, title: 'Windows', detail: '64-bit Intel / AMD · EXE installer' },
+    { id: 'mac' as const, title: 'macOS', detail: 'For Apple silicon and Intel' },
+    { id: 'windows' as const, title: 'Windows', detail: 'For 64-bit Intel and AMD' },
   ];
 
   return (
@@ -51,7 +51,7 @@ export function DesktopDownloadModal({
                 <p className="font-semibold text-white">{title}{recommended === id && <span className="ml-2 text-xs text-accent-hover">For your computer</span>}</p>
                 <p className="text-xs text-zinc-400">{detail}</p>
                 {asset ? <a href={asset.url} className="ui-button ui-button--primary w-full">
-                  <Download size={15} /> Download · {(asset.size / 1024 / 1024).toFixed(0)} MB
+                  <Download size={15} /> Download ({(asset.size / 1024 / 1024).toFixed(0)} MB)
                 </a> : <Button disabled fullWidth>Not available yet</Button>}
                 <p className="text-xs text-zinc-400">{id === 'mac'
                   ? 'Open the DMG and drag BuildX into Applications.'

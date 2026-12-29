@@ -268,6 +268,8 @@ const server = await createServer({
             };
           else if (req.url === "/api/blueprint/qa-workspace")
             result = { success: true, data: project };
+          else if (req.url === "/api/blueprint/qa-workspace/preview/server")
+            result = { files: {} };
           else if (
             req.url.includes("/blueprint/list") ||
             req.url.includes("/auth/my-blueprints")

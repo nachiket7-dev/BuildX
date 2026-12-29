@@ -19,14 +19,19 @@ import {
 import { useAuthProvider, AuthContext } from "./hooks/useAuth";
 import { HomePage } from "./components/HomePage";
 import { ProtectedRoute } from "./components/ProtectedRoute";
+import { ServerNotice } from "./components/ServerNotice";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Logo } from "./components/Logo";
 import {
+  loadAccountPage,
   loadAgentPage,
   loadAppShell,
   loadBlueprintPage,
   loadGalleryPage,
+  loadGithubCallbackPage,
   loadLoginPage,
+  loadPasswordPages,
+  loadPrivacyPage,
 } from "./lib/routeChunks";
 const StandalonePreview = lazy(() => import('./components/StandalonePreview'));
 const AppShell = lazy(() =>
@@ -47,9 +52,19 @@ const LoginPage = lazy(() =>
   loadLoginPage().then((m) => ({ default: m.LoginPage })),
 );
 const GithubCallbackPage = lazy(() =>
-  import("./components/GithubCallbackPage").then((m) => ({
-    default: m.GithubCallbackPage,
-  })),
+  loadGithubCallbackPage().then((m) => ({ default: m.GithubCallbackPage })),
+);
+const ForgotPasswordPage = lazy(() =>
+  loadPasswordPages().then((m) => ({ default: m.ForgotPasswordPage })),
+);
+const ResetPasswordPage = lazy(() =>
+  loadPasswordPages().then((m) => ({ default: m.ResetPasswordPage })),
+);
+const AccountPage = lazy(() =>
+  loadAccountPage().then((m) => ({ default: m.AccountPage })),
+);
+const PrivacyPage = lazy(() =>
+  loadPrivacyPage().then((m) => ({ default: m.PrivacyPage })),
 );
 const ComponentPreview = import.meta.env.DEV
   ? lazy(() => import("./components/ComponentPreview"))
@@ -94,6 +109,7 @@ export default function App() {
   const auth = useAuthProvider();
   return (
     <AuthContext.Provider value={auth}>
+      <ServerNotice />
       {entering && <LandingPreloader onComplete={finishEntrance} />}
       <div
         className={`boot-content ${entering ? "boot-content--entering" : ""}`}
@@ -125,6 +141,8 @@ export default function App() {
                 element={<Navigate to="/login?mode=signup" replace />}
               />
               <Route path="/login/callback" element={<GithubCallbackPage />} />
+              <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+              <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route
                 path="/auth/callback"
                 element={<Navigate to="/login/callback" replace />}
@@ -156,6 +174,15 @@ export default function App() {
                   />
                 ))}
                 <Route path="/blueprint/:id" element={<BlueprintPage />} />
+                <Route path="/privacy" element={<PrivacyPage />} />
+                <Route
+                  path="/account"
+                  element={
+                    <ProtectedRoute>
+                      <AccountPage />
+                    </ProtectedRoute>
+                  }
+                />
                 <Route
                   path="/agent"
                   element={
@@ -194,10 +221,9 @@ export default function App() {
                       </div>
                     </header>
                     <main className="route-loading flex-1">
-                      <p className="eyebrow">404 · NOT FOUND</p>
                       <h1>Page not found</h1>
                       <p>
-                        The page you requested could not be found or may have moved.
+                        This address does not exist, or the page has moved.
                       </p>
                       <div className="flex flex-wrap items-center justify-center gap-3">
                         <Link className="ui-button ui-button--primary" to="/create">

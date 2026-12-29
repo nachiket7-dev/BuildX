@@ -3,31 +3,6 @@ import { motion, useReducedMotion } from "framer-motion";
 import { spring } from "../lib/motion";
 import { TABS } from "../lib/utils";
 import type { TabId } from "../lib/types";
-import {
-  Activity,
-  CheckSquare,
-  Database,
-  GitMerge,
-  Layout,
-  Network,
-  ShieldCheck,
-  Sparkles,
-  Terminal,
-  TrendingUp,
-} from "./ui/icons";
-
-const TAB_ICONS: Record<TabId, typeof Sparkles> = {
-  features: Sparkles,
-  plan: CheckSquare,
-  schema: Database,
-  api: Terminal,
-  security: ShieldCheck,
-  health: Activity,
-  ui: Layout,
-  architecture: Network,
-  diagrams: GitMerge,
-  effort: TrendingUp,
-};
 
 export function TabBar({
   activeTab,
@@ -85,7 +60,6 @@ export function TabBar({
     >
       {TABS.map(({ id, label }, index) => {
         const count = counts?.[id];
-        const Icon = TAB_ICONS[id] || Sparkles;
         return (
           <button
             key={id}
@@ -117,20 +91,17 @@ export function TabBar({
               )?.focus();
             }}
           >
+            {label}
+            {typeof count === "number" && count > 0 && (
+              <span className="blueprint-tab-count">{count}</span>
+            )}
             {activeTab === id && (
               <motion.i
-                className="blueprint-tab-pill"
+                className="blueprint-tab-line"
                 layoutId={`blueprint-tab-${instance}`}
                 transition={spring(reducedMotion)}
               />
             )}
-            <span>
-              <Icon size={12} aria-hidden />
-              {label}
-              {typeof count === "number" && count > 0 && (
-                <em className="blueprint-tab-count">{count}</em>
-              )}
-            </span>
           </button>
         );
       })}

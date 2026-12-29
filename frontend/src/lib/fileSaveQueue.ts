@@ -52,9 +52,12 @@ export class FileSaveQueue {
     entry.running = false;
     this.notify(path, "saved");
   }
-  hasUnsaved() {
-    return [...this.entries.values()].some(
-      (entry) => entry.saved !== entry.revision,
+  /** The latest text of each file that the server does not have yet. */
+  unsaved(): Record<string, string> {
+    return Object.fromEntries(
+      [...this.entries]
+        .filter(([, entry]) => entry.saved !== entry.revision)
+        .map(([path, entry]) => [path, entry.content]),
     );
   }
   flushAll() {

@@ -1,6 +1,6 @@
 import type { AgentEvent } from "./types";
 
-/** User-facing stages, in the order emitted by the blueprint orchestrator. */
+/** The steps of planning, in their order. The code of the app is written afterwards, in the workspace. */
 export const GENERATION_STAGES = [
   {
     agent: "pm",
@@ -25,12 +25,6 @@ export const GENERATION_STAGES = [
     label: "Screens",
     title: "Shaping the experience",
     output: "Screens & components",
-  },
-  {
-    agent: "coder",
-    label: "Code",
-    title: "Assembling the code",
-    output: "Frontend & backend files",
   },
   {
     agent: "qa",

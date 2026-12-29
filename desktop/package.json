@@ -13,7 +13,7 @@
     "test": "node --test test/*.test.cjs"
   },
   "devDependencies": {
-    "electron": "44.5.0",
+    "electron": "44.13.3",
     "electron-builder": "26.15.3"
   }
 }

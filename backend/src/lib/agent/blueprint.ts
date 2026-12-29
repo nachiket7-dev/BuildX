@@ -1,8 +1,14 @@
 import { Blueprint, BlueprintSchema, StackSpec } from "../types";
 import type { AgenticEventSink } from "../orchestrator";
-import { coerceBlueprintInput } from "../normalizeBlueprint";
+import { coerceBlueprintInput, hasPlan, PLAN_EXAMPLES } from "../normalizeBlueprint";
 import { AgentOptions, runEngineeringAgent } from "./engine";
-import { revision, validateFile } from "./validation";
+import { revision } from "./validation";
+
+/** Times a missing plan fails the check. After that the blueprint is kept without one, not lost. */
+const PLAN_REMINDERS = 2;
+
+/** BuildX writes the app and its tables from the plan, so the AI has no code to write here. */
+const NO_CODE = { frontend: "", backend: "", sql: "" };
 
 /** Structured specification work uses the same inspect/act/review loop as code work. */
 export async function buildBlueprint(
@@ -13,14 +19,16 @@ export async function buildBlueprint(
   signal?: AbortSignal,
   existing?: Blueprint,
   call?: AgentOptions["call"],
-  recovery?: Pick<AgentOptions, "resume" | "checkpoint">,
+  { requirePlan = !existing, ...recovery }: Pick<AgentOptions, "resume" | "checkpoint"> & {
+    requirePlan?: boolean;
+  } = {},
 ): Promise<Blueprint> {
   const selected = {
     framework: stack?.framework || "express",
     db: stack?.db || "postgres",
     auth: stack?.auth || "jwt",
   };
-  const template: Blueprint = {
+  const template: Omit<Blueprint, "code"> = {
     stack: selected,
     appName: "Application",
     description: "Describe the application",
@@ -39,60 +47,33 @@ export async function buildBlueprint(
       hosting: "Specify deployment",
       flow: "Specify request flow",
     },
-    code: { frontend: "", backend: "", sql: "" },
     effort: {
       time: "Estimate",
       complexity: "Explain",
       cost: "Estimate",
       team: "Estimate",
     },
-    userStories: [
-      {
-        id: "US-1",
-        asA: "User role",
-        iWant: "Goal",
-        soThat: "Outcome",
-        acceptanceCriteria: ["WHEN user triggers action THEN system SHALL respond with expected state"],
-        featureRef: "Core feature",
-      },
-    ],
-    tasks: [
-      {
-        id: "T-1",
-        title: "Implement core task",
-        phase: "Backend",
-        estimatedHours: 4,
-        dependencies: [],
-        featureRef: "Core feature",
-        endpointRefs: ["/api/example"],
-        tableRefs: ["items"],
-        screenRefs: ["Dashboard"],
-      },
-    ],
+    ...PLAN_EXAMPLES,
     assumptions: [],
     openQuestions: [],
   };
-  const workingExisting = existing
-    ? {
-        ...existing,
-        code: {
-          frontend: existing.code?.frontend || "",
-          backend: existing.code?.backend || "",
-          sql: existing.code?.sql || "",
-        },
-      }
-    : undefined;
+  let start = template;
+  if (existing) {
+    const { code: _code, ...spec } = existing;
+    start = spec;
+  }
+  let planReminders = 0;
   const combined = signal
     ? AbortSignal.any([signal, AbortSignal.timeout(8 * 60_000)])
     : AbortSignal.timeout(8 * 60_000);
   sink.status?.("Designing and checking the application blueprint");
   sink.progress?.(5);
   const result = await runEngineeringAgent(
-    `Design a complete blueprint for: ${idea}. Edit only blueprint.json. Its current structure is the required output contract. ${existing ? "Refine the existing specification, preserve unrelated features and code, and only change stack choices when the user asks." : "Preserve selected stack " + JSON.stringify(selected) + "."} Add concrete features, userStories (each with testable WHEN ... THEN ... SHALL ... acceptanceCriteria linked to features), an ordered tasks build plan (with dependencies, estimatedHours, and featureRef/endpointRefs/tableRefs/screenRefs matching the entities), assumptions, openQuestions, relational schema with columns, endpoints with auth requirements, screens, architecture, small syntactically valid starter snippets, effort estimates tied to the task plan, and optional Mermaid diagrams. No placeholders. This is specification work, not a claim of a built application. Use run_check with kind typecheck and project . to validate the blueprint contract. Resolve diagnostics and request independent review.`,
+    `Design a complete blueprint for: ${idea}. Edit only blueprint.json. Its current structure is the required output contract. ${existing ? "Refine the existing specification, preserve unrelated features, and only change stack choices when the user asks." : "Preserve selected stack " + JSON.stringify(selected) + "."} Add concrete features, userStories (each with testable WHEN ... THEN ... SHALL ... acceptanceCriteria linked to features), an ordered tasks build plan (with dependencies, estimatedHours, and featureRef/endpointRefs/tableRefs/screenRefs matching the entities), assumptions, openQuestions, relational schema with columns, endpoints with auth requirements, screens, architecture, effort estimates tied to the task plan, and optional Mermaid diagrams. People whom others see, such as the author of a review, have a name column, because email addresses stay private. No placeholders. This is specification work, not a claim of a built application. Use run_check with kind typecheck and project . to validate the blueprint contract. Resolve diagnostics and request independent review.`,
     [
       {
         path: "blueprint.json",
-        content: JSON.stringify(workingExisting || template, null, 2),
+        content: JSON.stringify(start, null, 2),
       },
     ],
     {
@@ -104,9 +85,10 @@ export async function buildBlueprint(
       check: async (files, kind) => {
         const errors: string[] = [];
         try {
-          const blueprint = BlueprintSchema.parse(
-            JSON.parse(files["blueprint.json"]),
-          );
+          const blueprint = BlueprintSchema.parse({
+            ...JSON.parse(files["blueprint.json"]),
+            code: NO_CODE,
+          });
           if (
             !existing &&
             (blueprint.stack?.framework !== selected.framework ||
@@ -123,10 +105,12 @@ export async function buildBlueprint(
             errors.push(
               "Core features, schema, endpoints and screens must be populated",
             );
-          errors.push(
-            ...validateFile("App.tsx", blueprint.code.frontend),
-            ...validateFile("app.ts", blueprint.code.backend),
-          );
+          if (requirePlan && !hasPlan(blueprint) && planReminders < PLAN_REMINDERS) {
+            planReminders++;
+            errors.push(
+              "userStories and tasks must be written for this application: replace the example rows with real stories and an ordered build plan",
+            );
+          }
           if (Object.keys(files).some((path) => path !== "blueprint.json"))
             errors.push("Only blueprint.json is part of this workflow");
         } catch (error) {
@@ -138,7 +122,7 @@ export async function buildBlueprint(
           status: errors.length ? "failed" : "passed",
           output: errors.length
             ? errors.join("\n")
-            : "Blueprint schema and starter syntax passed. No application build or runtime was executed.",
+            : "The blueprint is complete and valid.",
         };
       },
     },
@@ -155,16 +139,13 @@ export async function buildBlueprint(
   );
   const output = result.stagedDiffs["blueprint.json"]?.modified;
   if (!output) throw new Error("Agent did not produce a blueprint");
-  const parsed = coerceBlueprintInput(JSON.parse(output), { skipScaffoldRegen: true });
+  const parsed = coerceBlueprintInput({ ...JSON.parse(output), code: NO_CODE });
   BlueprintSchema.parse(parsed);
   const authorUsed = (result.modelAttempts || [])
     .filter((attempt) => attempt.stage === "IMPLEMENTATION" && attempt.outcome === "succeeded")
     .at(-1)?.modelUsed;
   const blueprint: Blueprint = {
     ...parsed,
-    ...(existing?.code?.files && !parsed.code.files
-      ? { code: { ...parsed.code, files: existing.code.files } }
-      : {}),
     ...(authorUsed && !parsed.modelUsed ? { modelUsed: authorUsed } : {}),
   };
   for (const [key, value] of Object.entries(blueprint))

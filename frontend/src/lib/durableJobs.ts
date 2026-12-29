@@ -31,6 +31,15 @@ export function jobProgressLabel(job: JobSnapshot<unknown>): string {
   }
   return job.status === 'queued' ? 'Queued — waiting for a worker' : `Worker ${job.status} · attempt ${job.attempt}`;
 }
+/** Waits, but no longer than the signal lets it. */
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, ms);
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+  });
+}
 class JobRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
@@ -140,12 +149,7 @@ export class DurableJobClient {
         this.forget(scope, record);
         throw new Error(job.error || `Job ${job.status}`);
       }
-      await new Promise<void>((resolve, reject) => {
-        const abort = () => { clearTimeout(timer); reject(signal.reason); };
-        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, this.interval);
-        signal.addEventListener('abort', abort, { once: true });
-        if (signal.aborted) abort();
-      });
+      await sleep(this.interval, signal);
     }
   }
   async stop(scope: string, record: PendingJob) {

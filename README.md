@@ -9,11 +9,12 @@ BuildX combines product planning with a tool-using engineering agent. Describe a
 ## Features
 
 - **Blueprint Studio:** generate and refine features, database schemas, API endpoints, UI screens, architecture, diagrams, and effort estimates.
-- **Stack selection:** Next.js, Express, or Fastify; PostgreSQL, Supabase, or MongoDB; JWT, Clerk, or NextAuth scaffolding.
-- **Engineering workspace:** file explorer, CodeMirror editor, inline diffs, responsive previews, and project-agent chat backed by a persisted virtual file system.
-- **Checked agent changes:** repository inspection, acceptance criteria, scoped patches, sandbox checks, bounded repair, and separate-model review before presenting candidate changes.
+- **Stack selection:** Next.js, Express, or Fastify; PostgreSQL, Supabase, or MongoDB; sign-in with email and password, Clerk, or NextAuth.
+- **Engineering workspace:** opens on a preview that runs the whole app, with the project-agent chat next to it; file explorer, CodeMirror editor, and a persisted virtual file system. Changes can be tried in the preview and read line by line before they are saved, on phones too.
+- **Checked agent changes:** repository inspection, acceptance criteria, scoped patches, a compile check of every change, optional sandbox checks, bounded repair, and a review by a separate model where one is available.
 - **Progress and recovery:** streamed status and tool activity, model-attempt telemetry, cancellation, and optional durable jobs that retain checkpoints across interruptions.
-- **Project management:** saved blueprints, gallery, sharing controls, ZIP export, and GitHub OAuth repository export.
+- **Project management:** saved blueprints, a gallery that shows what each app looks like, sharing controls, ZIP export, and GitHub OAuth repository export.
+- **Accounts:** sign-in with an email address or GitHub, a link by email for a forgotten password, and an account page for the password, the access to GitHub, and deleting everything.
 - **Product experience:** dark interface, BX interlock identity, animated loading sequence, and a landing-page product demonstration separate from the real Studio prompt flow.
 
 ## Technology
@@ -25,7 +26,7 @@ BuildX combines product planning with a tool-using engineering agent. Describe a
 | Client data | TanStack React Query, workspace context, SSE/job clients |
 | Backend | Node.js 22, Express, TypeScript, Zod |
 | Persistence | PostgreSQL; explicit development-only JSON fallback |
-| Authentication | JWT, bcrypt, GitHub OAuth |
+| Authentication | JWT, bcrypt, GitHub OAuth; email through Brevo or Resend |
 | AI providers | Google AI Studio, Groq, OpenRouter, prototype-only NVIDIA NIM |
 | Agent execution | Tool loop, versioned skills, checkpoint storage, independent review |
 | Code verification | Restricted Docker runner with a prebuilt toolchain |
@@ -33,7 +34,7 @@ BuildX combines product planning with a tool-using engineering agent. Describe a
 
 ## How the agent works
 
-The default runtime uses one engineering loop for blueprint creation, refinement, code generation, and workspace editing. The older stage orchestrator remains available through `AGENT_RUNTIME=legacy`; it is not the default execution architecture.
+The default runtime uses one engineering loop for blueprint creation, refinement, and workspace editing. New apps are written [file by file](#how-an-app-is-generated). The older stage orchestrator remains available through `AGENT_RUNTIME=legacy`; it is not the default execution architecture.
 
 ```text
 Idea or change request
@@ -51,12 +52,47 @@ The host controls tools and execution limits. Models can inspect files, search, 
 
 Key safeguards:
 
-- Maximum 24 model attempts and an 80,000-token budget per run, with up to two review repair cycles.
+- A request is split into its single wishes first. The review has to quote the line of code for each of them, whether it is new or was there before; a wish without one goes back to the author.
+- A question gets an answer, and no file changes.
+- Maximum 40 model attempts per run plus 8 for its review, with up to three review repair cycles. A limit of 1,000,000 tokens stops runs that get out of hand; resent context counts towards it.
+- For apps that BuildX generated, the agent starts with a map of their structure, reads all files a change touches with one step, and sends all edits with another.
 - Source/path validation, protected files, revision-aware changes, and staged output rather than unchecked workspace replacement.
-- Fresh review context; successful implementation models cannot review their own work. Reviewer failover stays bounded.
-- One author fallback switch; authentication/configuration errors and cancellation do not trigger indiscriminate provider retries.
-- Blueprint checks validate the specification contract and starter-code syntax. They do **not** claim an application build or runtime has passed.
-- Code checks run inside the configured Docker sandbox. Missing Docker or toolchain configuration reports **unavailable**, never passed.
+- The review starts with a fresh context, and a model that did not work on the change does it. Its failover stays bounded, and finished changes wait 75 seconds at most for it. If no such model answers, the author looks at its own work once more, also with a fresh context; Gemini 3.5 Flash-Lite does so before any other model is asked, because it leaves things out more often. Code that has not changed since a review is not reviewed again. The message says who reviewed the changes and which objections are left.
+- Up to four changes of the author model when one fails or no longer exists; authentication/configuration errors and cancellation do not trigger another provider.
+- Every change is compiled before it is handed over, also without a sandbox. Only problems that the change added count.
+- Blueprint checks validate the specification contract. They do **not** claim an application build or runtime has passed.
+- Code checks run inside the configured Docker sandbox. If Docker is missing or not running, or no toolchain is configured, a check reports **unavailable**: neither passed nor failed.
+
+### How an app is generated
+
+**Generate app code** starts without a model: BuildX writes a complete app from the blueprint (`backend/src/lib/codegen/`), with data types, server routes, sign-in, input checks, storage, a design kit, and a simple version of every page. This app compiles. Models then replace parts of it: the types with their computed fields, the look and the menu, the pages, and the server functions that do more than store and find rows.
+
+- Up to three requests run at the same time, each for up to three files.
+- Every file is compiled inside the app when it arrives. If it has errors, the model gets them back and corrects the file, twice at most. After that, the simple version stays.
+- Every finished file is saved at once. After a stop or a failure, the next run writes only what is missing. Files that were edited in the meantime are never overwritten; the new version waits for a review.
+- Projects from older versions of BuildX can be rebuilt the same way, as one change that waits for a review.
+
+The compiler needs no installed packages. The type definitions that it knows are in `typeLibrary.json`, which `backend/sandbox/type-library.cjs` creates.
+
+### How the preview works
+
+The preview runs the project's own files in a locked frame of the browser (`frontend/src/components/preview/frame/`): pages, styles, and server code. Nothing is installed.
+
+- The rows of `backend/examples.json` fill the app, and an example person is signed in. What people add lasts until the preview is reloaded. The app itself does not use that file.
+- React, React Router, Tailwind CSS, and other common libraries are copies that come with BuildX (`frontend/scripts/sync-preview-runtime.mjs`). Icons and all other libraries come from public addresses, mostly `esm.sh`.
+- Without server code that it can run, the preview uses a server that is made from the blueprint. Visitors of a shared project get that one, too, unless BuildX wrote all of the project's server code.
+
+The pictures in the gallery are not screenshots. `backend/src/lib/codegen/cover.ts` works out from the blueprint what the start page of an app shows: its menu, its example rows, and its colors. The browser draws that small.
+
+### Sign-in of generated apps
+
+| Choice | What the app gets |
+| --- | --- |
+| Email and password | Its own accounts, with hashed passwords and signed tokens |
+| Clerk | Clerk's pages and token checks. They need the two keys of a Clerk application |
+| NextAuth | Accounts through NextAuth, with Next.js only. With another framework, the app gets its own accounts |
+
+An app in which nothing needs an account, such as a game, has no sign-in at all. Where people see what others wrote, such as reviews, everyone has a name, and email addresses stay private.
 
 When enabled, PostgreSQL-backed jobs add admission limits, workspace locking, checkpoints, cancellation, scheduled retries for provider-capacity failures, and recoverable candidate results.
 
@@ -66,9 +102,10 @@ The default configuration is `AGENT_MODEL_PROFILE=baseline`.
 
 | Role | Default route |
 | --- | --- |
-| Automatic author | Gemini 3.8 Flash |
-| Author fallback | Gemini 3.5 Flash |
-| Independent review | A different eligible model, normally the other Gemini Flash model |
+| New apps | Gemini 4 Hydrogen, then Gemini Helium and other free models (`CODE_GENERATION` in `router.ts`) |
+| Automatic author of changes | Gemini 4 Hydrogen |
+| Author fallback | Gemini 3.5 Flash-Lite, then other free models |
+| Independent review | A different eligible model, normally Gemma 4 31B |
 | Additional independent-review option | Groq GPT-OSS 120B when earlier author participation excludes the Gemini choices |
 | Explicit model selection | Preserved; does not automatically become a specialist task route |
 
@@ -80,17 +117,24 @@ Configure Google AI Studio for the default route and Groq for the optional GPT-O
 
 | Task | Candidate |
 | --- | --- |
-| Edits in workspaces with at most three files | North Mini Code free |
-| Larger edits and code generation | Laguna S 2.1 free |
-| Explicit comparison runs | Laguna XS 2.1 free |
-| Blueprint author / coding reviewer, with development prototype opt-in | Nemotron Super free |
+| Changes and app code | Flint v1.1 free |
+| Blueprint author / coding reviewer, with development prototype opt-in | Nemotron 3.5 Super VL free |
 | Read-only architect, with development prototype opt-in | Nemotron Ultra free |
 
 Without prototype opt-in, blueprint authorship and review retain eligible baseline routes. NVIDIA hosted routes require `AGENT_ALLOW_PROTOTYPE_MODELS=true` and are blocked when `NODE_ENV=production`, including NVIDIA free variants on OpenRouter.
 
 OpenRouter calls require explicit `:free` models, current zero pricing, supported capabilities, and available free quota. Requests enforce zero-price provider limits; there is no implicit paid OpenRouter fallback. A run allows at most six specialist attempts, including failures and review, with the consumed budget persisted before dispatch.
 
-These candidates have not passed the application-quality gate. In the latest bounded screening, North returned valid tool calls but did not edit before exhausting its budget; Laguna returned HTTP 429. Poolside free endpoints may use submitted data for training, so evaluate them with public or synthetic projects. See `backend/src/lib/llm/specialists.ts` for routing policies.
+These candidates have not passed the application-quality gate. OpenRouter changes its free models often: the list in `backend/src/lib/llm/specialists.ts` is from December 2026, and before each call BuildX checks that the model is still free. Some providers of free models use what they receive for training, so evaluate them with public or synthetic projects.
+
+## Accounts and privacy
+
+- **Sessions:** a new password ends every other sign-in, also on other devices. A link for a new password works once and for one hour. It needs a [mail service](#optional-email); without one, the page says so and offers GitHub.
+- **GitHub:** signing in only asks for the email address. Access to repositories is asked for at the first export, since GitHub has no smaller permission that could create a private repository. People can take it back on their account page, which also ends it at GitHub.
+- **Deleting an account** removes its projects, their files, versions and chats, and what runs for them, at once. BuildX keeps no copy. Backups of the database are up to its host.
+- **Limits:** a request may have 1 MB, and 10 MB when somebody who is signed in saves files. Sign-in, links for a new password and changes to an account are limited in number, too.
+- **Privacy page:** `/privacy` (`frontend/src/components/PrivacyPage.tsx`) says in plain words what is stored and who gets to see it. It describes this code with its default services. Whoever runs BuildX has to add who is responsible and how to reach them, and to change the page together with the code. It is not a legal document.
+- **Terms of the AI services:** free plans may use what they receive to improve their products. [Google's terms](https://ai.google.dev/gemini-api/terms) allow apps for people in the European Economic Area, Switzerland and the United Kingdom only on a paid plan.
 
 ## Local setup
 
@@ -133,7 +177,7 @@ Set these values in `backend/.env` using your own credentials:
 | `AGENT_MODEL_PROFILE` | Keep `baseline` for the current default behavior |
 | `AGENT_ALLOW_PROTOTYPE_MODELS` | Keep `false` unless evaluating prototype endpoints locally |
 
-For specialist evaluation, add `OPENROUTER_API_KEY`; `OPEN_ROUTER_API_KEY` is also accepted. `NVIDIA_API_KEY` is needed only for direct NIM prototype evaluation. GitHub login/export additionally requires `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and matching `VITE_GITHUB_CLIENT_ID` in the frontend configuration.
+For specialist evaluation, add `OPENROUTER_API_KEY`; `OPEN_ROUTER_API_KEY` is also accepted. `NVIDIA_API_KEY` is needed only for direct NIM prototype evaluation. GitHub login/export additionally requires `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, and matching `VITE_GITHUB_CLIENT_ID` in the frontend configuration. The callback URL of the GitHub OAuth App ends in `/login/callback`.
 
 Keep `VITE_API_URL` empty locally so Vite proxies `/api` to port 3001. For a separately hosted frontend, set it to the deployed backend URL. Never place provider keys in `VITE_*` variables or commit `.env` files.
 
@@ -146,6 +190,18 @@ npm run dev
 ```
 
 Frontend: `http://localhost:5173` · API: `http://localhost:3001` · Health: `http://localhost:3001/health`
+
+### Optional email
+
+For links to a new password, set the key of one mail service and the address to send from in `backend/.env`:
+
+| Variable | Purpose |
+| --- | --- |
+| `BREVO_API_KEY` or `RESEND_API_KEY` | Key of the mail service. Brevo works with one confirmed sender address, Resend needs a domain of your own |
+| `MAIL_FROM` | The sender, such as `BuildX <hello@example.com>` |
+| `BUILDX_APP_URL` | Address of the website, for the links in the mails |
+
+Both are used through their web address, because hosts such as Render block the ports of mail servers on free plans. The server says at its start whether email is set up.
 
 ### Enable code verification
 
@@ -177,11 +233,14 @@ npm run build
 npm run lint
 npm test --workspace=backend
 npm test --workspace=frontend
+npm run test:e2e
 ```
 
-Latest local check, **29 September 2026**: backend and frontend builds passed; **72 backend tests** and **18 frontend tests** passed. The frontend build reports large-chunk warnings. Test counts are a dated snapshot, not a live CI status.
+The browser tests (`test:e2e`) use the build of the backend, and Chrome or Brave on this computer.
 
-Additional suites cover HTTP behavior, Docker checks, generated stack combinations, database persistence, identity flows, durable queues, and recovery drills (see `backend/test/`). Do not point disposable integration tests at a real application database.
+Latest local check, **30 December 2026**: backend and frontend builds passed; **247 backend tests**, **107 frontend tests**, and **26 browser tests** passed. The frontend build reports large-chunk warnings. Test counts are a dated snapshot, not a live CI status.
+
+Additional suites cover HTTP behavior, Docker checks, generated stack combinations, database persistence, identity flows, durable queues, and recovery drills (see `backend/test/`). `test:queue` also checks the lists, accounts and deletions with a real PostgreSQL, and `test:queue-engine` the code checks with a real Docker. Do not point disposable integration tests at a real application database.
 
 Model evaluation lists tasks without making API calls by default:
 
@@ -216,6 +275,7 @@ frontend/
     hooks/                  Blueprint, generation, refinement and model flows
     lib/                    API and durable-job clients
   test/                     Frontend regression and workspace checks
+e2e/                        Browser tests with a scripted AI model
 .github/workflows/          Release checks
 ```
 
@@ -225,6 +285,6 @@ The current source is suitable for a reviewable GitHub checkpoint. It is not yet
 
 - No tested free-tier route has completed the documented live end-to-end engineering fixture reliably enough for promotion.
 - Deployed browser → API → worker → provider → sandbox validation, quota/load checks, and rollback rehearsal remain staging gates.
-- Real Clerk tenant flows, GitHub OAuth/export, and generated-app external NextAuth sign-in need their account-backed checks; local Credentials tests do not cover external providers.
+- Real Clerk tenant flows, GitHub OAuth/export, the delivery of mails, and generated-app external NextAuth sign-in need their account-backed checks; local Credentials tests do not cover external providers.
 - MongoDB 7 persistence was tested locally; MongoDB 8 needs a compatible test host.
 - The local Docker runner is a verification baseline, not a hardened public multi-tenant execution service.

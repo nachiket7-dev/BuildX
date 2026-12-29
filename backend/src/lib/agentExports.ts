@@ -160,7 +160,7 @@ export function generateAgentsMd(bp: Blueprint): string {
 - **Request Flow**: ${bp.architecture?.flow || 'Frontend -> Backend -> Database'}
 
 ## Common Commands
-- \`npm run install\` — Install backend and frontend dependencies
+- \`npm install\` — Install the packages of the backend, the frontend and the project itself
 - \`npm run dev\` — Start backend and frontend development servers concurrently
 - \`npm run dev:backend\` — Run backend dev server only
 - \`npm run dev:frontend\` — Run frontend dev server only

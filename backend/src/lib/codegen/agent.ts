@@ -1,150 +1,190 @@
-import { Response } from 'express';
-import { runEngineeringAgent } from '../agent/engine';
-import { acquireWorkspace } from '../agent/store';
-import { generateMonorepoFiles } from '../scaffold';
-import { getLanguageFromPath } from '../../services/vfsService';
-import { getBlueprintFiles, saveBlueprintFilesAtomically } from '../db';
+import { createHash } from 'crypto';
+import type { Response } from 'express';
+import { CANCELLED_BY_USER, RUN_TIME_LIMIT, superviseRun } from '../agent/activeRuns';
+import { acquireWorkspace, latestBuild, newRun, recordEvent, saveRun, type AgentRun, type SavedBuild } from '../agent/store';
 import { initSSE, sendSSE } from '../stream';
-import { trimBlueprintForAgent } from '../normalizeBlueprint';
 import type { Blueprint } from '../types';
+import { planApp } from './appPlan';
+import { modelAsker } from './askModel';
+import { BUILD_VERSION, buildApp, type BuildEvent, type BuildPart, type BuildResult } from './builder';
+import { compileCheck } from './compileCheck';
+import { openProject, type Project } from './project';
 
-export function cleanModelOutput(output: string): string {
-  let cleaned = output.trim();
-  // Strip <think>...</think> reasoning blocks emitted by Qwen/Groq models
-  cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  // Strip markdown code fences
-  if (cleaned.startsWith('```')) {
-    const nextNewline = cleaned.indexOf('\n');
-    if (nextNewline > -1) cleaned = cleaned.substring(nextNewline + 1);
+const MINUTE = 60_000;
+/** Servers that sleep when nobody visits them do so after 15 minutes. */
+const RUN_LIMIT_MS = 14.5 * MINUTE;
+/** The rest of the time is for the last check and for saving. */
+const WRITING_MS = 13 * MINUTE;
+
+/** Finished parts are of use as long as the plan of the app and the texts that they follow stay the same. */
+function fingerprintOf(blueprint: Blueprint): string {
+  const { appName, description, targetUsers, userStories, layoutParadigm, architecture } = blueprint;
+  const relevant = [BUILD_VERSION, planApp(blueprint), appName, description, targetUsers, userStories, layoutParadigm, architecture];
+  return createHash('sha256').update(JSON.stringify(relevant)).digest('base64url');
+}
+
+/** Where a new generation starts, given what the one before it left behind. */
+function startOf(earlier: SavedBuild | undefined, fingerprint: string, restart: boolean): SavedBuild {
+  const goesOn = Boolean(earlier?.open && earlier.fingerprint === fingerprint && !restart);
+  // What is finished stays until the person accepts something new. In an unfinished app that no
+  // longer follows its blueprint, there is nothing to wait for.
+  const review = Boolean(earlier && (!earlier.open || earlier.direct === false || restart));
+  return {
+    fingerprint,
+    open: true,
+    direct: review ? false : goesOn ? earlier!.direct : undefined,
+    parts: goesOn ? { ...earlier!.parts } : {},
+    written: structuredClone(earlier?.written ?? {}),
+  };
+}
+
+const inState = (parts: BuildPart[], state: BuildPart['state']) => parts.filter((part) => part.state === state).map((part) => part.label);
+
+/** What a person has of a generation that ended early, and when they can go on. */
+function soFar({ direct, written }: SavedBuild, parts: BuildPart[], when = 'at any time'): string {
+  const done = inState(parts, 'done').length;
+  const finished = done ? `${done} of ${parts.length} files are finished` : '';
+  if (direct && Object.keys(written).length) return `${finished ? `${finished} and saved` : 'The basis of your app is saved'} in your project. You can continue ${when}.`;
+  return finished ? `${finished} and kept for when you continue. Your project was not changed.` : 'Your files were not changed.';
+}
+
+/** What to know about a generation that ended without an error, but did not write everything. */
+function noteOf({ parts, incomplete, retryAfterMs = 0 }: BuildResult, build: SavedBuild): string | undefined {
+  if (incomplete === 'time') return `Your app is too large to be written in one go. ${soFar(build, parts)}`;
+  if (incomplete) {
+    const minutes = Math.ceil(retryAfterMs / 60_000);
+    if (minutes <= 10) return `The AI models are busy at the moment. ${soFar(build, parts)}`;
+    const time = minutes < 90 ? `${minutes} minutes` : `${Math.round(minutes / 60)} hours`;
+    return `The free AI models have reached their limit. The first of them can go on in about ${time}. ${soFar(build, parts, 'then')}`;
   }
-  if (cleaned.endsWith('```')) cleaned = cleaned.substring(0, cleaned.length - 3);
-  return cleaned.trim();
+  const simple = inState(parts, 'simple');
+  if (!simple.length) return undefined;
+  return `The AI's code did not work for ${simple.join(', ')}, so ${simple.length > 1 ? 'these have' : 'this has'} a simple version. You can let the AI try again.`;
+}
+
+/** Why a generation ended early, for the person who started it. */
+function whyEnded(error: unknown, signal: AbortSignal, describe: (error: unknown) => string): string {
+  if (!signal.aborted) return describe(error);
+  const reason = signal.reason instanceof Error ? signal.reason.message : '';
+  if (reason === CANCELLED_BY_USER) return 'You stopped the generation.';
+  if (reason === RUN_TIME_LIMIT) return 'The generation took too long and was stopped.';
+  return 'The server was interrupted during the generation.';
+}
+
+/** Saves again after a short break. One lost connection should not end minutes of work. */
+async function saveSurely(run: AgentRun): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await saveRun(run);
+    } catch (error) {
+      if (attempt === 3) throw error;
+      await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
+    }
+  }
+}
+
+export interface GenerationOptions {
+  userId: string;
+  blueprintId: string;
+  blueprint: Blueprint;
+  res: Response;
+  model?: string;
+  /** Writes every part again instead of going on with an unfinished generation. Its files stay until then. */
+  restart?: boolean;
+  describeFailure: (error: unknown) => string;
 }
 
 /**
- * Trims raw stderr / stack-trace strings before injecting them into prompt payloads.
- *
- * Long stack traces (sometimes 500+ lines from Node/webpack/Babel) bloat the prompt,
- * push the token count past model limits, and are the primary cause of AUTO_FIX
- * "Request timed out" failures. This helper:
- *   - Keeps only the last 100 lines (most relevant errors are at the bottom)
- *   - Hard-caps output at 4,000 characters
- *   - Prepends a truncation notice when content was cut
+ * Generates a project's code as a saved run. Closing the page does not stop it. Every finished part
+ * is kept, so after a stop or a failure the next generation goes on from there. Returns whether all
+ * parts were written.
  */
-export function sanitizeTerminalError(stderr: string): string {
-  if (!stderr || typeof stderr !== 'string') return '';
-  const lines = stderr.split('\n');
-  const MAX_LINES = 100;
-  const MAX_CHARS = 4000;
-  const truncatedLines = lines.length > MAX_LINES ? lines.slice(-MAX_LINES) : lines;
-  let result = truncatedLines.join('\n').trim();
-  if (result.length > MAX_CHARS) {
-    result = result.slice(-MAX_CHARS);
-    return `[...truncated — showing last ${MAX_CHARS} chars]\n${result}`;
-  }
-  if (lines.length > MAX_LINES) {
-    return `[...truncated — showing last ${MAX_LINES} of ${lines.length} lines]\n${result}`;
-  }
-  return result;
-}
-
-/** Full-code generation shares the same inspect/patch/check/review runtime as chat. */
-export async function generateApplicationCode(blueprintId: string, blueprint: Blueprint, res: Response, model?: string): Promise<void> {
+export async function generateApplicationCode({ userId, blueprintId, blueprint, res, model, restart = false, describeFailure }: GenerationOptions): Promise<boolean> {
   const controller = new AbortController();
-  const close = () => { if (!res.writableEnded) controller.abort(); };
-  res.once('close', close);
-  const timer = setTimeout(() => controller.abort(), 8 * 60_000);
-  let release: (() => Promise<void>) | undefined;
+  const { signal } = controller;
+  const release = await acquireWorkspace(blueprintId, () => controller.abort(new Error('Workspace lock lost')));
+  let endSupervision: (() => void) | undefined;
   try {
-    release = await acquireWorkspace(blueprintId, () => controller.abort());
-    const existing = await getBlueprintFiles(blueprintId);
-    // Defer SSE headers until workspace locking and snapshot fetch succeed so 409/DB errors return JSON.
+    const build = startOf(await latestBuild(userId, blueprintId), fingerprintOf(blueprint), restart);
+    const run: AgentRun = { ...newRun(userId, blueprintId, 'Generate app code'), build };
+    await saveRun(run);
+    // Headers wait for the lock and the run record, so problems with those still return JSON.
     initSSE(res);
-    const initial = existing.length ? existing : Object.entries(generateMonorepoFiles(blueprint)).map(([path, content]) => ({ path, content }));
-    sendSSE(res, 'codegen_start', { totalFiles: initial.length, appName: blueprint.appName });
-    const compactBlueprint = JSON.stringify(trimBlueprintForAgent(blueprint)).slice(0, 16000);
-    const hasBackend = initial.some(f => f.path.startsWith('backend/'));
-    const hasFrontend = initial.some(f => f.path.startsWith('frontend/'));
-    const forwardEvent = (event: string, data: unknown) => sendSSE(res, event, data);
+    sendSSE(res, 'run_started', { runId: run.id });
+    const startedAt = Date.now();
+    endSupervision = superviseRun(run, controller, () =>
+      sendSSE(res, 'pipeline_heartbeat', { runId: run.id, status: run.status, elapsedMs: Date.now() - startedAt }), RUN_LIMIT_MS);
+    const emit = (event: string, data: unknown) => {
+      recordEvent(run, event, data);
+      sendSSE(res, event, data);
+    };
 
-    let result: Awaited<ReturnType<typeof runEngineeringAgent>>;
-    if (hasBackend && hasFrontend && existing.length === 0) {
-      // Contract-First Stage 1: Backend API, schema, auth, and backend checks
-      sendSSE(res, 'thinking', { step: 'Stage 1/2: Implementing backend schema, auth, and API routes' });
-      const stage1 = await runEngineeringAgent(
-        `Stage 1 (Backend Foundation): Implement the backend services, database schema, authentication, and API endpoints from this blueprint. Focus on backend/ files, keep frontend/ untouched for Stage 2, and run backend checks. Blueprint: ${compactBlueprint}`,
-        initial,
-        { taskKind: 'codegen', model, signal: controller.signal, allowNoChanges: true },
-        forwardEvent,
-      );
-      controller.signal.throwIfAborted();
-      const midMap = Object.fromEntries(initial.map(f => [f.path, f.content]));
-      for (const file of stage1.modifiedFiles) midMap[file.path] = file.content;
-      const stage1Initial = Object.entries(midMap).map(([path, content]) => ({ path, content }));
-      const backendSummary = stage1.modifiedFiles.map(f => f.path).join(', ') || 'scaffolded backend';
-
-      // Contract-First Stage 2: Frontend UI & API integration against Stage 1 contracts
-      sendSSE(res, 'thinking', { step: 'Stage 2/2: Wiring frontend screens and API clients to backend contracts' });
-      const stage2 = await runEngineeringAgent(
-        `Stage 2 (Frontend Integration): Complete the frontend/ application consuming the backend contracts implemented in Stage 1 (${backendSummary}). Connect real API calls, enforce loading/error states, follow clean domain-matched UI design, and run frontend checks. Blueprint: ${compactBlueprint}`,
-        stage1Initial,
-        { taskKind: 'codegen', model, signal: controller.signal },
-        forwardEvent,
-      );
-      const mergedMap = new Map<string, string>();
-      for (const file of stage1.modifiedFiles) mergedMap.set(file.path, file.content);
-      for (const file of stage2.modifiedFiles) mergedMap.set(file.path, file.content);
-      result = {
-        ...stage2,
-        modifiedFiles: [...mergedMap.entries()].map(([path, content]) => ({ path, content })),
-        checks: [...stage1.checks, ...stage2.checks],
-        checksPassed: stage1.checksPassed && stage2.checksPassed,
-      };
-    } else {
-      result = await runEngineeringAgent(
-        `Implement this application from its blueprint. Inspect the existing workspace and selected stack. Complete missing behavior without replacing working files. Connect frontend actions to API contracts, enforce real authentication and persist data. Do not claim mock data is working functionality. Run relevant checks. Blueprint: ${compactBlueprint}`,
-        initial,
-        { taskKind: 'codegen', model, signal: controller.signal },
-        forwardEvent,
-      );
-    }
-    controller.signal.throwIfAborted();
-    const candidate = Object.fromEntries(initial.map(file => [file.path, file.content]));
-    for (const file of result.modifiedFiles) candidate[file.path] = file.content;
-    const expected = Object.fromEntries(existing.map(file => [file.path, file.content]));
-    for (const path of Object.keys(candidate)) if (!(path in expected)) expected[path] = '';
-    if (existing.length === 0) {
-      await saveBlueprintFilesAtomically(
-        blueprintId,
-        Object.entries(candidate).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) })),
-        { expected }
-      );
-      for (const [path, content] of Object.entries(candidate)) sendSSE(res, 'codegen_file_done', { path, content });
-      sendSSE(res, 'codegen_done', {
-        filesGenerated: Object.keys(candidate).length,
-        checks: result.checks,
-        checksPassed: result.checksPassed,
-        review: result.review,
-      });
-    } else {
-      const stagedDiffs: Record<string, { original: string; modified: string }> = {};
-      for (const file of result.modifiedFiles) {
-        const original = expected[file.path] ?? '';
-        if (file.content !== original) {
-          stagedDiffs[file.path] = { original, modified: file.content };
-          sendSSE(res, 'staged_diff', { path: file.path, original, modified: file.content });
-        }
+    let parts: BuildPart[] = [];
+    let fileCount = 0;
+    let project: Project | undefined;
+    const onEvent = (event: BuildEvent) => {
+      if (event.type === 'pause') emit('codegen_pause', { seconds: event.seconds });
+      else if (event.type === 'parts') {
+        parts = event.parts;
+        emit('codegen_plan', { parts, files: fileCount, direct: build.direct });
+      } else {
+        parts = parts.map((part) => (part.id === event.id ? { ...part, state: event.state } : part));
+        emit('codegen_part', { id: event.id, state: event.state });
       }
-      sendSSE(res, 'codegen_done', {
-        filesGenerated: Object.keys(stagedDiffs).length,
-        stagedDiffs,
-        requiresReview: true,
-        checks: result.checks,
-        checksPassed: result.checksPassed,
-        review: result.review,
+    };
+
+    try {
+      const result = await buildApp({
+        blueprint, finished: build.parts, signal, deadline: startedAt + WRITING_MS, model, ask: modelAsker(), onEvent,
+        onFinished: (id, part) => {
+          if (part) build.parts[id] = part;
+          else delete build.parts[id];
+        },
+        onFiles: async (app) => {
+          fileCount = Object.keys(app).length;
+          project ??= await openProject({ userId, blueprintId, blueprint, app, written: build.written, direct: build.direct, remember: () => saveSurely(run) });
+          build.direct = project.direct;
+          const paths = await project.save(app);
+          if (paths.length) emit('codegen_files', { paths });
+        },
       });
+      const note = noteOf(result, build);
+      // Whoever has to decide about files should see the whole app, so an unfinished one waits.
+      const { files, review } = result.incomplete ? { files: result.files, review: {} } : await project!.finish(result.files);
+      // Their own versions of files have not been compiled with the rest yet.
+      const ownVersions = build.direct && Object.entries(result.files).some(([path, content]) => files[path] !== content);
+      const report = ownVersions ? await compileCheck(files, undefined, signal) : null;
+      const problems = report ? report.problems.map(({ path, line, message }) => `${path}, line ${line}: ${message}`) : result.problems;
+      signal.throwIfAborted();
+
+      build.open = note !== undefined;
+      if (!build.open) build.parts = {};
+      const summary = {
+        filesGenerated: Object.keys(result.files).length,
+        written: inState(result.parts, 'done').length,
+        total: result.parts.length,
+        ...(note ? { note } : {}),
+        ...(result.incomplete ? { unfinished: true } : {}),
+        ...(problems.length ? { problems: problems.slice(0, 20) } : {}),
+        ...(Object.keys(review).length ? { requiresReview: true, stagedDiffs: review, editedMeanwhile: build.direct ? Object.keys(review) : [] } : {}),
+        checksPassed: result.compiled && !problems.length,
+      };
+      run.result = summary;
+      run.status = 'completed';
+      await saveSurely(run);
+      sendSSE(res, 'codegen_done', { runId: run.id, ...summary });
+      return !result.incomplete;
+    } catch (error) {
+      const cancelled = signal.aborted && (signal.reason as Error)?.message === CANCELLED_BY_USER;
+      console.error('[Codegen] Run ended early:', (error as Error)?.message || error);
+      run.status = cancelled ? 'cancelled' : 'failed';
+      run.error = `${whyEnded(error, signal, describeFailure)} ${soFar(build, parts)}`;
+      emit('error', { error: run.error, message: run.error, runId: run.id, cancelled });
+      await saveSurely(run).catch((failure) => console.error('[Codegen] Could not save the run:', (failure as Error).message));
+      return false;
     }
   } finally {
-    clearTimeout(timer); res.removeListener('close', close); await release?.();
+    endSupervision?.();
+    await release();
   }
 }

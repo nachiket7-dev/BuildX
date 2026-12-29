@@ -27,7 +27,7 @@ async function request(path,method='GET',body,token){return fetch(base+path,{met
  await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
  base='http://127.0.0.1:'+server.address().port;
  const token=jwt.sign({userId:owner,email:'test@example.test'},process.env.JWT_SECRET);
- const other=jwt.sign({userId:randomUUID(),email:'other@example.test'},process.env.JWT_SECRET);
+ const other=jwt.sign({userId:await db.createUser('Other',randomUUID()+'@example.test','unused'),email:'other@example.test'},process.env.JWT_SECRET);
  const endpoint='/api/agent/'+workspace+'/jobs';
  const input={key:randomUUID(),kind:'chat',prompt:'normal'};
  assert.equal((await request(endpoint,'POST',input)).status,401);
@@ -77,6 +77,21 @@ async function request(path,method='GET',body,token){return fetch(base+path,{met
  assert.deepEqual(await (await request(endpoint+'/'+waiting.jobId+'/cancel','POST',{},token)).json(),{cancelled:true});
  assert.equal((await queue.get(waiting.jobId,owner)).status,'cancelled');
  console.log('PASS: HTTP waiting state, retry deadline, history and cancellation');
+ // Runs that the server carries out itself: their short history, and files that a review removes.
+ const store=require('../dist/lib/agent/store');
+ const direct=await db.saveBlueprint('direct run fixture',fixture,owner);
+ const review={stagedDiffs:{'main.ts':{original:'',modified:'candidate'}}};
+ for(const [prompt,fields] of [['review',{status:'completed',result:review,state:{}}],['saved',{status:'completed',result:{filesGenerated:3}}],['empty',{status:'completed',result:{stagedDiffs:{}}}],['failed',{status:'failed',error:'No answer',state:{}}],['running',{}]])
+  await store.saveRun(Object.assign(store.newRun(owner,direct,prompt),fields));
+ const runs=(await (await request('/api/agent/'+direct+'/runs','GET',undefined,token)).json()).runs;
+ assert.deepEqual(Object.fromEntries(runs.map(run=>[run.prompt,[run.status,run.reviewable,run.resumable,run.error??null]])),
+  {review:['completed',true,false,null],saved:['completed',false,false,null],empty:['completed',false,false,null],failed:['failed',false,true,'No answer'],running:['running',false,false,null]});
+ await db.saveBlueprintFilesAtomically(direct,['a.ts','b.ts'].map(path=>({path,content:path,language:'typescript'})));
+ const file='/api/blueprints/'+direct+'/vfs/file';
+ assert.equal((await request(file,'DELETE',{path:'a.ts',expectedContent:'other'},token)).status,409);
+ for(let i=0;i<2;i++)assert.equal((await request(file,'DELETE',{path:'a.ts',expectedContent:'a.ts'},token)).status,200);
+ assert.deepEqual((await db.getBlueprintFiles(direct)).map(saved=>saved.path),['b.ts']);
+ console.log('PASS: run history flags and file removal on PostgreSQL');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
  if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  if(pool)await pool.end();

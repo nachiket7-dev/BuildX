@@ -2,12 +2,13 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { BlueprintRequestSchema, BlueprintSchema, type Blueprint } from '../lib/types';
 import { generateBlueprintAgentic, runAgenticBlueprintPipeline } from '../lib/orchestrator';
 import { generateApplicationCode } from '../lib/codegen/agent';
-import { revision } from '../lib/agent/validation';
+import { whyEngineGaveUp } from '../lib/agent/engine';
+import { isSettingsFile, revision } from '../lib/agent/validation';
 import {
   saveBlueprint,
   getBlueprintForUser,
   getBlueprintOwnedByUser,
-  getBlueprintMeta,
+  countVisit,
   listBlueprints,
   reserveDailyUsageSlot,
   releaseDailyUsageSlot,
@@ -15,6 +16,7 @@ import {
   updateBlueprintJson,
   updateBlueprintGithubUrl,
   getUserById,
+  updateUser,
   getBlueprintAny,
   getBlueprintFiles,
   getBlueprintFile,
@@ -23,11 +25,15 @@ import {
   getBlueprintVersion,
   restoreBlueprintVersion,
 } from '../lib/db';
+import { listCovers } from '../lib/covers';
+import { allowsRepositories } from '../lib/github';
 import { sendSSE, endSSE } from '../lib/stream';
-import { streamScaffoldZip, generateMonorepoFiles } from '../lib/scaffold';
+import { starterFiles } from '../lib/codegen/foundation';
+import { streamProjectZip } from '../lib/projectZip';
 import { generateAgentExportFiles, generateBlueprintJsonFile, type BlueprintExportMeta } from '../lib/agentExports';
 import { generateSpecDocFiles } from '../lib/specExports';
 import { refineBlueprint } from '../lib/refine';
+import { refinementState, startRefinement, stopRefinement } from '../lib/refinementRuns';
 import { coerceBlueprintInput, appendIntakeToIdea } from '../lib/normalizeBlueprint';
 import {
   resolveModelKey,
@@ -36,8 +42,11 @@ import {
   getProviderHealth,
 } from '../lib/llm/router';
 import { ProviderCapacityError } from '../lib/llm/providerFailure';
+import { pageOf } from '../lib/paging';
+import { isNewVisit } from '../lib/visits';
 import { generatePreviewToken, isValidPreviewToken, requireAuth, optionalAuth } from '../lib/auth';
 import { getPreviewSession, startPreviewSession, stopPreviewSession } from '../lib/preview/runner';
+import { previewScreens, previewServer, previewSource } from '../lib/preview/source';
 import rateLimit from 'express-rate-limit';
 
 const router = Router();
@@ -150,41 +159,60 @@ function validateRefinePrompt(res: Response, text: unknown, field: 'message' | '
   return true;
 }
 
-function handleRefineError(res: Response, next: NextFunction, err: unknown, model: string | undefined, tag: string): void {
-  const errObj = err as { message?: string; status?: number } | undefined;
-  const msg = errObj?.message || 'Refinement failed';
-  if (errObj?.status === 409) {
-    res.status(409).json({ error: msg });
-    return;
+/** The answer for a refinement that failed, or undefined if the reason should stay in the log. */
+function refineFailure(err: unknown, model?: string): { status: number; error: string } | undefined {
+  const { message: msg = 'Refinement failed', name, status } = (err ?? {}) as { message?: string; name?: string; status?: number };
+  if (status === 409 || status === 404) return { status, error: msg };
+  if (msg.includes('Daily limit')) return { status: 429, error: msg };
+  console.error('[Refine] Error:', msg);
+  const unchanged = 'Your blueprint was not changed.';
+  if (name === 'TimeoutError') return { status: 504, error: `This change took longer than 8 minutes and was stopped. ${unchanged} Try again, or choose another model.` };
+  const gaveUp = whyEngineGaveUp(err, unchanged);
+  if (gaveUp) return { status: 502, error: gaveUp };
+  if (/JSON|malformed|empty response/.test(msg)) return { status: 502, error: msg };
+  if (isCapacityOrQuota(err)) return { status: 429, error: toFriendlyLLMError(msg, model) };
+  if (/API key|401|authentication/.test(msg)) return { status: 502, error: toFriendlyLLMError(msg, model) };
+  return undefined;
+}
+
+function handleRefineError(res: Response, next: NextFunction, err: unknown, model?: string): void {
+  const failure = refineFailure(err, model);
+  if (failure) res.status(failure.status).json({ error: failure.error });
+  else next(err);
+}
+
+/** Refines a blueprint. A saved project keeps the previous one as a version. */
+async function refineAndSave({ userId, blueprintId, source, expectedRaw, message, model, signal }: {
+  userId: string;
+  blueprintId?: string;
+  source: Blueprint;
+  expectedRaw?: string;
+  message: string;
+  model?: string;
+  signal?: AbortSignal;
+}): Promise<Blueprint> {
+  const reservedDate = await reservePremiumUsageIfNeeded(userId, model);
+  try {
+    const refined = attachModelMeta(await refineBlueprint(source, message, model, signal), model || source.modelUsed);
+    signal?.throwIfAborted();
+    // Saved workspace files remain authoritative; specification changes do not delete edits.
+    if (blueprintId && !(await updateBlueprintJson(blueprintId, userId, refined, {
+      expectedRaw,
+      versionSource: 'refine',
+      versionSummary: message.slice(0, 160),
+    }))) {
+      throw Object.assign(new Error('Blueprint not found or not owned by you'), { status: 404 });
+    }
+    console.log(`[Refine] Success: ${refined.appName}`);
+    return refined;
+  } catch (err) {
+    await releaseReservedUsage(userId, model, reservedDate);
+    throw err;
   }
-  if (msg.includes('Daily limit')) {
-    res.status(429).json({ error: msg });
-    return;
-  }
-  console.error(`[${tag}] Error:`, msg);
-  if (
-    msg.includes('JSON') ||
-    msg.includes('malformed') ||
-    msg.includes('empty response') ||
-    msg.includes('No valid JSON')
-  ) {
-    res.status(502).json({ error: msg });
-    return;
-  }
-  const friendly = toFriendlyLLMError(msg, model);
-  if (err instanceof ProviderCapacityError || isLLMRateLimit(msg)) {
-    res.status(429).json({ error: friendly });
-    return;
-  }
-  if (msg.includes('API key') || msg.includes('401') || msg.includes('authentication')) {
-    res.status(502).json({ error: friendly });
-    return;
-  }
-  next(err);
 }
 
 function isPublicSafeFile(filePath: string): boolean {
-  return !/(^|\/)\.env($|\.)/.test(filePath) && !filePath.startsWith('backend/');
+  return !isSettingsFile(filePath) && !filePath.startsWith('backend/');
 }
 
 function githubFetch(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<globalThis.Response> {
@@ -261,6 +289,8 @@ function validateBlueprintId(id: string): boolean {
   return Boolean(id && id.length >= 6 && id.length <= 16);
 }
 
+const isRunId = (value: unknown): value is string => typeof value === 'string' && /^[\w-]{8,64}$/.test(value);
+
 // Public health check (no auth)
 router.get('/health', (_req: Request, res: Response) => {
   const providers = getProviderHealth();
@@ -306,7 +336,7 @@ router.post(
     if (!validateOptionalModel(res, model)) return;
     const promptIdea = appendIntakeToIdea(idea, intake);
     const userId = req.user!.userId;
-    console.log(`[Blueprint] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
+    console.log(`[Blueprint] Generating from an idea of ${idea.length} characters with stack:`, stack);
 
     let reservedDate: string | null = null;
     try {
@@ -345,7 +375,7 @@ router.post('/generate-stream', requireAuth, blueprintLimiter, async (req: Reque
   if (!validateOptionalModel(res, model)) return;
   const promptIdea = appendIntakeToIdea(idea, intake);
   const userId = req.user!.userId;
-  console.log(`[Blueprint:stream] Generating for idea: "${idea.slice(0, 80)}..." with stack:`, stack);
+  console.log(`[Blueprint:stream] Generating from an idea of ${idea.length} characters with stack:`, stack);
 
   let reservedDate: string | null = null;
   try {
@@ -377,21 +407,25 @@ router.post('/generate-stream', requireAuth, blueprintLimiter, async (req: Reque
   }
 });
 
-function sendStreamFailure(res: Response, err: unknown, model?: string, genericFailure?: string): void {
-  const errObj = err as { message?: string; status?: number } | undefined;
-  const rawMessage = errObj?.message || (err instanceof Error ? err.message : 'Unknown error');
-  const isCapacityOrQuota =
-    err instanceof ProviderCapacityError ||
-    rawMessage.includes('Daily limit') ||
-    isLLMRateLimit(rawMessage);
-  const message = rawMessage.includes('Daily limit')
-    ? rawMessage
-    : isCapacityOrQuota || errObj?.status === 409 || !genericFailure
-      ? toFriendlyLLMError(rawMessage, model)
-      : genericFailure;
+const CODEGEN_FAILED = 'Code generation failed. Please try again.';
 
+const isCapacityOrQuota = (err: unknown): boolean => {
+  const message = (err as Error | undefined)?.message || '';
+  return err instanceof ProviderCapacityError || message.includes('Daily limit') || isLLMRateLimit(message);
+};
+
+function streamFailureMessage(err: unknown, model?: string, genericFailure?: string): string {
+  const rawMessage = (err as Error | undefined)?.message || 'Unknown error';
+  if (rawMessage.includes('Daily limit')) return rawMessage;
+  return isCapacityOrQuota(err) || (err as { status?: number })?.status === 409 || !genericFailure
+    ? toFriendlyLLMError(rawMessage, model)
+    : genericFailure;
+}
+
+function sendStreamFailure(res: Response, err: unknown, model?: string, genericFailure?: string): void {
+  const message = streamFailureMessage(err, model, genericFailure);
   if (!res.headersSent) {
-    const status = errObj?.status === 409 ? 409 : isCapacityOrQuota ? 429 : 500;
+    const status = (err as { status?: number } | undefined)?.status === 409 ? 409 : isCapacityOrQuota(err) ? 429 : 500;
     res.status(status).json({ error: message });
     return;
   }
@@ -404,7 +438,7 @@ function sendStreamFailure(res: Response, err: unknown, model?: string, genericF
 /** Triggers streaming file-by-file code generation for a blueprint */
 router.post('/:id/codegen', requireAuth, blueprintLimiter, async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
-  const { model } = req.body;
+  const { model, restart } = req.body;
 
   if (!validateBlueprintId(id)) {
     res.status(400).json({ error: 'Invalid blueprint ID' });
@@ -422,19 +456,25 @@ router.post('/:id/codegen', requireAuth, blueprintLimiter, async (req: Request, 
 
     reservedDate = await reservePremiumUsageIfNeeded(req.user!.userId, model);
 
-    // Extend socket timeout for large models before generateApplicationCode locks and initializes SSE.
-    req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
+    // Longer than a generation can take.
+    req.socket.setTimeout(16 * 60 * 1000);
 
-    // Run the codegen agent (acquires workspace lock before initSSE)
-    await generateApplicationCode(id, blueprint.parsedBlueprint, res, model);
-    
-    // Close SSE connection
+    const completed = await generateApplicationCode({
+      userId: req.user!.userId,
+      blueprintId: id,
+      blueprint: blueprint.parsedBlueprint,
+      res,
+      model,
+      restart: restart === true,
+      describeFailure: (error) => streamFailureMessage(error, model, 'Something went wrong during the generation.'),
+    });
+    if (!completed) await releaseReservedUsage(req.user!.userId, model, reservedDate);
     endSSE(res);
   } catch (err: any) {
     await releaseReservedUsage(req.user!.userId, model, reservedDate);
     const rawMessage = err?.message || 'Unknown error';
     console.error('[Codegen Route] Error:', rawMessage);
-    sendStreamFailure(res, err, model, 'Code generation failed. Please try again.');
+    sendStreamFailure(res, err, model, CODEGEN_FAILED);
   }
 });
 
@@ -449,7 +489,7 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
         res.status(400).json({ error: 'Invalid blueprint ID' });
         return;
       }
-      const result = await getBlueprintForUser(id, userId, { incrementViews: false });
+      const result = await getBlueprintForUser(id, userId);
       if (!result) {
         res.status(404).json({ error: 'Blueprint not found' });
         return;
@@ -458,7 +498,7 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
       const isOwner = Boolean(userId && result.userId === userId);
       const rawFiles = mode === 'agent' ? [] : await getBlueprintFiles(id);
       const savedFiles = isOwner ? rawFiles : rawFiles.filter(f => isPublicSafeFile(f.path));
-      streamScaffoldZip(
+      streamProjectZip(
         result.parsedBlueprint,
         res,
         savedFiles.length ? Object.fromEntries(savedFiles.map(f => [f.path, f.content])) : undefined,
@@ -476,7 +516,7 @@ router.post('/export', optionalAuth, async (req: Request, res: Response): Promis
     }
 
     console.log(`[Scaffold] Exporting blueprint (mode=${mode}): ${parseResult.data.appName}`);
-    streamScaffoldZip(parseResult.data, res, undefined, { mode });
+    streamProjectZip(parseResult.data, res, undefined, { mode });
   } catch (err) {
     console.error('[Scaffold] Error:', (err as Error).message);
     if (!res.headersSent) {
@@ -506,17 +546,13 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
     }
 
     const userId = req.user!.userId;
-    const userRecord = await getUserById(userId);
-
-    if (!userRecord || !userRecord.githubToken) {
-      res.status(400).json({
-        error: 'Your GitHub account is not linked. Please connect with GitHub to export repositories.',
-        require_github_auth: true
-      });
+    const githubToken = (await getUserById(userId))?.githubToken;
+    const askForAccess = (error: string) => void res.status(400).json({ error, require_github_auth: true });
+    if (!githubToken) {
+      askForAccess('BuildX needs your permission to create a repository for this project.');
       return;
     }
 
-    const githubToken = userRecord.githubToken;
     const baseRepoName = normalizeRepoSlug(blueprint.appName);
 
     console.log(`[GitHub Export] Starting export for "${blueprint.appName}" to GitHub...`);
@@ -530,18 +566,12 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
       }
     });
 
-    if (!userProfileRes.ok) {
-      if (userProfileRes.status === 401) {
-        throw new Error('Your GitHub token has expired. Please re-link your GitHub account from the user menu.');
-      }
-      throw new Error(`Failed to fetch GitHub profile: ${userProfileRes.statusText}`);
+    if (userProfileRes.status === 401 || (userProfileRes.ok && !allowsRepositories(userProfileRes.headers.get('x-oauth-scopes')))) {
+      await updateUser(userId, { githubToken: null });
+      askForAccess('Your permission to create repositories has ended. Allow it again to go on.');
+      return;
     }
-
-    // Check that the token has repo scope
-    const tokenScopes = userProfileRes.headers.get('x-oauth-scopes') || '';
-    if (!tokenScopes.includes('repo')) {
-      throw new Error('Your GitHub token does not have repository access. Please re-link your GitHub account to grant the "repo" permission.');
-    }
+    if (!userProfileRes.ok) throw new Error(`Failed to fetch GitHub profile: ${userProfileRes.statusText}`);
 
     const userProfile = await userProfileRes.json() as { login: string };
     const owner = userProfile.login;
@@ -678,7 +708,7 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
           ...exportFiles,
           ...(buildxMeta ? { 'blueprint.json': generateBlueprintJsonFile(blueprint, buildxMeta) } : {}),
         }
-      : generateMonorepoFiles(blueprint, buildxMeta);
+      : starterFiles(blueprint, buildxMeta);
 
     // 5. Create a new Git Tree with all files
     const treeEntries = Object.entries(files).map(([filepath, content]) => ({
@@ -778,112 +808,15 @@ router.post('/export-github', requireAuth, async (req: Request, res: Response): 
   }
 });
 
-router.post('/check-github-repo', requireAuth, async (req: Request, res: Response): Promise<void> => {
-  try {
-    const { githubUrl, appName, id: blueprintId } = req.body;
-    const userId = req.user!.userId;
-    if (blueprintId !== undefined && blueprintId !== null && blueprintId !== '') {
-      if (typeof blueprintId !== 'string' || !validateBlueprintId(blueprintId)) {
-        res.status(400).json({ error: 'Invalid blueprint ID' });
-        return;
-      }
-      const owned = await getBlueprintOwnedByUser(blueprintId, userId);
-      if (!owned) {
-        res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-        return;
-      }
-    }
-    const userRecord = await getUserById(userId);
-    if (!userRecord || !userRecord.githubToken) {
-      res.json({ exists: false });
-      return;
-    }
-
-    const githubToken = userRecord.githubToken;
-    let exists = false;
-    let resolvedUrl = '';
-
-    // 1. If githubUrl is provided, check it first
-    const parsedRepo = parseGithubRepoUrl(githubUrl);
-    if (parsedRepo) {
-      const { owner, repo } = parsedRepo;
-      const checkRepoRes = await githubFetch(`https://api.github.com/repos/${owner}/${repo}`, {
-        headers: {
-          'Authorization': `token ${githubToken}`,
-          'User-Agent': 'BuildX-App',
-          'Accept': 'application/vnd.github.v3+json',
-        }
-      });
-
-      if (checkRepoRes.ok) {
-        const repoInfo = await checkRepoRes.json() as { html_url: string };
-        exists = true;
-        resolvedUrl = repoInfo.html_url;
-      }
-    }
-
-    let isHeuristicMatch = false;
-
-    // 2. If it did not exist or wasn't provided, try to find a repository with the default app name
-    if (!exists && appName && typeof appName === 'string') {
-      const sanitizedAppSlug = appName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      if (sanitizedAppSlug) {
-        const userProfileRes = await githubFetch('https://api.github.com/user', {
-          headers: {
-            'Authorization': `token ${githubToken}`,
-            'User-Agent': 'BuildX-App',
-            'Accept': 'application/vnd.github.v3+json',
-          }
-        });
-
-        if (userProfileRes.ok) {
-          const userProfile = await userProfileRes.json() as { login: string };
-          const owner = userProfile.login;
-
-          const checkRepoRes = await githubFetch(`https://api.github.com/repos/${owner}/${sanitizedAppSlug}`, {
-            headers: {
-              'Authorization': `token ${githubToken}`,
-              'User-Agent': 'BuildX-App',
-              'Accept': 'application/vnd.github.v3+json',
-            }
-          });
-
-          if (checkRepoRes.ok) {
-            const repoInfo = await checkRepoRes.json() as { html_url: string };
-            exists = true;
-            resolvedUrl = repoInfo.html_url;
-            isHeuristicMatch = true;
-            console.log(`[Check GitHub Repo] Self-healed/found repository for app "${appName}": ${resolvedUrl}`);
-          }
-        }
-      }
-    }
-
-    // 3. If we found a repository, self-heal/update the database blueprint record with the githubUrl
-    if (exists && resolvedUrl && blueprintId && !isHeuristicMatch) {
-      try {
-        const blueprintRecord = await getBlueprintOwnedByUser(blueprintId, userId);
-        if (blueprintRecord && !blueprintRecord.parsedBlueprint.githubUrl) {
-          await updateBlueprintGithubUrl(blueprintId, userId, resolvedUrl);
-          console.log(`[Check GitHub Repo] Successfully updated blueprint ${blueprintId} database record with githubUrl: ${resolvedUrl}`);
-        }
-      } catch (dbErr) {
-        console.error('[Check GitHub Repo] Database update error:', dbErr);
-      }
-    }
-
-    res.json({ exists, repoUrl: resolvedUrl });
-  } catch (err) {
-    console.error('[Check GitHub Repo] Error:', (err as Error).message);
-    res.json({ exists: false });
-  }
-});
-
 router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  const { blueprint, message, model, id: blueprintId } = req.body;
+  const { blueprint, message, model, id: blueprintId, runId } = req.body;
   const userId = req.user!.userId;
 
   if (!validateRefinePrompt(res, message, 'message')) return;
+  if (runId !== undefined && !isRunId(runId)) {
+    res.status(400).json({ error: 'Invalid run ID' });
+    return;
+  }
   if (blueprintId && !validateBlueprintId(blueprintId)) {
     res.status(400).json({ error: 'Invalid blueprint ID' });
     return;
@@ -894,7 +827,6 @@ router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: 
   }
   if (!validateOptionalModel(res, model)) return;
 
-  let reservedDate: string | null = null;
   try {
     let sourceBlueprint: Blueprint;
     let expectedRaw: string | undefined;
@@ -905,10 +837,10 @@ router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: 
         res.status(404).json({ error: 'Blueprint not found or not owned by you' });
         return;
       }
-      sourceBlueprint = coerceBlueprintInput(ownedBlueprint.parsedBlueprint, { skipScaffoldRegen: true });
+      sourceBlueprint = coerceBlueprintInput(ownedBlueprint.parsedBlueprint);
       expectedRaw = ownedBlueprint.blueprint;
     } else {
-      const coerced = coerceBlueprintInput(blueprint, { skipScaffoldRegen: true });
+      const coerced = coerceBlueprintInput(blueprint);
       const parsed = BlueprintSchema.safeParse(coerced);
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid blueprint payload' });
@@ -917,30 +849,34 @@ router.post('/refine', requireAuth, blueprintLimiter, async (req: Request, res: 
       sourceBlueprint = parsed.data;
     }
 
-    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
-    const refined = await refineBlueprint(sourceBlueprint, message.trim(), model);
-    const refinedWithModel = attachModelMeta(refined, model || sourceBlueprint.modelUsed);
-
-    if (blueprintId) {
-      const saved = await updateBlueprintJson(blueprintId, userId, refinedWithModel, {
-        expectedRaw,
-        versionSource: 'refine',
-        versionSummary: message.trim().slice(0, 160),
-      });
-      if (!saved) {
-        res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-        return;
-      }
-      // Saved workspace files remain authoritative; specification changes do not delete edits.
+    const refine = (signal?: AbortSignal) =>
+      refineAndSave({ userId, blueprintId, source: sourceBlueprint, expectedRaw, message: message.trim(), model, signal });
+    if (runId) {
+      startRefinement(userId, runId, refine, (err) => refineFailure(err, model)?.error ?? 'The change could not be made. Please try again.');
+      res.status(202).json({ success: true, runId });
+      return;
     }
-
-    console.log(`[Refine] Success: ${refined.appName}`);
-    res.json({ success: true, data: refinedWithModel });
+    // Requests without a run id come from older versions of the app, which wait for the result.
+    res.json({ success: true, data: await refine() });
   } catch (err) {
-    await releaseReservedUsage(userId, model, reservedDate);
-    handleRefineError(res, next, err, model, 'Refine');
+    handleRefineError(res, next, err, model);
   }
 });
+
+// A run is only ever visible to the account that started it.
+router.route('/refine/:runId')
+  .all(requireAuth, (req: Request, res: Response, next: NextFunction) => {
+    if (isRunId(req.params.runId)) next();
+    else res.status(400).json({ error: 'Invalid run ID' });
+  })
+  .get((req: Request, res: Response) => {
+    const state = refinementState(req.user!.userId, req.params.runId);
+    if (state) res.json(state);
+    else res.status(404).json({ error: 'Refinement not found' });
+  })
+  .delete((req: Request, res: Response, next: NextFunction) => {
+    stopRefinement(req.user!.userId, req.params.runId).then((state) => res.json(state), next);
+  });
 
 router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Request, res: Response): Promise<void> => {
   const { id: blueprintId, model } = req.body;
@@ -961,7 +897,7 @@ router.post('/regenerate-stream', requireAuth, blueprintLimiter, async (req: Req
     }
 
     const originalIdea = existing.idea;
-    console.log(`[Regenerate:stream] Re-generating blueprint ${blueprintId} from idea: "${originalIdea.slice(0, 80)}..."`);
+    console.log(`[Regenerate:stream] Re-generating blueprint ${blueprintId}`);
 
     reservedDate = await reservePremiumUsageIfNeeded(userId, model);
     req.socket.setTimeout(10 * 60 * 1000); // 10 minutes
@@ -1023,7 +959,7 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
     }
 
     const originalIdea = existing.idea;
-    console.log(`[Regenerate] Re-generating blueprint ${blueprintId} from idea: "${originalIdea.slice(0, 80)}..."`);
+    console.log(`[Regenerate] Re-generating blueprint ${blueprintId}`);
 
     reservedDate = await reservePremiumUsageIfNeeded(userId, model);
     const blueprint = await runAgenticBlueprintPipeline(originalIdea, model, undefined, existing.parsedBlueprint.stack);
@@ -1067,29 +1003,24 @@ router.post('/regenerate', requireAuth, blueprintLimiter, async (req: Request, r
   }
 });
 
-router.get('/list', optionalAuth, async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
+router.get('/list', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const items = await listBlueprints(30);
-    res.json({ success: true, data: items });
+    const { items, more } = await listBlueprints(null, pageOf(req));
+    res.json({ success: true, data: items, more });
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/:id/meta', optionalAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  const { id } = req.params;
-  if (!validateBlueprintId(id)) {
-    res.status(400).json({ error: 'Invalid blueprint ID' });
+/** What the cards of a list are drawn from. It comes on its own, so that names do not wait for pictures. */
+router.get('/covers', optionalAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const isPersonal = req.query.scope === 'mine';
+  if (isPersonal && !req.user) {
+    res.status(401).json({ error: 'Sign in to see your projects.' });
     return;
   }
-
   try {
-    const meta = await getBlueprintMeta(id, req.user?.userId || '');
-    if (!meta) {
-      res.status(404).json({ error: 'Blueprint not found' });
-      return;
-    }
-    res.json({ success: true, data: meta });
+    res.json({ success: true, data: await listCovers(isPersonal ? req.user!.userId : null, pageOf(req)) });
   } catch (err) {
     next(err);
   }
@@ -1109,6 +1040,7 @@ router.get('/:id', optionalAuth, async (req: Request, res: Response, next: NextF
       return;
     }
 
+    const isOwner = Boolean(req.user?.userId && result.userId === req.user.userId);
     res.json({
       success: true,
       data: {
@@ -1118,9 +1050,12 @@ router.get('/:id', optionalAuth, async (req: Request, res: Response, next: NextF
         views: result.views,
         createdAt: result.createdAt,
         isPublic: result.isPublic,
-        isOwner: Boolean(req.user?.userId && result.userId === req.user.userId),
+        isOwner,
       },
     });
+    if (!isOwner && isNewVisit(id, req.user?.userId ?? req.ip ?? '')) {
+      countVisit(id).catch((error: Error) => console.error('[Blueprint] A visit could not be counted:', error.message));
+    }
   } catch (err) {
     next(err);
   }
@@ -1162,7 +1097,7 @@ router.get('/:id/files', optionalAuth, async (req: Request, res: Response, next:
   }
 
   try {
-    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    const bp = await getBlueprintForUser(id, req.user?.userId || '');
     if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
       return;
@@ -1187,7 +1122,7 @@ router.get('/:id/files/contents', optionalAuth, async (req: Request, res: Respon
   }
 
   try {
-    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    const bp = await getBlueprintForUser(id, req.user?.userId || '');
     if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
       return;
@@ -1217,7 +1152,7 @@ router.get('/:id/files/*', optionalAuth, async (req: Request, res: Response, nex
   }
 
   try {
-    const bp = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    const bp = await getBlueprintForUser(id, req.user?.userId || '');
     if (!bp) {
       res.status(404).json({ error: 'Blueprint not found or access denied' });
       return;
@@ -1245,57 +1180,68 @@ router.get('/:id/files/*', optionalAuth, async (req: Request, res: Response, nex
 
 // ─── Live Preview API Endpoints ──────────────────────────────
 
-/** Fetch the compiled preview HTML page for the sandbox iframe */
-router.get('/:id/preview', optionalAuth, async (req: Request, res: Response): Promise<void> => {
+/** The project that a preview may show: a person's own, a public one, or one that was shared by link. */
+async function previewedProject(req: Request) {
   const { id } = req.params;
-  if (!validateBlueprintId(id)) {
-    res.status(400).json({ error: 'Invalid blueprint ID' });
-    return;
-  }
+  if (!validateBlueprintId(id)) return null;
+  const token = typeof req.query.token === 'string' ? req.query.token : '';
+  return await getBlueprintForUser(id, req.user?.userId || '')
+    ?? (token && isValidPreviewToken(token, id) ? getBlueprintAny(id) : null);
+}
 
+/** Preview routes that answer with JSON. */
+const previewRoute = (answer: (project: NonNullable<Awaited<ReturnType<typeof previewedProject>>>, isOwner: boolean) => Promise<object>) =>
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      if (!validateBlueprintId(req.params.id)) {
+        res.status(400).json({ error: 'Invalid blueprint ID' });
+        return;
+      }
+      const project = await previewedProject(req);
+      if (!project) {
+        res.status(404).json({ error: 'Preview not found' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await answer(project, Boolean(req.user && project.userId === req.user.userId)));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** Links to a preview go to the page of the website that shows it. */
+router.get('/:id/preview', optionalAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const ownedOrPublicBlueprint = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
-    const previewToken = typeof req.query.token === 'string' ? req.query.token : '';
-    const blueprint = ownedOrPublicBlueprint || (
-      previewToken && isValidPreviewToken(previewToken, id)
-        ? await getBlueprintAny(id)
-        : null
-    );
-    if (!blueprint) {
-      res.status(404).json({ error: 'Blueprint not found' });
+    if (!(await previewedProject(req))) {
+      res.status(404).json({ error: 'Preview not found' });
       return;
     }
-
     const defaultOrigin = process.env.NODE_ENV === 'production'
       ? 'https://my-buildx.vercel.app'
       : 'http://localhost:5173';
     const origin = (process.env.FRONTEND_URL || process.env.ALLOWED_ORIGINS?.split(',')[0] || defaultOrigin).trim().replace(/\/$/, '');
-    res.redirect(302, `${origin}/preview/${encodeURIComponent(id)}${previewToken ? '?token=' + encodeURIComponent(previewToken) : ''}`);
-  } catch (err: any) {
-    console.error('[Preview Route] Error:', err.message);
-    res.status(500).send('<html><body><h3>Preview Generation Failed</h3><p>Unable to generate preview.</p></body></html>');
+    const token = typeof req.query.token === 'string' ? `?token=${encodeURIComponent(req.query.token)}` : '';
+    res.redirect(302, `${origin}/preview/${encodeURIComponent(req.params.id)}${token}`);
+  } catch (error) {
+    next(error);
   }
 });
 
-/** Read-only frontend snapshot; signed preview access never exposes backend files. */
-router.get('/:id/preview/source', optionalAuth, async (req, res, next) => {
-  try {
-    const id = req.params.id;
-    if (!validateBlueprintId(id)) {
-      res.status(400).json({ error: 'Invalid blueprint ID' });
-      return;
-    }
-    const token = typeof req.query.token === 'string' ? req.query.token : '';
-    const blueprint = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false }) ||
-      (token && isValidPreviewToken(token, id) ? await getBlueprintAny(id) : null);
-    if (!blueprint) { res.status(404).json({ error: 'Preview not found' }); return; }
-    const saved = await getBlueprintFiles(id);
-    const source = saved.length ? Object.fromEntries(saved.map(file => [file.path, file.content])) : generateMonorepoFiles(blueprint.parsedBlueprint);
-    const files = Object.fromEntries(Object.entries(source).filter(([name]) => name.startsWith('frontend/') && !/(^|\/)\.env($|\.)/.test(name)));
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ appName: blueprint.parsedBlueprint.appName, files, revision: revision(files), source: saved.length ? 'saved-workspace' : 'initial-scaffold' });
-  } catch (error) { next(error); }
-});
+/** The app as it is saved. Nobody but the owner gets server code that a person wrote. */
+router.get('/:id/preview/source', optionalAuth, previewRoute(async (project, isOwner) => {
+  const { files, server, isSaved } = await previewSource(project, isOwner);
+  const { appName } = project.parsedBlueprint;
+  return { appName, files, server, revision: revision(files), source: isSaved ? 'saved-workspace' : 'initial-scaffold' };
+}));
+
+/** The app with the addresses of its screens, by their names in the blueprint. */
+router.get('/:id/preview/screens', optionalAuth, previewRoute(async (project, isOwner) => ({
+  appName: project.parsedBlueprint.appName,
+  ...await previewScreens(project, isOwner),
+})));
+
+/** Only the server half, for a preview that has the rest already. */
+router.get('/:id/preview/server', optionalAuth, previewRoute(async (project, isOwner) => ({ files: await previewServer(project, isOwner) })));
 
 /** Create a short-lived URL that can be opened in a new tab or shared. */
 router.post('/:id/preview/link', requireAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -1330,7 +1276,7 @@ router.get('/:id/runtime', requireAuth, async (req: Request, res: Response, next
       res.status(400).json({ error: 'Invalid blueprint ID' });
       return;
     }
-    const blueprint = await getBlueprintForUser(id, req.user!.userId, { incrementViews: false });
+    const blueprint = await getBlueprintForUser(id, req.user!.userId);
     if (!blueprint) {
       res.status(404).json({ error: 'Blueprint not found' });
       return;
@@ -1356,11 +1302,10 @@ router.post('/:id/runtime/start', requireAuth, async (req: Request, res: Respons
     const saved = await getBlueprintFiles(id);
     const parsed = coerceBlueprintInput(
       typeof blueprint.blueprint === 'string' ? JSON.parse(blueprint.blueprint) : blueprint.blueprint,
-      { skipScaffoldRegen: true },
     );
     const files = saved.length
       ? Object.fromEntries(saved.map((file) => [file.path, file.content]))
-      : generateMonorepoFiles(parsed);
+      : starterFiles(parsed);
     const session = await startPreviewSession(id, files);
     res.status(session.available ? 200 : 503).json({ success: session.available, data: session });
   } catch (err) {
@@ -1402,7 +1347,6 @@ router.post('/:id/refine', requireAuth, blueprintLimiter, async (req: Request, r
   if (!validateOptionalModel(res, model)) return;
   if (!validateRefinePrompt(res, prompt, 'prompt')) return;
 
-  let reservedDate: string | null = null;
   try {
     const stored = await getBlueprintOwnedByUser(id, userId);
     if (!stored) {
@@ -1416,27 +1360,17 @@ router.post('/:id/refine', requireAuth, blueprintLimiter, async (req: Request, r
       return;
     }
 
-    reservedDate = await reservePremiumUsageIfNeeded(userId, model);
-
-    const coerced = coerceBlueprintInput(existingBlueprint, { skipScaffoldRegen: true });
-    const refined = await refineBlueprint(coerced, prompt.trim(), model);
-    const refinedWithModel = attachModelMeta(refined, model || coerced.modelUsed);
-
-    const saved = await updateBlueprintJson(id, userId, refinedWithModel, {
+    const refined = await refineAndSave({
+      userId,
+      blueprintId: id,
+      source: coerceBlueprintInput(existingBlueprint),
       expectedRaw: stored.blueprint,
-      versionSource: 'refine',
-      versionSummary: prompt.trim().slice(0, 160),
+      message: prompt.trim(),
+      model,
     });
-    if (!saved) {
-      res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-      return;
-    }
-
-    console.log(`[Refine/:id] Success id=${id} | app=${refined.appName}`);
-    res.json({ success: true, data: refinedWithModel, blueprint: refinedWithModel });
+    res.json({ success: true, data: refined, blueprint: refined });
   } catch (err) {
-    await releaseReservedUsage(userId, model, reservedDate);
-    handleRefineError(res, next, err, model, 'Refine/:id');
+    handleRefineError(res, next, err, model);
   }
 });
 
@@ -1507,7 +1441,7 @@ router.post('/:id/fork', requireAuth, async (req: Request, res: Response, next: 
     }
 
     const userId = req.user!.userId;
-    const source = await getBlueprintForUser(id, userId, { incrementViews: false });
+    const source = await getBlueprintForUser(id, userId);
     if (!source) {
       res.status(404).json({ error: 'Blueprint not found' });
       return;
@@ -1521,7 +1455,6 @@ router.post('/:id/fork', requireAuth, async (req: Request, res: Response, next: 
         ...withoutGithub,
         appName: isOwner ? `${parsedSource.appName || 'Blueprint'} (Copy)` : parsedSource.appName,
       },
-      { skipScaffoldRegen: true },
     );
 
     const newId = await saveBlueprint(

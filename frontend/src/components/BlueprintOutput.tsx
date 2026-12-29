@@ -1,7 +1,7 @@
 import { queuedJobsEnabled } from '../lib/jobClient';
 import { stopSpecJob } from '../lib/specJobs';
 import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import {
   Check,
   ChevronDown,
@@ -9,12 +9,15 @@ import {
   Code2,
   Copy,
   Download,
+  Eye,
   FileJson,
   GitBranch,
   Globe,
   Github,
+  Lightbulb,
   Link2,
   Lock,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -28,6 +31,8 @@ import {
 import type { Blueprint, TabId, PartialBlueprint } from "../lib/types";
 import { TabBar } from "./TabBar";
 import { useLinger } from "../hooks/useLinger";
+import { useMediaQuery } from "../hooks/useMediaQuery";
+import { Button } from "./ui/Button";
 import { Dropdown, type DropdownItem } from "./ui/Dropdown";
 import {
   FeaturesPanel,
@@ -40,27 +45,40 @@ import {
   ArchPanel,
   EffortPanel,
 } from "./BlueprintPanels";
+import { TABS } from "../lib/utils";
 import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
+import { buildPlanFor } from "../lib/buildPlan";
+import { ErrorBanner } from "./ErrorBanner";
 const DiagramsPanel = lazy(() =>
   import("./DiagramsPanel").then((m) => ({ default: m.DiagramsPanel })),
 );
 const BlueprintHistoryModal = lazy(() =>
   import("./BlueprintHistoryModal").then((m) => ({ default: m.BlueprintHistoryModal })),
 );
-import { getAuthHeaders, regenerateBlueprintStream, downloadAgentExportZip, forkBlueprint } from "../lib/api";
+import { regenerateBlueprintStream, downloadBlueprintZip, forkBlueprint } from "../lib/api";
+import { messageOf } from "../lib/request";
+import type { AppShellOutletContext } from "./AppShell";
 import { useAuth } from "../hooks/useAuth";
-import { useVisibilityMutation } from "../hooks/useBlueprints";
+import { useBlueprintDetail, useVisibilityMutation } from "../hooks/useBlueprints";
 import { useToast } from "../hooks/useToast";
 import { AVAILABLE_MODELS, useModel } from "../hooks/useModel";
 import { RefinementChat } from "./RefinementChat";
 import { StreamingView } from "./StreamingView";
 import type { AgentEvent } from "../hooks/useStreamBlueprint";
 import type { ChatMessage } from "../hooks/useRefinement";
-import { useCodeGeneration } from "../hooks/useCodeGeneration";
+import { useCodeGeneration } from "../context/CodeGenerationContext";
+import { CodegenStatus } from "./CodegenStatus";
+
+/** The page may reopen part-way down, with the message out of sight above. */
+const showRegenError = (element: HTMLElement | null) => element?.scrollIntoView({ block: "center" });
+const REGENERATION_INTERRUPTED =
+  "The connection closed before the new version was saved. Try regenerating again.";
 
 interface BlueprintOutputProps {
   blueprint: Blueprint;
   blueprintId: string | null;
+  /** What the person wrote who planned it. */
+  idea?: string;
   blueprintContentKey?: string;
   isPublic?: boolean;
   isOwner?: boolean;
@@ -76,13 +94,39 @@ interface BlueprintOutputProps {
     onSend: (message: string) => void;
     onClear: () => void;
     onStop?: () => void;
-    sidebarOpen: boolean;
   };
+}
+
+/** The first two lines of what the project is, and the rest on request. */
+function Summary({ text }: { text: string }) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [isCut, setIsCut] = useState(false);
+  useLayoutEffect(() => {
+    const paragraph = ref.current;
+    if (!paragraph || open) return;
+    const check = () => setIsCut(paragraph.scrollHeight > paragraph.clientHeight + 1);
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(paragraph);
+    return () => observer.disconnect();
+  }, [text, open]);
+  return (
+    <div className="project-summary">
+      <p ref={ref} className={open ? undefined : "is-short"}>{text}</p>
+      {(isCut || open) && (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function BlueprintOutput({
   blueprint,
   blueprintId,
+  idea,
   isPublic = false,
   isOwner = false,
   onReset,
@@ -108,11 +152,9 @@ export function BlueprintOutput({
   }, [activeTab]);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [exportingGithub, setExportingGithub] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [regenStreaming, setRegenStreaming] = useState(false);
+  const [regenError, setRegenError] = useState<string | null>(null);
   const [regenProgress, setRegenProgress] = useState(0);
   const [regenPartial, setRegenPartial] = useState<PartialBlueprint>({});
   const [regenAgentEvents, setRegenAgentEvents] = useState<AgentEvent[]>([]);
@@ -121,187 +163,34 @@ export function BlueprintOutput({
   const effectiveModel = modelUsed ?? selectedModel;
   const { user } = useAuth();
   const navigate = useNavigate();
-  const { toast } = useToast();
+  const { toast, dismiss } = useToast();
+  const { onDeploy } = useOutletContext<AppShellOutletContext | null>() ?? {};
+  // An export since the page was opened has changed it.
+  const repository = useBlueprintDetail(blueprintId ?? undefined, false).data?.githubUrl ?? blueprint.githubUrl;
   const [forking, setForking] = useState(false);
   const codegen = useCodeGeneration();
   const visibility = useVisibilityMutation(blueprintId);
   const [publicState, setPublicState] = useState(isPublic);
-  const sectionRef = useRef<HTMLElement>(null);
-  const [repoExists, setRepoExists] = useState<boolean | null>(null);
-  const [checkingRepo, setCheckingRepo] = useState(false);
+  const isPhone = useMediaQuery("(max-width: 639px)");
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyMounted = useLinger(historyOpen);
   const consistencyReport = analyzeBlueprintConsistency(blueprint);
+  const plan = buildPlanFor(blueprint);
 
   useEffect(() => {
     setPublicState(isPublic);
   }, [isPublic, blueprintId]);
 
-  const latestBlueprintRef = useRef(blueprint);
-  latestBlueprintRef.current = blueprint;
-  const latestOnUpdateRef = useRef(onBlueprintUpdate);
-  latestOnUpdateRef.current = onBlueprintUpdate;
-
-  const hasUser = Boolean(user);
-  useEffect(() => {
-    if (!hasUser) {
-      setRepoExists(null);
-      return;
-    }
-
-    let isMounted = true;
-    async function checkRepo() {
-      setCheckingRepo(true);
-      try {
-        const currentBlueprint = latestBlueprintRef.current;
-        const BASE_URL = import.meta.env.VITE_API_URL ?? "";
-        const response = await fetch(
-          `${BASE_URL}/api/blueprint/check-github-repo`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...getAuthHeaders(),
-            },
-            body: JSON.stringify({
-              githubUrl: currentBlueprint.githubUrl,
-              appName: currentBlueprint.appName,
-              id: blueprintId,
-            }),
-          },
-        );
-        if (!response.ok) throw new Error("Check failed");
-        const data = await response.json();
-        if (isMounted) {
-          setRepoExists(data.exists);
-          if (
-            data.exists &&
-            data.repoUrl &&
-            currentBlueprint.githubUrl !== data.repoUrl
-          ) {
-            if (latestOnUpdateRef.current) {
-              latestOnUpdateRef.current({ ...currentBlueprint, githubUrl: data.repoUrl });
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Error checking github repo existence:", err);
-        if (isMounted) {
-          setRepoExists(null);
-        }
-      } finally {
-        if (isMounted) {
-          setCheckingRepo(false);
-        }
-      }
-    }
-
-    checkRepo();
-    return () => {
-      isMounted = false;
-    };
-  }, [blueprintId, blueprint.githubUrl, blueprint.appName, hasUser]);
-
-  const hasRepo = blueprint.githubUrl && repoExists !== false;
-
-  async function handleDownload() {
-    setDownloading(true);
-    setDownloadError(null);
+  /** Fetches the project as a ZIP file. Putting it together takes the server a moment. */
+  async function download(mode: "full" | "agent") {
+    const notice = toast("Preparing your download…", "progress");
     try {
-      const BASE_URL = import.meta.env.VITE_API_URL ?? "";
-      const url = blueprintId
-        ? `${BASE_URL}/api/blueprint/export?id=${blueprintId}`
-        : `${BASE_URL}/api/blueprint/export`;
-
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          ...(blueprintId ? {} : { "Content-Type": "application/json" }),
-          ...getAuthHeaders(),
-        },
-        body: blueprintId ? undefined : JSON.stringify(blueprint),
-      });
-
-      if (!response.ok) throw new Error("Export failed");
-
-      const blob = await response.blob();
-      const downloadUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = downloadUrl;
-      a.download = `${blueprint.appName.toLowerCase().replace(/\s+/g, "-")}-scaffold.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(downloadUrl);
-      toast("Scaffold ZIP downloaded", "success");
-    } catch {
-      setDownloadError("Download failed. Try again.");
-      toast("Export failed — try again", "error");
+      await downloadBlueprintZip(blueprintId ?? undefined, blueprint, mode);
+      toast("Your download has started", "success");
+    } catch (error) {
+      toast(messageOf(error), "error");
     } finally {
-      setDownloading(false);
-    }
-  }
-
-  async function handleGithubExport() {
-    if (!user) {
-      toast(
-        "Please log in and connect your GitHub account to export repositories.",
-        "error",
-      );
-      return;
-    }
-    if (!user.githubLinked) {
-      toast(
-        "Please connect your GitHub account before exporting repositories.",
-        "error",
-      );
-      return;
-    }
-    setExportingGithub(true);
-    try {
-      const BASE_URL = import.meta.env.VITE_API_URL ?? "";
-      const response = await fetch(`${BASE_URL}/api/blueprint/export-github`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify({ blueprint, id: blueprintId }),
-      });
-
-      let data: any = {};
-      try {
-        data = await response.json();
-      } catch (e) {
-        // Fallback for non-JSON error pages (like 502 Bad Gateway)
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          data.error || `GitHub export failed (Status: ${response.status})`,
-        );
-      }
-
-      if (data.success && data.repoUrl) {
-        toast(
-          data.message || "Successfully exported blueprint to GitHub!",
-          "success",
-        );
-        window.open(data.repoUrl, "_blank", "noopener,noreferrer");
-        if (onBlueprintUpdate) {
-          onBlueprintUpdate({ ...blueprint, githubUrl: data.repoUrl });
-        }
-        setRepoExists(true);
-      } else {
-        throw new Error("Invalid response");
-      }
-    } catch (err) {
-      toast(
-        err instanceof Error ? err.message : "GitHub export failed — try again",
-        "error",
-      );
-    } finally {
-      setExportingGithub(false);
+      dismiss(notice);
     }
   }
 
@@ -314,11 +203,12 @@ export function BlueprintOutput({
 
     setRegenerating(true);
     setRegenStreaming(true);
+    setRegenError(null);
     setRegenProgress(0);
     setRegenPartial({});
     setRegenAgentEvents([]);
 
-    let gotComplete = false;
+    let gotSaved = false;
     let resultBlueprint: Blueprint | null = null;
 
     try {
@@ -345,6 +235,16 @@ export function BlueprintOutput({
             ]);
             break;
           }
+          case "status": {
+            const { message } = event.data as { message?: string };
+            if (message) {
+              setRegenAgentEvents((prev) => [
+                ...prev,
+                { agent: "pm", status: "thinking", log: message, timestamp: new Date().toLocaleTimeString() },
+              ]);
+            }
+            break;
+          }
           case "section": {
             const data = event.data as { key: string; value: unknown };
             setRegenPartial((prev) => ({ ...prev, [data.key]: data.value }));
@@ -352,11 +252,11 @@ export function BlueprintOutput({
           }
           case "complete": {
             resultBlueprint = event.data as Blueprint;
-            gotComplete = true;
             setRegenProgress(95);
             break;
           }
           case "saved": {
+            gotSaved = true;
             setRegenProgress(100);
             break;
           }
@@ -369,24 +269,24 @@ export function BlueprintOutput({
         }
       }
 
-      if (!controller.signal.aborted && gotComplete && resultBlueprint) {
+      if (!controller.signal.aborted) {
+        // A dropped connection can end the stream without an error event.
+        if (!resultBlueprint || !gotSaved) throw new Error(REGENERATION_INTERRUPTED);
         const withModel: Blueprint = {
           ...resultBlueprint,
           ...(resultBlueprint.modelUsed ? {} : { modelUsed: selectedModel }),
-          ...(blueprint.githubUrl ? { githubUrl: blueprint.githubUrl } : {}),
+          ...(repository && { githubUrl: repository }),
         };
         toast("Blueprint regenerated successfully!", "success");
-        codegen.clearFiles();
         if (onBlueprintUpdate) {
           onBlueprintUpdate(withModel);
         }
       }
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") return;
-      toast(
-        (err as Error).message || "Regeneration failed — try again",
-        "error",
-      );
+      if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
+      // Stays on the page: this can take minutes, so a toast is easily missed.
+      const message = err instanceof TypeError ? REGENERATION_INTERRUPTED : (err as Error).message;
+      setRegenError(message || "Regeneration failed. Try again.");
     } finally {
       setRegenerating(false);
       setRegenStreaming(false);
@@ -408,7 +308,12 @@ export function BlueprintOutput({
       .writeText(url)
       .then(() => {
         setCopied(true);
-        toast("Share link copied to clipboard", "success");
+        toast(
+          isOwner && !publicState
+            ? "Link copied. Only you can open it while the project is private."
+            : "Link copied",
+          "success",
+        );
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
       })
@@ -421,7 +326,7 @@ export function BlueprintOutput({
     if (!blueprintId || forking) return;
     if (!user) {
       toast("Sign in to fork blueprints into your workspace.", "info");
-      navigate("/auth");
+      navigate("/login", { state: { from: `/blueprint/${blueprintId}` } });
       return;
     }
     setForking(true);
@@ -430,22 +335,21 @@ export function BlueprintOutput({
       toast("Forked into your workspace", "success");
       navigate(`/blueprint/${res.id}`);
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Failed to fork blueprint", "error");
+      toast(messageOf(err), "error");
     } finally {
       setForking(false);
     }
   }
 
-  function handleToggleVisibility() {
-    if (!blueprintId || !user) return;
-    const next = !publicState;
+  function chooseVisibility(next: boolean) {
+    if (!blueprintId || !user || next === publicState) return;
     visibility.mutate(next, {
       onSuccess: () => {
         setPublicState(next);
         toast(
           next
-            ? "Blueprint is now public in Gallery"
-            : "Blueprint is now private",
+            ? "The project is now public and listed in the gallery"
+            : "The project is now private",
           "success",
         );
       },
@@ -453,10 +357,8 @@ export function BlueprintOutput({
     });
   }
 
-  const modelLabel = effectiveModel
-    ? AVAILABLE_MODELS.find((m) => m.id === effectiveModel)?.label ||
-      effectiveModel
-    : null;
+  const model = AVAILABLE_MODELS.find((m) => m.id === effectiveModel);
+  const modelLabel = model?.provider === "auto" ? null : model?.label || effectiveModel;
 
   if (regenStreaming) {
     return (
@@ -474,360 +376,263 @@ export function BlueprintOutput({
     );
   }
 
+  const summary = [
+    blueprint.description?.trim().replace(/([\p{L}\p{N})])$/u, "$1."),
+    blueprint.targetUsers && `For ${blueprint.targetUsers.replace(/\.$/, "")}.`,
+  ].filter(Boolean).join(" ");
+  const projectActions: DropdownItem[] = [
+    ...(isPhone && blueprintId
+      ? [{ label: "Copy share link", icon: <Link2 size={16} />, onClick: handleShare }]
+      : []),
+    ...(idea && !isOwner
+      ? [
+          {
+            label: "Start from this idea",
+            icon: <Lightbulb size={16} />,
+            onClick: () => navigate(`/create?idea=${encodeURIComponent(idea)}`),
+          },
+        ]
+      : []),
+    {
+      label: "Download project",
+      icon: <Download size={16} />,
+      onClick: () => void download("full"),
+    },
+    ...(isOwner
+      ? [
+          {
+            label: repository ? "Update on GitHub" : "Export to GitHub",
+            icon: <Github size={16} />,
+            onClick: () => onDeploy?.("github"),
+            disabled: !onDeploy,
+          },
+          ...(repository
+            ? [
+                {
+                  label: "View on GitHub",
+                  icon: <Github size={16} />,
+                  onClick: () => window.open(repository, "_blank", "noopener,noreferrer"),
+                },
+              ]
+            : []),
+        ]
+      : []),
+    {
+      label: "Verify in Build Coach",
+      icon: <ShieldCheck size={16} />,
+      onClick: () =>
+        verifyBlueprintInBuildCoach({ blueprint, blueprintId, isPublic: publicState, onToast: toast }),
+      separated: true,
+    },
+    {
+      label: "Export for AI agent",
+      icon: <Terminal size={16} />,
+      onClick: () => void download("agent"),
+    },
+    {
+      label: "Copy Blueprint JSON",
+      icon: <Copy size={16} />,
+      onClick: () => void copyBlueprintJson(blueprint, blueprintId, toast),
+    },
+    {
+      label: "Download blueprint.json",
+      icon: <FileJson size={16} />,
+      onClick: () => downloadBlueprintJsonFile(blueprint, blueprintId, toast),
+    },
+    ...(isOwner && blueprintId
+      ? [
+          {
+            label: regenerating ? "Regenerating…" : "Regenerate blueprint",
+            icon: <RefreshCw size={16} />,
+            onClick: handleRegenerate,
+            disabled: regenerating,
+            separated: true,
+          },
+          { label: "Version history", icon: <Clock size={16} />, onClick: () => setHistoryOpen(true) },
+        ]
+      : []),
+    { label: "New project", icon: <Plus size={16} />, onClick: onReset, separated: true },
+  ];
+
   return (
-    <div ref={scrollRef} className="blueprint-scroll flex-1 min-h-0 overflow-y-auto custom-scrollbar relative">
-      {/* Studio stage — blueprint grid + top accent glow, quiet */}
-      <div className="absolute inset-0 pointer-events-none" aria-hidden>
-        <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage:
-              "linear-gradient(rgba(124,124,244,0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(124,124,244,0.04) 1px, transparent 1px)",
-            backgroundSize: "44px 44px",
-            maskImage:
-              "radial-gradient(ellipse 85% 55% at 50% 0%, black 15%, transparent 80%)",
-            WebkitMaskImage:
-              "radial-gradient(ellipse 85% 55% at 50% 0%, black 15%, transparent 80%)",
-          }}
-        />
-        <div
-          className="absolute top-[-220px] left-1/2 -translate-x-1/2 w-[720px] h-[420px]"
-          style={{
-            background:
-              "radial-gradient(closest-side, rgba(124,124,244,0.10), transparent 72%)",
-            filter: "blur(18px)",
-          }}
-        />
-      </div>
-      <section
-        ref={sectionRef}
-        className="blueprint-stage px-4 sm:px-6 mx-auto relative"
-        aria-labelledby="blueprint-title"
-      >
-        <div className="flex flex-col gap-4 sm:gap-6 py-5 sm:py-8">
+    <>
+      <div ref={scrollRef} className="blueprint-scroll flex-1 min-h-0 overflow-y-auto custom-scrollbar relative">
+        <section className="blueprint-stage" aria-labelledby="blueprint-title">
           <header className="blueprint-heading">
-            <p className="eyebrow">PROJECT BLUEPRINT</p>
-            <h1 id="blueprint-title">{blueprint.appName}</h1>
-            <p>{blueprint.description}</p>
-            <div className="blueprint-facts">
-              <span>
-                {blueprint.schema?.length ?? 0} {(blueprint.schema?.length ?? 0) === 1 ? "table" : "tables"}
-              </span>
-              <span>
-                {blueprint.endpoints?.length ?? 0} {(blueprint.endpoints?.length ?? 0) === 1 ? "endpoint" : "endpoints"}
-              </span>
-              <span>
-                {blueprint.screens?.length ?? 0} {(blueprint.screens?.length ?? 0) === 1 ? "screen" : "screens"}
-              </span>
-              <span
-                className={`bp-meta--complexity-${
-                  (blueprint.complexity || "medium").toLowerCase().includes("low")
-                    ? "low"
-                    : (blueprint.complexity || "").toLowerCase().includes("high")
-                      ? "high"
-                      : "medium"
-                }`}
-              >
-                {blueprint.complexity} complexity
-              </span>
-              <button
-                type="button"
-                onClick={() => setActiveTab("health")}
-                className="blueprint-fact-pill hover:border-accent/45 hover:text-white transition-colors"
-                title="View blueprint consistency & traceability"
-              >
-                {consistencyReport.healthScore}% health
-              </button>
+            <div className="blueprint-heading__title">
+              <h1 id="blueprint-title">{blueprint.appName}</h1>
+              {blueprintId && isOwner && (
+                <Dropdown
+                  align="left"
+                  header="Who can open this project"
+                  trigger={
+                    <button
+                      type="button"
+                      className="blueprint-visibility"
+                      disabled={visibility.isPending}
+                      aria-label={`Visibility: ${publicState ? "public" : "private"}`}
+                    >
+                      {publicState ? <Globe size={14} aria-hidden /> : <Lock size={14} aria-hidden />}
+                      {publicState ? "Public" : "Private"}
+                      <ChevronDown size={14} aria-hidden />
+                    </button>
+                  }
+                  items={[
+                    {
+                      label: "Only you",
+                      icon: publicState ? <Lock size={16} /> : <Check size={16} />,
+                      onClick: () => chooseVisibility(false),
+                    },
+                    {
+                      label: "Everyone, and it is listed in the gallery",
+                      icon: publicState ? <Check size={16} /> : <Globe size={16} />,
+                      onClick: () => chooseVisibility(true),
+                    },
+                  ]}
+                />
+              )}
             </div>
-            <p className="blueprint-audience">
-              For {blueprint.targetUsers}
-              {modelLabel && <span> · Generated with {modelLabel}</span>}
-            </p>
+            <Summary text={summary} />
+            <div className="blueprint-actions" role="group" aria-label="Project">
+              {blueprintId && isOwner && (
+                <>
+                  <Link className="ui-button ui-button--primary" to={`/agent/${blueprintId}`}>
+                    Open workspace
+                  </Link>
+                  <Button
+                    icon={isPhone ? undefined : <Code2 size={16} aria-hidden />}
+                    disabled={codegen.status === "running" || codegen.status === "checking"}
+                    onClick={() => codegen.generate(effectiveModel)}
+                  >
+                    {codegen.status === "running" ? "Generating…" : "Generate app code"}
+                  </Button>
+                </>
+              )}
+              {blueprintId && !isOwner && (
+                <>
+                  <Button
+                    variant="primary"
+                    icon={<GitBranch size={16} aria-hidden />}
+                    disabled={forking}
+                    onClick={handleFork}
+                  >
+                    {forking ? "Forking…" : "Fork this blueprint"}
+                  </Button>
+                  <a
+                    className="ui-button ui-button--secondary"
+                    href={`/preview/${blueprintId}`}
+                    target="_blank"
+                    rel="noopener"
+                  >
+                    <Eye size={16} aria-hidden /> Try the app
+                  </a>
+                </>
+              )}
+              {blueprintId && !isPhone && (
+                <Button icon={copied ? <Check size={16} aria-hidden /> : <Link2 size={16} aria-hidden />} onClick={handleShare}>
+                  {copied ? "Copied" : "Copy link"}
+                </Button>
+              )}
+              <Dropdown
+                header={modelLabel ? `Planned with ${modelLabel}` : undefined}
+                trigger={
+                  <Button className="blueprint-actions__more" aria-label="Project actions" title="Project actions">
+                    <MoreHorizontal size={18} aria-hidden />
+                  </Button>
+                }
+                items={projectActions}
+              />
+            </div>
           </header>
 
-          <div
-            className="bp-actions"
-            role="toolbar"
-            aria-label="Blueprint actions"
-          >
-            {blueprintId && isOwner && (
-              <Link
-                className="ui-button ui-button--primary"
-                to={`/agent/${blueprintId}`}
-              >
-                Open workspace
-              </Link>
-            )}
-            {blueprintId && isOwner && (
-              <button
-                type="button"
-                className="bp-action bp-action--accent"
-                disabled={codegen.isGenerating}
-                onClick={() => {
-                  void codegen.generateCode(blueprintId, effectiveModel).then((ok) => {
-                    if (ok) {
-                      toast("Application code generated — open workspace to review", "success");
-                    } else if (codegen.progress.error) {
-                      toast(codegen.progress.error, "error");
-                    }
-                  }).catch((err: unknown) => {
-                    toast(err instanceof Error ? err.message : "Code generation failed", "error");
-                  });
-                }}
-                aria-label="Generate application code"
-              >
-                <Code2 size={15} />{" "}
-                <span className="truncate max-w-[200px]">
-                  {codegen.isGenerating
-                    ? (codegen.progress.currentFilePath || "Generating code…")
-                    : "Generate app code"}
-                </span>
-              </button>
-            )}
-            {blueprintId && !isOwner && (
-              <button
-                type="button"
-                className="bp-action bp-action--accent"
-                disabled={forking}
-                onClick={handleFork}
-                aria-label="Fork this blueprint"
-              >
-                <GitBranch size={15} /> {forking ? "Forking…" : "Fork this blueprint"}
-              </button>
-            )}
-            {blueprintId && (
-              <button
-                type="button"
-                onClick={handleShare}
-                className={`bp-action ${copied ? "bp-action--success" : "bp-action--accent"}`}
-                aria-label={copied ? "Link copied" : "Copy share link"}
-              >
-                {copied ? <Check size={15} /> : <Link2 size={15} />}{" "}
-                {copied ? "Copied" : "Share link"}
-              </button>
-            )}
-            {blueprintId && isOwner && (
-              <button
-                type="button"
-                className={`bp-action ${publicState ? "bp-action--visibility-public" : "bp-action--visibility-private"}`}
-                onClick={handleToggleVisibility}
-                disabled={visibility.isPending}
-                aria-pressed={publicState}
-                aria-label={
-                  publicState
-                    ? "Make blueprint private"
-                    : "Make blueprint public"
-                }
-              >
-                {publicState ? <Globe size={15} /> : <Lock size={15} />}{" "}
-                {publicState ? "Public" : "Private"}
-              </button>
-            )}
-            <button
-              type="button"
-              className="bp-action bp-action--mint"
-              onClick={() =>
-                verifyBlueprintInBuildCoach({
-                  blueprint,
-                  blueprintId,
-                  isPublic: publicState,
-                  onToast: toast,
-                })
-              }
-              aria-label="Verify in Build Coach"
-            >
-              <ShieldCheck size={15} /> Verify in Build Coach
-            </button>
-            <Dropdown
-              trigger={
-                <button type="button" className="bp-action bp-action--ghost">
-                  Project actions
-                  <ChevronDown size={16} aria-hidden="true" />
-                </button>
-              }
-              items={
-                [
-                  {
-                    label: downloading
-                      ? "Preparing download…"
-                      : "Download project",
-                    icon: <Download size={15} />,
-                    onClick: handleDownload,
-                    disabled: downloading,
-                  },
-                  {
-                    label: "Copy Blueprint JSON",
-                    icon: <Copy size={15} />,
-                    onClick: () => {
-                      void copyBlueprintJson(blueprint, blueprintId, toast);
-                    },
-                  },
-                  {
-                    label: "Download blueprint.json",
-                    icon: <FileJson size={15} />,
-                    onClick: () =>
-                      downloadBlueprintJsonFile(blueprint, blueprintId, toast),
-                  },
-                  {
-                    label: "Export for AI agent",
-                    icon: <Terminal size={15} />,
-                    onClick: () => {
-                      void downloadAgentExportZip(blueprintId ?? undefined, blueprint)
-                        .then(() => toast("Agent kit ZIP downloaded", "success"))
-                        .catch((err: unknown) =>
-                          toast(err instanceof Error ? err.message : "Agent export failed", "error"),
-                        );
-                    },
-                    disabled: downloading,
-                  },
-                  ...(isOwner
-                    ? [
-                        {
-                          label: exportingGithub
-                            ? "Exporting…"
-                            : checkingRepo
-                              ? "Checking repository…"
-                              : hasRepo
-                                ? "Update on GitHub"
-                                : "Export to GitHub",
-                          icon: <Github size={15} />,
-                          onClick: handleGithubExport,
-                          disabled: exportingGithub || checkingRepo,
-                        },
-                        ...(hasRepo
-                          ? [
-                              {
-                                label: "View on GitHub",
-                                icon: <Github size={15} />,
-                                onClick: () =>
-                                  window.open(
-                                    blueprint.githubUrl,
-                                    "_blank",
-                                    "noopener,noreferrer",
-                                  ),
-                              },
-                            ]
-                          : []),
-                        ...(blueprintId
-                          ? [
-                              {
-                                label: regenerating
-                                  ? "Regenerating…"
-                                  : "Regenerate blueprint",
-                                icon: <RefreshCw size={15} />,
-                                onClick: handleRegenerate,
-                                disabled: regenerating,
-                              },
-                              {
-                                label: "Version history",
-                                icon: <Clock size={15} />,
-                                onClick: () => setHistoryOpen(true),
-                              },
-                            ]
-                          : []),
-                      ]
-                    : []),
-                  {
-                    label: "New project",
-                    icon: <Plus size={15} />,
-                    onClick: onReset,
-                  },
-                ] satisfies DropdownItem[]
-              }
-            />
-          </div>
-        </div>
+          {isOwner && <CodegenStatus />}
 
-        {downloadError && (
-          <p
-            className="text-xs mb-4 font-sans"
-            style={{ color: "var(--color-danger)" }}
-            role="alert"
-          >
-            {downloadError}
-          </p>
-        )}
-
-        {visibility.isError && (
-          <p
-            className="text-xs mb-4 font-sans"
-            style={{ color: "var(--color-danger)" }}
-            role="alert"
-          >
-            Could not update visibility. Try again.
-          </p>
-        )}
-
-        <div ref={tabsAnchorRef} aria-hidden="true" />
-        <div className="tab-bar-sticky">
-          <TabBar
-            activeTab={activeTab}
-            onChange={setActiveTab}
-            counts={{
-              features: blueprint.features?.core?.length || 0,
-              plan: (blueprint.tasks?.length || 0) + (blueprint.userStories?.length || 0),
-              schema: blueprint.schema?.length || 0,
-              api: blueprint.endpoints?.length || 0,
-              health: consistencyReport.issues.length || 0,
-              ui: blueprint.screens?.length || 0,
-            }}
-          />
-        </div>
-
-        <div
-          id="blueprint-content"
-          role="tabpanel"
-          aria-labelledby={`blueprint-tab-${activeTab}`}
-          className="blueprint-content"
-        >
-          <div key={activeTab} className="blueprint-panel">
-              {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
-              {activeTab === "plan" && <PlanPanel blueprint={blueprint} />}
-              {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
-              {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
-              {activeTab === "security" && <SecurityPanel blueprint={blueprint} />}
-              {activeTab === "health" && <HealthPanel blueprint={blueprint} onSelectTab={setActiveTab} />}
-              {activeTab === "ui" && <UiPanel blueprint={blueprint} />}
-              {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
-              {activeTab === "diagrams" && (
-                <Suspense
-                  fallback={<p className="p-8 text-zinc-400">Loading diagrams…</p>}
-                >
-                  <DiagramsPanel blueprint={blueprint} />
-                </Suspense>
-              )}
-
-              {activeTab === "effort" && <EffortPanel blueprint={blueprint} />}
+          {regenError && (
+            <div ref={showRegenError}>
+              <ErrorBanner
+                message={regenError}
+                onRetry={handleRegenerate}
+                onDismiss={() => setRegenError(null)}
+              />
             </div>
-        </div>
-        {refinement && isOwner && (
-          <RefinementChat
-            anchorRef={sectionRef}
-            blueprint={blueprint}
-            layoutSyncKey={refinement.sidebarOpen}
-            messages={refinement.messages}
-            isRefining={refinement.isRefining}
-            progress={refinement.progress}
-            onSend={refinement.onSend}
-            onClear={refinement.onClear}
-            onStop={refinement.onStop}
-          />
-        )}
-        {blueprintId && isOwner && historyMounted && (
-          <Suspense fallback={null}>
-            <BlueprintHistoryModal
-              isOpen={historyOpen}
-              onClose={() => setHistoryOpen(false)}
-              blueprintId={blueprintId}
-              currentBlueprint={blueprint}
-              onRestored={(restored) => {
-                onBlueprintUpdate?.(restored);
-                toast("Blueprint restored to selected version", "success");
+          )}
+
+          {visibility.isError && (
+            <p
+              className="text-xs mb-4 font-sans"
+              style={{ color: "var(--color-danger)" }}
+              role="alert"
+            >
+              Could not update visibility. Try again.
+            </p>
+          )}
+
+          <div ref={tabsAnchorRef} aria-hidden="true" />
+          <div className="tab-bar-sticky">
+            <TabBar
+              activeTab={activeTab}
+              onChange={setActiveTab}
+              counts={{
+                features: Object.values(blueprint.features || {}).reduce((sum, items) => sum + items.length, 0),
+                plan: plan.tasks.length + plan.stories.length,
+                schema: blueprint.schema?.length || 0,
+                api: blueprint.endpoints?.length || 0,
+                health: consistencyReport.issues.length || 0,
+                ui: blueprint.screens?.length || 0,
               }}
             />
-          </Suspense>
-        )}
-      </section>
-    </div>
+          </div>
+
+          <div
+            id="blueprint-content"
+            role="tabpanel"
+            aria-labelledby={`blueprint-tab-${activeTab}`}
+            className="blueprint-content"
+          >
+            {/* On screen the tab says it already; this is for people who move by headings. */}
+            <h2 className="sr-only">{TABS.find(({ id }) => id === activeTab)?.label}</h2>
+            <div key={activeTab} className="blueprint-panel">
+                {activeTab === "features" && <FeaturesPanel blueprint={blueprint} />}
+                {activeTab === "plan" && (
+                  <PlanPanel
+                    blueprint={blueprint}
+                    onRegenerate={isOwner && blueprintId ? handleRegenerate : undefined}
+                  />
+                )}
+                {activeTab === "schema" && <SchemaPanel blueprint={blueprint} />}
+                {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
+                {activeTab === "security" && <SecurityPanel blueprint={blueprint} />}
+                {activeTab === "health" && <HealthPanel blueprint={blueprint} onSelectTab={setActiveTab} />}
+                {activeTab === "ui" && <UiPanel blueprint={blueprint} blueprintId={blueprintId} />}
+                {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
+                {activeTab === "diagrams" && (
+                  <Suspense
+                    fallback={<p className="p-8 text-zinc-400">Loading diagrams…</p>}
+                  >
+                    <DiagramsPanel blueprint={blueprint} />
+                  </Suspense>
+                )}
+
+                {activeTab === "effort" && <EffortPanel blueprint={blueprint} />}
+              </div>
+          </div>
+          {blueprintId && isOwner && historyMounted && (
+            <Suspense fallback={null}>
+              <BlueprintHistoryModal
+                isOpen={historyOpen}
+                onClose={() => setHistoryOpen(false)}
+                blueprintId={blueprintId}
+                currentBlueprint={blueprint}
+                onRestored={(restored) => {
+                  onBlueprintUpdate?.(restored);
+                  toast("Blueprint restored to selected version", "success");
+                }}
+              />
+            </Suspense>
+          )}
+        </section>
+      </div>
+      {refinement && isOwner && <RefinementChat blueprint={blueprint} {...refinement} />}
+    </>
   );
 }

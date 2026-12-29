@@ -3,12 +3,26 @@ import path from "path";
 import os from "os";
 import { randomUUID, createHash } from "crypto";
 import { Client } from "pg";
+import { databaseJson } from "../databaseJson";
 import { getAgentPool } from "../db";
+import type { FinishedPart } from "../codegen/builder";
+import type { Written } from "../codegen/project";
 import type { AgentState } from "./engine";
 
 const directory = () =>
   process.env.AGENT_RUN_DIRECTORY ||
   path.resolve(__dirname, "../../../data/agent-runs");
+/** What a generation leaves behind, so that a later one can go on from there. */
+export interface SavedBuild {
+  /** Says which version of the blueprint the parts belong to. */
+  fingerprint: string;
+  /** Whether something is still missing. */
+  open: boolean;
+  /** Whether finished files went straight into the project, or all of them wait for a review. */
+  direct?: boolean;
+  parts: Record<string, FinishedPart>;
+  written: Written;
+}
 export interface AgentRun {
   id: string;
   userId: string;
@@ -16,8 +30,11 @@ export interface AgentRun {
   prompt: string;
   status: "running" | "completed" | "failed" | "cancelled";
   cancelRequested?: boolean;
+  /** Missing in runs from before December 2026. */
+  startedAt?: string;
   updatedAt: string;
   state?: AgentState;
+  build?: SavedBuild;
   result?: unknown;
   error?: string;
   events: Array<{ sequence: number; event: string; data: unknown }>;
@@ -33,9 +50,17 @@ export function newRun(
     blueprintId,
     prompt,
     status: "running",
+    startedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     events: [],
   };
+}
+/** Adds an event to the run's own log, which keeps the newest 500, and returns its number. */
+export function recordEvent(run: AgentRun, event: string, data: unknown): number {
+  const sequence = (run.events.at(-1)?.sequence ?? 0) + 1;
+  run.events.push({ sequence, event, data });
+  if (run.events.length > 500) run.events.splice(0, run.events.length - 500);
+  return sequence;
 }
 let tableReady: Promise<void> | undefined;
 async function database() {
@@ -83,10 +108,11 @@ export async function saveRun(run: AgentRun): Promise<void> {
   const pool = await database();
   if (pool) {
     await pool.query(
-      `INSERT INTO agent_runs(id,user_id,blueprint_id,payload) VALUES($1,$2,$3,$4)
+      `INSERT INTO agent_runs(id,user_id,blueprint_id,payload) SELECT $1,$2,$3,$4::jsonb
+      WHERE EXISTS (SELECT 1 FROM blueprints WHERE id=$3 AND user_id=$2)
       ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload, updated_at=now()
       WHERE agent_runs.user_id=EXCLUDED.user_id AND agent_runs.blueprint_id=EXCLUDED.blueprint_id`,
-      [run.id, run.userId, run.blueprintId, JSON.stringify(run)],
+      [run.id, run.userId, run.blueprintId, databaseJson(run)],
     );
     return;
   }
@@ -164,22 +190,8 @@ export async function requestCancellation(id: string): Promise<void> {
     mode: 0o600,
   });
 }
-export async function listRuns(
-  userId: string,
-  blueprintId: string,
-): Promise<AgentRun[]> {
-  const pool = await database();
-  if (pool)
-    return (
-      await pool.query(
-        "SELECT payload,cancel_requested,updated_at FROM agent_runs WHERE user_id=$1 AND blueprint_id=$2 ORDER BY updated_at DESC LIMIT 20",
-        [userId, blueprintId],
-      )
-    ).rows.map((row) => ({
-      ...row.payload,
-      updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : row.payload.updatedAt,
-      cancelRequested: row.cancel_requested,
-    }));
+/** Every run of a person, or of one of their projects, that is kept in files, the newest first. */
+async function savedRuns(userId: string, blueprintId?: string): Promise<AgentRun[]> {
   const names = await fs.readdir(directory()).catch(() => [] as string[]);
   const runs = await Promise.all(
     names
@@ -188,11 +200,79 @@ export async function listRuns(
   );
   return runs
     .filter((run): run is AgentRun =>
-      Boolean(run && run.userId === userId && run.blueprintId === blueprintId),
+      Boolean(run && run.userId === userId && (!blueprintId || run.blueprintId === blueprintId)),
     )
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 20);
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
+/** Removes the runs that are kept in files. Those in PostgreSQL go together with the project or the account. */
+export async function deleteRunFiles(userId: string, blueprintId?: string): Promise<void> {
+  if (await getAgentPool()) return;
+  for (const { id } of await savedRuns(userId, blueprintId))
+    for (const kind of [".json", ".cancel"]) await fs.rm(path.join(directory(), id + kind), { force: true });
+}
+export interface RunSummary {
+  id: string;
+  prompt: string;
+  status: AgentRun["status"];
+  updatedAt: string;
+  error?: string;
+  resumable: boolean;
+  /** It left changes that someone can still review. */
+  reviewable: boolean;
+}
+/** The newest runs without their files, events and checkpoints, which can be megabytes each. */
+export async function listRuns(
+  userId: string,
+  blueprintId: string,
+): Promise<RunSummary[]> {
+  const pool = await database();
+  if (pool)
+    return (
+      await pool.query(
+        `SELECT id, updated_at, payload->>'prompt' AS prompt, payload->>'status' AS status, payload->>'error' AS error,
+          (payload->'state') IS NOT NULL AS has_checkpoint,
+          COALESCE(payload->'result'->'stagedDiffs', '{}'::jsonb) NOT IN ('{}'::jsonb, 'null'::jsonb) AS has_changes
+        FROM agent_runs WHERE user_id=$1 AND blueprint_id=$2 ORDER BY updated_at DESC LIMIT 20`,
+        [userId, blueprintId],
+      )
+    ).rows.map((row) => ({
+      id: row.id,
+      prompt: row.prompt,
+      status: row.status,
+      updatedAt: new Date(row.updated_at).toISOString(),
+      error: row.error ?? undefined,
+      resumable: row.has_checkpoint && row.status !== "completed",
+      reviewable: row.has_changes && row.status === "completed",
+    }));
+  return (await savedRuns(userId, blueprintId))
+    .slice(0, 20)
+    .map(({ id, prompt, status, updatedAt, error, state, result }) => ({
+      id, prompt, status, updatedAt, error,
+      resumable: Boolean(state && status !== "completed"),
+      reviewable: status === "completed" && Object.keys((result as { stagedDiffs?: object } | undefined)?.stagedDiffs ?? {}).length > 0,
+    }));
+}
+
+/** What the newest generation of this project left behind. */
+export async function latestBuild(userId: string, blueprintId: string): Promise<SavedBuild | undefined> {
+  const pool = await database();
+  if (pool)
+    return (
+      await pool.query(
+        `SELECT payload->'build' AS build FROM agent_runs
+        WHERE user_id=$1 AND blueprint_id=$2 AND jsonb_typeof(payload->'build')='object'
+        ORDER BY updated_at DESC LIMIT 1`,
+        [userId, blueprintId],
+      )
+    ).rows[0]?.build;
+  return (await savedRuns(userId, blueprintId)).find((run) => run.build)?.build;
+}
+
+const workspaceBusy = () =>
+  Object.assign(
+    new Error("Another run is active on this project. Wait for it to finish, or stop it first."),
+    { status: 409 },
+  );
 
 /** Same-volume process lock. Multi-host deployments must use a shared job service. */
 export async function acquireWorkspace(
@@ -210,9 +290,7 @@ export async function acquireWorkspace(
         [blueprintId],
       );
       if (!result.rows[0].acquired)
-        throw Object.assign(new Error("A workspace run is active"), {
-          status: 409,
-        });
+        throw workspaceBusy();
     } catch (error) {
       await client.end();
       throw error;
@@ -236,13 +314,6 @@ export async function acquireWorkspace(
     directory(),
     createHash("sha256").update(blueprintId).digest("hex") + ".lock",
   );
-  const busy = () =>
-    Object.assign(
-      new Error(
-        "A workspace run is active or requires recovery after interruption.",
-      ),
-      { status: 409 },
-    );
   let handle;
   try {
     handle = await fs.open(lock, "wx", 0o600);
@@ -253,7 +324,7 @@ export async function acquireWorkspace(
     try {
       recovery = await fs.open(lock + ".recovery", "wx", 0o600);
     } catch (error: any) {
-      if (error.code === "EEXIST") throw busy();
+      if (error.code === "EEXIST") throw workspaceBusy();
       throw error;
     }
     try {
@@ -261,25 +332,25 @@ export async function acquireWorkspace(
       try {
         owner = JSON.parse(await fs.readFile(lock, "utf8"));
       } catch {
-        throw busy();
+        throw workspaceBusy();
       }
       if (
         owner.hostname !== os.hostname() ||
         !Number.isSafeInteger(owner.pid) ||
         owner.pid <= 0
       )
-        throw busy();
+        throw workspaceBusy();
       try {
         process.kill(owner.pid, 0);
-        throw busy();
+        throw workspaceBusy();
       } catch (error: any) {
-        if (error.code !== "ESRCH") throw busy();
+        if (error.code !== "ESRCH") throw workspaceBusy();
       }
       await fs.unlink(lock);
       try {
         handle = await fs.open(lock, "wx", 0o600);
       } catch (error: any) {
-        if (error.code === "EEXIST") throw busy();
+        if (error.code === "EEXIST") throw workspaceBusy();
         throw error;
       }
     } finally {

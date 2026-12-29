@@ -1,9 +1,10 @@
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import crypto from 'crypto';
 import dns from 'dns';
 import fs from 'fs';
 import path from 'path';
 import type { Blueprint } from './types';
+import { databaseJson } from './databaseJson';
 import { coerceBlueprintInput } from './normalizeBlueprint';
 
 // Force Node to prefer IPv4 over IPv6. This MUST run before new Pool()
@@ -284,6 +285,22 @@ async function initDatabase(): Promise<void> {
             ) THEN
               ALTER TABLE chat_messages ADD COLUMN metadata JSONB;
             END IF;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_name = 'users' AND column_name = 'session_version'
+            ) THEN
+              ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0;
+            END IF;
+
+            IF NOT EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_name = 'users' AND column_name = 'email_verified'
+            ) THEN
+              ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT false;
+              -- Accounts without a password came from GitHub, with an address that GitHub had checked.
+              UPDATE users SET email_verified = true WHERE password NOT LIKE '$2%';
+            END IF;
           END $$;
         `);
 
@@ -461,6 +478,32 @@ function generateId(): string {
   return crypto.randomBytes(6).toString('base64url'); // 8 chars
 }
 
+/** Runs several changes so that all of them happen, or none. */
+async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** Removes what the agent keeps about a person, or about one of their projects. Its tables only exist once it was used. */
+async function deleteAgentRows(client: PoolClient, userId: string, blueprintId: string | null = null): Promise<void> {
+  const { rows: [has] } = await client.query(`SELECT to_regclass('public.agent_jobs') IS NOT NULL AS jobs,
+    to_regclass('public.agent_admissions') IS NOT NULL AS admissions, to_regclass('public.agent_runs') IS NOT NULL AS runs`);
+  // The job that created a project only names it in its result.
+  if (has.jobs) await client.query(`DELETE FROM agent_jobs WHERE owner_id = $1 AND ($2::text IS NULL OR workspace_id = $2 OR result->>'id' = $2)`, [userId, blueprintId]);
+  if (has.runs) await client.query('DELETE FROM agent_runs WHERE user_id = $1 AND ($2::text IS NULL OR blueprint_id = $2)', [userId, blueprintId]);
+  if (has.admissions && !blueprintId) await client.query('DELETE FROM agent_admissions WHERE owner_id = $1', [userId]);
+}
+
 // ─── Exports ───────────────────────────────────────────────
 
 export interface SavedBlueprintRow {
@@ -470,13 +513,6 @@ export interface SavedBlueprintRow {
   createdAt: string;
   views: number;
   isPublic: boolean;
-}
-
-export interface SavedBlueprintMeta {
-  id: string;
-  idea: string;
-  createdAt: string;
-  views: number;
 }
 
 /** UTC calendar date — matches explicit date passed to Postgres usage rows */
@@ -509,35 +545,6 @@ export function assertWithinUsageLimit(count: number, model: string, limit: numb
       `Daily limit of ${limit} requests reached for model ${model}. Please try again tomorrow or use another model.`
     );
   }
-}
-
-export async function incrementUsage(userId: string, model: string): Promise<void> {
-  await ensureDb();
-  const date = usageDateUTC();
-
-  if (dbMode === 'fallback') {
-    await withLocalDbLock(() => {
-      const db = readLocalDb();
-      let usage = db.model_usage.find(
-        (u) => u.user_id === userId && u.model === model && u.date === date
-      );
-      if (!usage) {
-        db.model_usage.push({ user_id: userId, model, date, count: 1 });
-      } else {
-        usage.count += 1;
-      }
-      writeLocalDb(db);
-    });
-    return;
-  }
-
-  await pool.query(
-    `INSERT INTO model_usage (user_id, model, date, count)
-     VALUES ($1, $2, $3, 1)
-     ON CONFLICT (user_id, model, date)
-     DO UPDATE SET count = model_usage.count + 1`,
-    [userId, model, date]
-  );
 }
 
 /** Atomically reserve a daily usage slot (< limit) to prevent concurrent quota races. */
@@ -603,11 +610,6 @@ export async function releaseDailyUsageSlot(userId: string, model: string, reser
   );
 }
 
-/** @deprecated Prefer reserveDailyUsageSlot + releaseDailyUsageSlot */
-export async function checkAndIncrementUsage(userId: string, model: string, limit: number): Promise<void> {
-  await reserveDailyUsageSlot(userId, model, limit);
-}
-
 export async function saveBlueprint(
   idea: string,
   blueprint: Blueprint,
@@ -651,11 +653,12 @@ interface BlueprintRecord {
   isPublic: boolean;
 }
 
-function parseBlueprintJson(raw: string, id: string): Blueprint {
+/** The plan of a project from its stored text. */
+export function parseBlueprintJson(raw: string, id: string): Blueprint {
   try {
     const parsed = JSON.parse(raw);
     // Saved blueprints are already complete — normalize without regenerating scaffolds
-    return coerceBlueprintInput(parsed, { skipScaffoldRegen: true });
+    return coerceBlueprintInput(parsed);
   } catch {
     throw new Error(`Blueprint ${id} contains invalid JSON`);
   }
@@ -699,7 +702,9 @@ function canAccessBlueprint(record: BlueprintRecord, requestUserId: string): boo
   return record.userId === requestUserId || record.isPublic;
 }
 
-async function incrementBlueprintViews(id: string): Promise<void> {
+/** Counts that somebody else has opened a project. */
+export async function countVisit(id: string): Promise<void> {
+  await ensureDb();
   if (dbMode === 'fallback') {
     await withLocalDbLock(() => {
       const db = readLocalDb();
@@ -717,40 +722,10 @@ async function incrementBlueprintViews(id: string): Promise<void> {
 /** Load blueprint without ownership restrictions (used for sandbox preview rendering). Returns null if missing. */
 export async function getBlueprintAny(
   id: string
-): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint }) | null> {
+): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint; userId: string | null }) | null> {
   await ensureDb();
   const record = await fetchBlueprintRecord(id);
   if (!record) return null;
-
-  return {
-    id: record.id,
-    idea: record.idea,
-    blueprint: record.blueprint,
-    createdAt: record.createdAt,
-    views: record.views,
-    isPublic: record.isPublic,
-    parsedBlueprint: parseBlueprintJson(record.blueprint, id),
-  };
-}
-
-/** Load blueprint if the user owns it or it is marked public. Returns null if missing or forbidden. */
-export async function getBlueprintForUser(
-  id: string,
-  requestUserId: string,
-  options: { incrementViews?: boolean } = {}
-): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint; userId: string | null }) | null> {
-  await ensureDb();
-  const { incrementViews = true } = options;
-
-  const record = await fetchBlueprintRecord(id);
-  if (!record || !canAccessBlueprint(record, requestUserId)) {
-    return null;
-  }
-
-  if (incrementViews) {
-    await incrementBlueprintViews(id);
-    record.views += 1;
-  }
 
   return {
     id: record.id,
@@ -764,12 +739,38 @@ export async function getBlueprintForUser(
   };
 }
 
+/** Load blueprint if the user owns it or it is marked public. Returns null if missing or forbidden. */
+export async function getBlueprintForUser(
+  id: string,
+  requestUserId: string
+): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint; userId: string | null }) | null> {
+  await ensureDb();
+  const record = await fetchBlueprintRecord(id);
+  if (!record || !canAccessBlueprint(record, requestUserId)) {
+    return null;
+  }
+  const parsedBlueprint = parseBlueprintJson(record.blueprint, id);
+  // It leads to a private repository, and says what its owner is called at GitHub.
+  if (record.userId !== requestUserId) delete parsedBlueprint.githubUrl;
+
+  return {
+    id: record.id,
+    idea: record.idea,
+    blueprint: record.blueprint,
+    createdAt: record.createdAt,
+    views: record.views,
+    isPublic: record.isPublic,
+    userId: record.userId,
+    parsedBlueprint,
+  };
+}
+
 /** Load a blueprint only when the requesting user owns it. */
 export async function getBlueprintOwnedByUser(
   id: string,
   userId: string
 ): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint; userId: string | null }) | null> {
-  const blueprint = await getBlueprintForUser(id, userId, { incrementViews: false });
+  const blueprint = await getBlueprintForUser(id, userId);
   if (!blueprint || blueprint.userId !== userId) return null;
   return blueprint;
 }
@@ -1058,34 +1059,6 @@ export async function updateBlueprintGithubUrl(id: string, userId: string, githu
   }
 }
 
-/** @deprecated Use getBlueprintForUser — kept for internal export checks */
-export async function getBlueprint(
-  id: string,
-  requestUserId: string
-): Promise<(SavedBlueprintRow & { parsedBlueprint: Blueprint }) | null> {
-  const row = await getBlueprintForUser(id, requestUserId);
-  if (!row) return null;
-  const { userId: _u, ...rest } = row;
-  return rest;
-}
-
-export async function getBlueprintMeta(
-  id: string,
-  requestUserId: string
-): Promise<SavedBlueprintMeta | null> {
-  await ensureDb();
-  const record = await fetchBlueprintRecord(id);
-  if (!record || !canAccessBlueprint(record, requestUserId)) {
-    return null;
-  }
-  return {
-    id: record.id,
-    idea: record.idea,
-    createdAt: record.createdAt,
-    views: record.views,
-  };
-}
-
 // ─── List blueprints ───────────────────────────────────────
 
 export interface BlueprintListItem {
@@ -1103,92 +1076,85 @@ export interface BlueprintListItem {
   isPublic?: boolean;
 }
 
-export async function listBlueprints(limit: number = 20): Promise<BlueprintListItem[]> {
+interface ListedRow {
+  id: string;
+  idea: string;
+  blueprint: string;
+  is_public: boolean;
+  createdAt: string | Date;
+  views: number;
+}
+
+/** How many projects come at a time. The text of all their plans has to be read for it. */
+const PAGE_SIZE = 30;
+
+/** A page of the projects of a person, or of the public ones of everybody. The newest come first. */
+async function projectsOnPage(userId: string | null, page: number): Promise<{ rows: ListedRow[]; more: boolean }> {
   await ensureDb();
-
+  const start = page * PAGE_SIZE;
+  // One more than there is room for says whether there is another page.
+  let rows: ListedRow[];
   if (dbMode === 'fallback') {
-    const db = readLocalDb();
-    const publicBps = db.blueprints
-      .filter(bp => bp.is_public === true)
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, limit);
-
-    return publicBps.map((row) => {
-      let appName = 'Untitled';
-      let description = '';
-      let complexity = 'Medium';
-      let endpointsCount = 0;
-      let schemaCount = 0;
-      let screensCount = 0;
-      let productArchetype: string | undefined = undefined;
-      try {
-        const bp = JSON.parse(row.blueprint);
-        appName = bp.appName || appName;
-        description = bp.description || description;
-        complexity = bp.complexity || complexity;
-        endpointsCount = Array.isArray(bp.endpoints) ? bp.endpoints.length : 0;
-        schemaCount = Array.isArray(bp.schema) ? bp.schema.length : 0;
-        screensCount = Array.isArray(bp.screens) ? bp.screens.length : 0;
-        productArchetype = bp.productArchetype || undefined;
-      } catch {
-        // ignore parse errors
-      }
-      return {
-        id: row.id,
-        idea: row.idea,
-        appName,
-        description,
-        complexity,
-        endpointsCount,
-        schemaCount,
-        screensCount,
-        productArchetype,
-        isPublic: Boolean(row.is_public),
-        createdAt: new Date(row.created_at).toISOString(),
-        views: row.views,
-      };
-    });
+    rows = readLocalDb().blueprints
+      .filter((row) => (userId === null ? row.is_public === true : row.user_id === userId))
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime() || (a.id < b.id ? -1 : 1))
+      .slice(start, start + PAGE_SIZE + 1)
+      .map((row) => ({ ...row, createdAt: row.created_at }));
+  } else {
+    const whose = userId === null ? 'is_public = true AND $1::text IS NULL' : 'user_id = $1';
+    rows = (await pool.query(
+      `SELECT id, idea, blueprint, is_public as "is_public", created_at as "createdAt", views FROM blueprints
+       WHERE ${whose} ORDER BY created_at DESC, id LIMIT $2 OFFSET $3`,
+      [userId, PAGE_SIZE + 1, start],
+    )).rows;
   }
+  return { rows: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE };
+}
 
-  const result = await pool.query(
-    'SELECT id, idea, blueprint, is_public as "is_public", created_at as "createdAt", views FROM blueprints WHERE is_public = true ORDER BY created_at DESC LIMIT $1',
-    [limit]
-  );
-  
-  return result.rows.map((row) => {
-    let appName = 'Untitled';
-    let description = '';
-    let complexity = 'Medium';
-    let endpointsCount = 0;
-    let schemaCount = 0;
-    let screensCount = 0;
-    let productArchetype: string | undefined = undefined;
-    try {
-      const bp = JSON.parse(row.blueprint);
-      appName = bp.appName || appName;
-      description = bp.description || description;
-      complexity = bp.complexity || complexity;
-      endpointsCount = Array.isArray(bp.endpoints) ? bp.endpoints.length : 0;
-      schemaCount = Array.isArray(bp.schema) ? bp.schema.length : 0;
-      screensCount = Array.isArray(bp.screens) ? bp.screens.length : 0;
-      productArchetype = bp.productArchetype || undefined;
-    } catch {
-      // ignore parse errors
-    }
-    return {
-      id: row.id,
-      idea: row.idea,
-      appName,
-      description,
-      complexity,
-      endpointsCount,
-      schemaCount,
-      screensCount,
-      productArchetype,
-      isPublic: Boolean(row.is_public),
-      createdAt: new Date(row.createdAt).toISOString(),
-      views: row.views,
-    };
+function toListItem(row: ListedRow): BlueprintListItem {
+  let bp: Partial<Blueprint> = {};
+  try {
+    bp = JSON.parse(row.blueprint) ?? {};
+  } catch {
+    // A project whose plan cannot be read is still in the list.
+  }
+  const count = (list: unknown) => (Array.isArray(list) ? list.length : 0);
+  return {
+    id: row.id,
+    idea: row.idea,
+    appName: bp.appName || 'Untitled',
+    description: bp.description || '',
+    complexity: bp.complexity || 'Medium',
+    endpointsCount: count(bp.endpoints),
+    schemaCount: count(bp.schema),
+    screensCount: count(bp.screens),
+    productArchetype: bp.productArchetype || undefined,
+    isPublic: Boolean(row.is_public),
+    createdAt: new Date(row.createdAt).toISOString(),
+    views: row.views,
+  };
+}
+
+/** What a list says about the projects of a person, or about the public ones of everybody. */
+export async function listBlueprints(userId: string | null, page = 0): Promise<{ items: BlueprintListItem[]; more: boolean }> {
+  const { rows, more } = await projectsOnPage(userId, page);
+  return { items: rows.map(toListItem), more };
+}
+
+/**
+ * The same projects with the text of their plans, and with one of their files: the first of these
+ * paths that each of them has.
+ */
+export async function listBlueprintSources(userId: string | null, page: number, paths: string[]): Promise<{ id: string; blueprint: string; file?: string }[]> {
+  const { rows } = await projectsOnPage(userId, page);
+  const ids = rows.map(({ id }) => id);
+  const files: { id: string; path: string; content: string }[] = dbMode === 'fallback'
+    ? (readLocalDb().blueprint_files ?? []).filter((file) => ids.includes(file.blueprint_id) && paths.includes(file.file_path))
+      .map((file) => ({ id: file.blueprint_id, path: file.file_path, content: file.content }))
+    : (await pool.query('SELECT blueprint_id as "id", file_path as "path", content FROM blueprint_files WHERE blueprint_id = ANY($1) AND file_path = ANY($2)', [ids, paths])).rows;
+  return rows.map(({ id, blueprint }) => {
+    const own = files.filter((file) => file.id === id).sort((a, b) => paths.indexOf(a.path) - paths.indexOf(b.path));
+    return { id, blueprint, ...(own[0] ? { file: own[0].content } : {}) };
   });
 }
 
@@ -1218,17 +1184,28 @@ export async function closeDb(): Promise<void> {
   await pool.end();
 }
 
-// ─── User management ──────────────────────────────────────
+// ─── Accounts ──────────────────────────────────────────────
 
 export interface UserRow {
   id: string;
   name: string;
   email: string;
+  /** Random text instead of a hash for somebody who came from GitHub and has not chosen a password. */
   password: string;
   createdAt: string;
   githubId?: string;
+  /** Opens this person's repositories. Only there once they have allowed that. */
   githubToken?: string;
+  /** Goes up when every sign-in from before has to end. */
+  sessionVersion: number;
+  /** Whether it is certain that the address belongs to this person. */
+  emailVerified: boolean;
 }
+
+export const hasPassword = ({ password }: Pick<UserRow, 'password'>): boolean => password.startsWith('$2');
+
+/** Takes the place of a password that nobody can sign in with. */
+export const noPassword = (): string => crypto.randomBytes(16).toString('hex');
 
 const GITHUB_TOKEN_PREFIX = 'enc:v1:';
 
@@ -1263,284 +1240,147 @@ function decryptGithubToken(value?: string): string | undefined {
   }
 }
 
-export async function createUser(name: string, email: string, hashedPassword: string): Promise<string> {
-  await ensureDb();
-  const id = generateId();
+const USER_COLUMNS = 'id, name, email, password, created_at, github_id, github_token, session_version, email_verified';
 
-  if (dbMode === 'fallback') {
-    return withLocalDbLock(() => {
-      const db = readLocalDb();
-      if (db.users.some((u) => u.email === email)) {
-        const err = new Error('duplicate_email') as Error & { code: string };
-        err.code = '23505';
-        throw err;
-      }
-      db.users.push({
-        id,
-        name,
-        email,
-        password: hashedPassword,
-        created_at: new Date().toISOString(),
-      });
-      writeLocalDb(db);
-      return id;
-    });
-  }
-
-  await pool.query(
-    'INSERT INTO users (id, name, email, password) VALUES ($1, $2, $3, $4)',
-    [id, name, email, hashedPassword]
-  );
-  return id;
-}
-
-export async function getUserByEmail(email: string): Promise<UserRow | null> {
-  await ensureDb();
-
-  if (dbMode === 'fallback') {
-    const db = readLocalDb();
-    const row = db.users.find(u => u.email === email);
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      password: row.password,
-      createdAt: new Date(row.created_at).toISOString(),
-      githubId: row.github_id,
-      githubToken: decryptGithubToken(row.github_token)
-    };
-  }
-
-  const result = await pool.query(
-    'SELECT id, name, email, password, created_at as "createdAt", github_id as "githubId", github_token as "githubToken" FROM users WHERE email = $1',
-    [email]
-  );
-  if (result.rows.length === 0) return null;
-  const row = result.rows[0];
+function toUser(row: any): UserRow {
   return {
     id: row.id,
     name: row.name,
     email: row.email,
     password: row.password,
-    createdAt: new Date(row.createdAt).toISOString(),
-    githubId: row.githubId,
-    githubToken: decryptGithubToken(row.githubToken)
+    createdAt: new Date(row.created_at).toISOString(),
+    githubId: row.github_id ?? undefined,
+    githubToken: decryptGithubToken(row.github_token ?? undefined),
+    sessionVersion: row.session_version ?? 0,
+    emailVerified: row.email_verified ?? !hasPassword(row),
   };
 }
 
-export async function getUserById(id: string): Promise<Omit<UserRow, 'password'> | null> {
+async function findUser(column: 'id' | 'email' | 'github_id', value: string): Promise<UserRow | null> {
   await ensureDb();
-
-  if (dbMode === 'fallback') {
-    const db = readLocalDb();
-    const row = db.users.find(u => u.id === id);
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      createdAt: new Date(row.created_at).toISOString(),
-      githubId: row.github_id,
-      githubToken: decryptGithubToken(row.github_token)
-    };
-  }
-
-  const result = await pool.query(
-    'SELECT id, name, email, created_at as "createdAt", github_id as "githubId", github_token as "githubToken" FROM users WHERE id = $1',
-    [id]
-  );
-  if (result.rows.length === 0) return null;
-  const row = result.rows[0];
-  return {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    createdAt: new Date(row.createdAt).toISOString(),
-    githubId: row.githubId,
-    githubToken: decryptGithubToken(row.githubToken)
-  };
+  const row = dbMode === 'fallback'
+    ? readLocalDb().users.find((user) => user[column] === value)
+    : (await pool.query(`SELECT ${USER_COLUMNS} FROM users WHERE ${column} = $1`, [value])).rows[0];
+  return row ? toUser(row) : null;
 }
 
-export async function getUserByGithubId(githubId: string): Promise<UserRow | null> {
+export const getUserById = (id: string): Promise<UserRow | null> => findUser('id', id);
+export const getUserByEmail = (email: string): Promise<UserRow | null> => findUser('email', email);
+export const getUserByGithubId = (githubId: string): Promise<UserRow | null> => findUser('github_id', githubId);
+
+/** The number that the sign-ins of a person have to carry. Nothing if there is no such person any more. */
+export async function getSessionVersion(id: string): Promise<number | null> {
   await ensureDb();
-
-  if (dbMode === 'fallback') {
-    const db = readLocalDb();
-    const row = db.users.find(u => u.github_id === githubId);
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      password: row.password,
-      createdAt: new Date(row.created_at).toISOString(),
-      githubId: row.github_id,
-      githubToken: decryptGithubToken(row.github_token)
-    };
-  }
-
-  const result = await pool.query(
-    'SELECT id, name, email, password, created_at as "createdAt", github_id as "githubId", github_token as "githubToken" FROM users WHERE github_id = $1',
-    [githubId]
-  );
-  if (result.rows.length === 0) return null;
-  const row = result.rows[0];
-  return {
-    id: row.id,
-    name: row.name,
-    email: row.email,
-    password: row.password,
-    createdAt: new Date(row.createdAt).toISOString(),
-    githubId: row.githubId,
-    githubToken: decryptGithubToken(row.githubToken)
-  };
+  const row = dbMode === 'fallback'
+    ? readLocalDb().users.find((user) => user.id === id)
+    : (await pool.query('SELECT session_version FROM users WHERE id = $1', [id])).rows[0];
+  return row ? row.session_version ?? 0 : null;
 }
 
-export async function createGithubUser(name: string, email: string, githubId: string, githubToken: string): Promise<string> {
+/** Adds an account. Somebody who comes from GitHub has no password yet, but an address that GitHub has checked. */
+export async function createUser(name: string, email: string, hashedPassword: string | null, githubId: string | null = null): Promise<string> {
   await ensureDb();
-  const id = generateId();
-  const placeholderPassword = crypto.randomBytes(16).toString('hex');
+  const row = {
+    id: generateId(),
+    name,
+    email,
+    password: hashedPassword ?? noPassword(),
+    github_id: githubId,
+    email_verified: githubId !== null,
+  };
 
   if (dbMode === 'fallback') {
     return withLocalDbLock(() => {
       const db = readLocalDb();
-      if (db.users.some((u) => u.email === email)) {
-        const err = new Error('duplicate_email') as Error & { code: string };
-        err.code = '23505';
-        throw err;
-      }
-      db.users.push({
-        id,
-        name,
-        email,
-        password: placeholderPassword,
-        github_id: githubId,
-        github_token: encryptGithubToken(githubToken),
-        created_at: new Date().toISOString(),
-      });
+      if (db.users.some((u) => u.email === email)) throw Object.assign(new Error('duplicate_email'), { code: '23505' });
+      db.users.push({ ...row, session_version: 0, created_at: new Date().toISOString() });
       writeLocalDb(db);
-      return id;
+      return row.id;
     });
   }
 
   await pool.query(
-    'INSERT INTO users (id, name, email, password, github_id, github_token) VALUES ($1, $2, $3, $4, $5, $6)',
-    [id, name, email, placeholderPassword, githubId, encryptGithubToken(githubToken)]
+    'INSERT INTO users (id, name, email, password, github_id, email_verified) VALUES ($1, $2, $3, $4, $5, $6)',
+    [row.id, row.name, row.email, row.password, row.github_id, row.email_verified]
   );
-  return id;
+  return row.id;
 }
 
-export async function linkUserGithub(userId: string, githubId: string, githubToken: string): Promise<boolean> {
+export interface UserChanges {
+  password?: string;
+  githubId?: string | null;
+  githubToken?: string | null;
+  emailVerified?: boolean;
+}
+
+/**
+ * Changes an account, and with `endSessions` also ends every sign-in from before. `whilePassword` is
+ * the password that the account must still have, so that of two changes at once only the first counts.
+ * Returns the account as it is now, or nothing if it was not changed.
+ */
+export async function updateUser(
+  id: string,
+  changes: UserChanges,
+  { endSessions = false, whilePassword }: { endSessions?: boolean; whilePassword?: string } = {}
+): Promise<UserRow | null> {
+  await ensureDb();
+  const columns = Object.entries({
+    password: changes.password,
+    github_id: changes.githubId,
+    github_token: changes.githubToken && encryptGithubToken(changes.githubToken),
+    email_verified: changes.emailVerified,
+  }).filter(([, value]) => value !== undefined);
+
+  if (dbMode === 'fallback') {
+    return withLocalDbLock(() => {
+      const db = readLocalDb();
+      const row = db.users.find((user) => user.id === id);
+      if (!row || (whilePassword !== undefined && row.password !== whilePassword)) return null;
+      Object.assign(row, Object.fromEntries(columns));
+      if (endSessions) row.session_version = (row.session_version ?? 0) + 1;
+      writeLocalDb(db);
+      return toUser(row);
+    });
+  }
+
+  const sets = columns.map(([column], index) => `${column} = $${index + 3}`);
+  if (endSessions) sets.push('session_version = session_version + 1');
+  const result = await pool.query(
+    `UPDATE users SET ${sets.join(', ')} WHERE id = $1 AND ($2::text IS NULL OR password = $2) RETURNING ${USER_COLUMNS}`,
+    [id, whilePassword ?? null, ...columns.map(([, value]) => value)]
+  );
+  return result.rows[0] ? toUser(result.rows[0]) : null;
+}
+
+/** Removes an account with everything in it. Returns the ids of its projects. */
+export async function deleteUser(id: string): Promise<string[]> {
   await ensureDb();
 
   if (dbMode === 'fallback') {
     return withLocalDbLock(() => {
       const db = readLocalDb();
-      const row = db.users.find((u) => u.id === userId);
-      if (!row) return false;
-      row.github_id = githubId;
-      row.github_token = encryptGithubToken(githubToken);
+      const own = db.blueprints.filter((bp) => bp.user_id === id).map((bp): string => bp.id);
+      db.users = db.users.filter((user) => user.id !== id);
+      db.blueprints = db.blueprints.filter((bp) => bp.user_id !== id);
+      db.chat_messages = db.chat_messages.filter((message) => message.user_id !== id && !own.includes(message.blueprint_id));
+      db.model_usage = db.model_usage.filter((usage) => usage.user_id !== id);
+      db.blueprint_files = (db.blueprint_files ?? []).filter((file) => !own.includes(file.blueprint_id));
+      db.blueprint_versions = (db.blueprint_versions ?? []).filter((version) => !own.includes(version.blueprint_id));
       writeLocalDb(db);
-      return true;
+      return own;
     });
   }
 
-  const result = await pool.query(
-    'UPDATE users SET github_id = $1, github_token = $2 WHERE id = $3',
-    [githubId, encryptGithubToken(githubToken), userId]
-  );
-  return (result.rowCount ?? 0) > 0;
-}
-
-// ─── User blueprints ──────────────────────────────────────
-
-export async function listUserBlueprints(userId: string, limit: number = 30): Promise<BlueprintListItem[]> {
-  await ensureDb();
-
-  if (dbMode === 'fallback') {
-    const db = readLocalDb();
-    const userBps = db.blueprints
-      .filter(bp => bp.user_id === userId)
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-      .slice(0, limit);
-
-    return userBps.map((row) => {
-      let appName = 'Untitled';
-      let description = '';
-      let complexity = 'Medium';
-      let endpointsCount = 0;
-      let schemaCount = 0;
-      let screensCount = 0;
-      let productArchetype: string | undefined = undefined;
-      try {
-        const bp = JSON.parse(row.blueprint);
-        appName = bp.appName || appName;
-        description = bp.description || description;
-        complexity = bp.complexity || complexity;
-        endpointsCount = Array.isArray(bp.endpoints) ? bp.endpoints.length : 0;
-        schemaCount = Array.isArray(bp.schema) ? bp.schema.length : 0;
-        screensCount = Array.isArray(bp.screens) ? bp.screens.length : 0;
-        productArchetype = bp.productArchetype || undefined;
-      } catch {
-        // ignore
-      }
-      return { 
-        id: row.id, 
-        idea: row.idea, 
-        appName, 
-        description, 
-        complexity, 
-        endpointsCount,
-        schemaCount,
-        screensCount,
-        productArchetype,
-        isPublic: Boolean(row.is_public),
-        createdAt: new Date(row.created_at).toISOString(), 
-        views: row.views 
-      };
-    });
-  }
-
-  const result = await pool.query(
-    'SELECT id, idea, blueprint, is_public as "is_public", created_at as "createdAt", views FROM blueprints WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2',
-    [userId, limit]
-  );
-  
-  return result.rows.map((row) => {
-    let appName = 'Untitled';
-    let description = '';
-    let complexity = 'Medium';
-    let endpointsCount = 0;
-    let schemaCount = 0;
-    let screensCount = 0;
-    let productArchetype: string | undefined = undefined;
-    try {
-      const bp = JSON.parse(row.blueprint);
-      appName = bp.appName || appName;
-      description = bp.description || description;
-      complexity = bp.complexity || complexity;
-      endpointsCount = Array.isArray(bp.endpoints) ? bp.endpoints.length : 0;
-      schemaCount = Array.isArray(bp.schema) ? bp.schema.length : 0;
-      screensCount = Array.isArray(bp.screens) ? bp.screens.length : 0;
-      productArchetype = bp.productArchetype || undefined;
-    } catch {
-      // ignore
-    }
-    return { 
-      id: row.id, 
-      idea: row.idea, 
-      appName, 
-      description, 
-      complexity, 
-      endpointsCount,
-      schemaCount,
-      screensCount,
-      productArchetype,
-      isPublic: Boolean(row.is_public),
-      createdAt: new Date(row.createdAt).toISOString(), 
-      views: row.views 
-    };
+  return inTransaction(async (client) => {
+    // Whatever still adds something for this person waits for this lock, and then finds no account.
+    await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [id]);
+    await deleteAgentRows(client, id);
+    const own = await client.query('DELETE FROM blueprints WHERE user_id = $1 RETURNING id', [id]);
+    await client.query('DELETE FROM chat_messages WHERE user_id = $1', [id]);
+    await client.query('DELETE FROM model_usage WHERE user_id = $1', [id]);
+    await client.query('UPDATE blueprint_versions SET created_by = NULL WHERE created_by = $1', [id]);
+    await client.query('DELETE FROM users WHERE id = $1', [id]);
+    return own.rows.map((row): string => row.id);
   });
 }
 
@@ -1596,7 +1436,7 @@ export async function saveChatMessage(
 
   await pool.query(
     'INSERT INTO chat_messages (blueprint_id, user_id, role, content, metadata) VALUES ($1, $2, $3, $4, $5)',
-    [blueprintId, userId, role, content, normalizedMeta ? JSON.stringify(normalizedMeta) : null]
+    [blueprintId, userId, role, content, normalizedMeta ? databaseJson(normalizedMeta) : null]
   );
 }
 
@@ -1710,35 +1550,19 @@ export async function deleteBlueprint(id: string, userId: string): Promise<boole
     });
   }
 
-  // Chat messages and blueprint files will be deleted automatically due to ON DELETE CASCADE
-  const result = await pool.query(
-    'DELETE FROM blueprints WHERE id = $1 AND user_id = $2',
-    [id, userId]
-  );
-  return (result.rowCount ?? 0) > 0;
+  return inTransaction(async (client) => {
+    // Its messages, files and versions go with it (ON DELETE CASCADE).
+    const result = await client.query('DELETE FROM blueprints WHERE id = $1 AND user_id = $2', [id, userId]);
+    if (!result.rowCount) return false;
+    await deleteAgentRows(client, userId, id);
+    return true;
+  });
 }
 
 export interface SavedBlueprintFile {
   path: string;
   content: string;
   language: string;
-}
-
-/** Remove all generated virtual files for a blueprint (e.g. after refine/regenerate). */
-export async function clearBlueprintFiles(blueprintId: string): Promise<void> {
-  await ensureDb();
-
-  if (dbMode === 'fallback') {
-    return withLocalDbLock(() => {
-      const db = readLocalDb();
-      if (db.blueprint_files) {
-        db.blueprint_files = db.blueprint_files.filter((f) => f.blueprint_id !== blueprintId);
-      }
-      writeLocalDb(db);
-    });
-  }
-
-  await pool.query('DELETE FROM blueprint_files WHERE blueprint_id = $1', [blueprintId]);
 }
 
 export async function saveBlueprintFile(
@@ -1750,6 +1574,23 @@ export async function saveBlueprintFile(
   return saveBlueprintFilesAtomically(blueprintId, [{ path: filePath, content, language }]);
 }
 
+export interface SaveFilesOptions {
+  onlyIfEmpty?: boolean;
+  /** Content each path must still have. A path without a file counts as empty. */
+  expected?: Record<string, string>;
+  /** Paths to delete in the same step. One that is already gone counts as done. */
+  remove?: string[];
+}
+
+function assertFilesUnchanged(saved: Map<string, string>, options?: SaveFilesOptions): void {
+  for (const [path, content] of Object.entries(options?.expected || {})) {
+    if (!saved.has(path) && options?.remove?.includes(path)) continue;
+    if ((saved.get(path) || '') !== content) {
+      throw Object.assign(new Error('The files changed in the meantime, so this was not saved. Reload the page, then try again.'), { code: 'WORKSPACE_CONFLICT' });
+    }
+  }
+}
+
 /**
  * Persist a generated file set atomically. Code generation keeps all model
  * output in memory until every file succeeds, then uses one transaction so a
@@ -1758,9 +1599,10 @@ export async function saveBlueprintFile(
 export async function saveBlueprintFilesAtomically(
   blueprintId: string,
   files: SavedBlueprintFile[],
-  options?: { onlyIfEmpty?: boolean; expected?: Record<string, string> }
+  options?: SaveFilesOptions
 ): Promise<void> {
   await ensureDb();
+  const removed = new Set(options?.remove);
 
   if (dbMode === 'fallback') {
     await withLocalDbLock(() => {
@@ -1769,9 +1611,7 @@ export async function saveBlueprintFilesAtomically(
 
       const existing = db.blueprint_files.filter(f => f.blueprint_id === blueprintId);
       if (options?.onlyIfEmpty && existing.length) return;
-      for (const [path, content] of Object.entries(options?.expected || {})) {
-        if ((existing.find(f => f.file_path === path)?.content || '') !== content) throw Object.assign(new Error('Workspace changed. Reload before accepting this patch.'), { code: 'WORKSPACE_CONFLICT' });
-      }
+      assertFilesUnchanged(new Map(existing.map(f => [f.file_path, f.content])), options);
       for (const file of files) {
         const fileId = `${blueprintId}:${file.path}`;
         const record = {
@@ -1788,6 +1628,9 @@ export async function saveBlueprintFilesAtomically(
         if (index >= 0) db.blueprint_files[index] = record;
         else db.blueprint_files.push(record);
       }
+      if (removed.size) {
+        db.blueprint_files = db.blueprint_files.filter(f => f.blueprint_id !== blueprintId || !removed.has(f.file_path));
+      }
 
       writeLocalDb(db);
     });
@@ -1800,9 +1643,7 @@ export async function saveBlueprintFilesAtomically(
     await client.query('SELECT id FROM blueprints WHERE id = $1 FOR UPDATE', [blueprintId]);
     const existing = await client.query('SELECT file_path, content FROM blueprint_files WHERE blueprint_id = $1', [blueprintId]);
     if (options?.onlyIfEmpty && existing.rows.length) { await client.query('COMMIT'); return; }
-    for (const [path, content] of Object.entries(options?.expected || {})) {
-      if ((existing.rows.find(f => f.file_path === path)?.content || '') !== content) throw Object.assign(new Error('Workspace changed. Reload before accepting this patch.'), { code: 'WORKSPACE_CONFLICT' });
-    }
+    assertFilesUnchanged(new Map(existing.rows.map(f => [f.file_path, f.content])), options);
     for (const file of files) {
       const fileId = `${blueprintId}:${file.path}`;
       await client.query(
@@ -1812,6 +1653,9 @@ export async function saveBlueprintFilesAtomically(
          DO UPDATE SET content = EXCLUDED.content, language = EXCLUDED.language`,
         [fileId, blueprintId, file.path, file.content, file.language]
       );
+    }
+    if (removed.size) {
+      await client.query('DELETE FROM blueprint_files WHERE blueprint_id = $1 AND file_path = ANY($2)', [blueprintId, [...removed]]);
     }
     await client.query('COMMIT');
   } catch (err) {

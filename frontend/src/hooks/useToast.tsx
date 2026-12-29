@@ -10,27 +10,41 @@ import {
 } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { spring, timed } from '../lib/motion';
-import { AlertTriangle, Bell, Check, X } from '../components/ui/icons';
+import { AlertTriangle, Bell, Check, Loader2, X } from '../components/ui/icons';
 
-export type ToastVariant = 'success' | 'error' | 'info';
+/** `progress` stays until it is dismissed, and so does a message with an action. */
+export type ToastVariant = 'success' | 'error' | 'info' | 'progress';
+
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
 
 export interface ToastItem {
   id: string;
   message: string;
   variant: ToastVariant;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  toast: (message: string, variant?: ToastVariant) => void;
+  /** Shows a message and gives its id, for `dismiss`. */
+  toast: (message: string, variant?: ToastVariant, action?: ToastAction) => string;
+  dismiss: (id: string) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 const TOAST_DURATION_MS = 4200;
+/** A longer message takes the whole width, with its button below. */
+const BESIDE_A_BUTTON = 60;
+
+const staysOpen = ({ variant, action }: Pick<ToastItem, 'variant' | 'action'>) =>
+  variant === 'progress' || Boolean(action);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<string, number>>(new Map());
-  const lastToastRef = useRef<{ key: string; at: number } | null>(null);
+  const lastToastRef = useRef<{ key: string; at: number; id: string } | null>(null);
   const reducedMotion = useReducedMotion();
 
   const dismiss = useCallback((id: string) => {
@@ -42,21 +56,27 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toast = useCallback((message: string, variant: ToastVariant = 'info') => {
+  const toast = useCallback((message: string, variant: ToastVariant = 'info', action?: ToastAction) => {
+    const id = crypto.randomUUID();
+    if (staysOpen({ variant, action })) {
+      setToasts((prev) => [...prev.slice(-3), { id, message, variant, action }]);
+      return id;
+    }
+
     const dedupeKey = `${variant}:${message}`;
     const now = Date.now();
     if (lastToastRef.current?.key === dedupeKey && now - lastToastRef.current.at < 2000) {
-      return;
+      return lastToastRef.current.id;
     }
-    lastToastRef.current = { key: dedupeKey, at: now };
+    lastToastRef.current = { key: dedupeKey, at: now, id };
 
-    const id = crypto.randomUUID();
     setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
     const timer = window.setTimeout(() => {
       timersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, TOAST_DURATION_MS);
     timersRef.current.set(id, timer);
+    return id;
   }, []);
 
   useEffect(() => {
@@ -67,7 +87,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const value = useMemo(() => ({ toast }), [toast]);
+  const value = useMemo(() => ({ toast, dismiss }), [toast, dismiss]);
 
   return (
     <ToastContext.Provider value={value}>
@@ -85,7 +105,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 ? Check
                 : t.variant === 'error'
                   ? AlertTriangle
-                  : Bell;
+                  : t.variant === 'progress'
+                    ? Loader2
+                    : Bell;
             return (
               <motion.div
                 key={t.id}
@@ -94,13 +116,25 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ ...(reducedMotion ? { opacity: 0 } : { opacity: 0, x: 20, scale: 0.96 }), transition: timed(reducedMotion, 'fast') }}
                 transition={spring(reducedMotion)}
-                className={`toast toast--${t.variant}`}
+                className={`toast toast--${t.variant}${t.action && t.message.length > BESIDE_A_BUTTON ? ' toast--long' : ''}`}
                 role="status"
               >
                 <span className="toast__icon" aria-hidden="true">
-                  <Icon size={14} />
+                  <Icon size={14} className={t.variant === 'progress' ? 'animate-spin' : undefined} />
                 </span>
                 <span className="toast__message">{t.message}</span>
+                {t.action && (
+                  <button
+                    type="button"
+                    className="ui-button ui-button--secondary ui-button--sm"
+                    onClick={() => {
+                      dismiss(t.id);
+                      t.action!.onClick();
+                    }}
+                  >
+                    {t.action.label}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="toast__dismiss"
@@ -109,7 +143,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 >
                   <X size={14} aria-hidden="true" />
                 </button>
-                {!reducedMotion && (
+                {!reducedMotion && !staysOpen(t) && (
                   <motion.span
                     className="toast__timer"
                     aria-hidden="true"

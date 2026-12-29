@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Link, useLocation } from "react-router-dom";
 import {
   Archive,
   ArrowUpRight,
@@ -8,300 +10,199 @@ import {
   Globe,
   Terminal,
 } from './ui/icons';
-import type { Blueprint, SavedBlueprint } from "../lib/types";
+import type { SavedBlueprint } from "../lib/types";
 import {
   createBlueprintPreviewLink,
   downloadAgentExportZip,
   downloadBlueprintZip,
   exportBlueprintToGithub,
-  fetchBlueprint,
 } from "../lib/api";
 import { useAuth } from "../hooks/useAuth";
-import { startGithubOAuth } from "../lib/utils";
+import { useBlueprintDetail } from "../hooks/useBlueprints";
+import { useSubmit } from "../hooks/useSubmit";
+import { visitGithub } from "../lib/github";
+import { queryKeys } from "../lib/queryKeys";
+import { Refusal } from "../lib/request";
 import { Modal } from "./ui/Modal";
 import { Button } from "./ui/Button";
-interface DeployModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  blueprintId?: string;
-  appName?: string;
-  blueprint?: Blueprint;
-  initialTarget?: ExportTarget;
-}
+import { FormError } from "./ui/FormError";
+
 export type ExportTarget = "sandbox" | "github" | "zip" | "agent";
-type Target = ExportTarget;
+/** What people can take along from the project of somebody else. */
+const FOR_EVERYONE: ExportTarget[] = ["zip", "agent"];
 const targets = [
   {
     id: "sandbox" as const,
     title: "Create preview link",
-    description: "Share the saved project in the BuildX preview engine.",
+    description: "Opens the app for one hour, for everyone who has the link.",
+    done: "Your preview link is ready",
     Icon: Globe,
   },
   {
     id: "github" as const,
     title: "Export to GitHub",
-    description: "Push the saved project to your connected GitHub account.",
+    description: "Creates a private repository in your GitHub account.",
+    done: "Your project is on GitHub",
     Icon: Github,
   },
   {
     id: "zip" as const,
     title: "Download source ZIP",
-    description: "Download the saved project files for local development.",
+    description: "All files of the project, to go on with on your computer.",
+    done: "Your download has started",
     Icon: Archive,
   },
   {
     id: "agent" as const,
     title: "Export for AI coding agent",
-    description: "Download AGENTS.md, tasks.md checklist, and Cursor rules.",
+    description: "AGENTS.md, a tasks.md checklist, and rules for Cursor.",
+    done: "Your download has started",
     Icon: Terminal,
   },
 ];
-export function DeployModal({
-  isOpen,
-  onClose,
-  blueprintId,
-  appName,
-  initialTarget = "zip",
-}: DeployModalProps) {
-  const { user } = useAuth();
-  const [project, setProject] = useState<SavedBlueprint | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [selected, setSelected] = useState<Target>(initialTarget);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<{ target: Target; url: string } | null>(
-    null,
+
+function CopyLink({ url, onError }: { url: string; onError: (message: string) => void }) {
+  const [isCopied, setIsCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = () =>
+    navigator.clipboard.writeText(new URL(url, window.location.origin).href).then(
+      () => {
+        setIsCopied(true);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => setIsCopied(false), 2000);
+      },
+      () => onError("Could not copy the link. Open it instead."),
+    );
+  return (
+    <Button onClick={() => void copy()} icon={isCopied ? <Check size={14} /> : <Copy size={14} />}>
+      {isCopied ? "Copied" : "Copy link"}
+    </Button>
   );
-  const [needsGithub, setNeedsGithub] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const copyTimer = useRef<ReturnType<typeof setTimeout>>();
-  const request = useRef(0);
-  const operation = useRef(false);
-  useEffect(() => () => clearTimeout(copyTimer.current), []);
-  useEffect(() => {
-    // Nothing is cleared while closing, so the dialog fades out with its content in place.
-    if (!isOpen) return;
-    const ticket = ++request.current;
-    setProject(null);
-    setError("");
-    setResult(null);
-    setCopied(false);
-    setNeedsGithub(false);
-    setSelected(initialTarget);
-    setBusy(false);
-    operation.current = false;
-    if (!blueprintId) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    fetchBlueprint(blueprintId)
-      .then((data) => {
-        if (ticket === request.current) setProject(data);
-      })
-      .catch((err) => {
-        if (ticket === request.current)
-          setError(
-            err instanceof Error ? err.message : "Could not load this project.",
-          );
-      })
-      .finally(() => {
-        if (ticket === request.current) setLoading(false);
-      });
-    return () => {
-      request.current = ticket + 1;
-    };
-  }, [isOpen, blueprintId, initialTarget, reloadNonce]);
-  const permitted =
-    !!project && (selected === "zip" || selected === "agent" || (!!user && project.isOwner));
-  async function run() {
-    if (!permitted || !project || !blueprintId || operation.current) return;
-    const ticket = request.current;
-    const target = selected;
-    operation.current = true;
-    setBusy(true);
-    setError("");
-    setNeedsGithub(false);
+}
+
+function ExportForm({ project, initialTarget, onClose }: { project: SavedBlueprint; initialTarget: ExportTarget; onClose: () => void }) {
+  const { user, accept } = useAuth();
+  const { pathname } = useLocation();
+  const queryClient = useQueryClient();
+  const { isBusy, error, setError, submit } = useSubmit();
+  const [chosen, setSelected] = useState(initialTarget);
+  const [result, setResult] = useState<{ url: string } | null>(null);
+  const isUpdate = Boolean(project.githubUrl);
+  const shown = targets.filter(({ id }) => project.isOwner || FOR_EVERYONE.includes(id)).map((target) =>
+    target.id === "github" && isUpdate
+      ? { ...target, title: "Update on GitHub", description: "Brings the repository of this project up to date." }
+      : target,
+  );
+  const target = shown.find(({ id }) => id === chosen) ?? shown[0];
+  const selected = target.id;
+  const needsAccess = selected === "github" && !user?.githubRepositories;
+
+  async function exportToGithub(): Promise<string> {
     try {
-      let url = "";
-      if (target === "zip") await downloadBlueprintZip(blueprintId, project);
-      else if (target === "agent") await downloadAgentExportZip(blueprintId, project);
-      else if (target === "sandbox")
-        url = await createBlueprintPreviewLink(blueprintId);
-      else {
-        const response = await exportBlueprintToGithub(project, blueprintId);
-        if (!response.success || !response.repoUrl)
-          throw new Error("GitHub did not confirm the export.");
-        url = response.repoUrl;
-      }
-      if (target !== "zip" && target !== "agent" && !url)
-        throw new Error("The server did not return a link. Please retry.");
-      if (ticket === request.current) setResult({ target, url });
-    } catch (err) {
-      if (ticket === request.current) {
-        setError(
-          err instanceof Error ? err.message : "Export failed. Please retry.",
-        );
-        setNeedsGithub(
-          Boolean(
-            (err as { require_github_auth?: boolean }).require_github_auth,
-          ),
-        );
-      }
-    } finally {
-      if (ticket === request.current) {
-        operation.current = false;
-        setBusy(false);
-      }
+      const { repoUrl } = await exportBlueprintToGithub(project.id);
+      queryClient.setQueryData<SavedBlueprint>(queryKeys.blueprints.detail(project.id), (saved) => saved && { ...saved, githubUrl: repoUrl });
+      return repoUrl;
+    } catch (problem) {
+      // Somebody has taken the permission back, here or on GitHub.
+      if (user && problem instanceof Refusal && problem.data.require_github_auth) accept({ user: { ...user, githubRepositories: false } });
+      throw problem;
     }
   }
+
+  const run = () =>
+    submit(async () => {
+      let url = "";
+      if (selected === "zip") await downloadBlueprintZip(project.id, project);
+      else if (selected === "agent") await downloadAgentExportZip(project.id, project);
+      else url = await (selected === "github" ? exportToGithub() : createBlueprintPreviewLink(project.id));
+      setResult({ url });
+    });
+
+  if (result) {
+    return (
+      <div className="export-result" role="status">
+        <Check size={30} />
+        <h3>{target.done}</h3>
+        {result.url && (
+          <>
+            <a className="ui-button ui-button--primary" href={result.url} target="_blank" rel="noreferrer">
+              Open {selected === "github" ? "repository" : "preview"}
+              <ArrowUpRight size={16} />
+            </a>
+            <CopyLink url={result.url} onError={setError} />
+          </>
+        )}
+        <Button variant="ghost" onClick={onClose}>Done</Button>
+        <FormError>{error}</FormError>
+      </div>
+    );
+  }
+  return (
+    <div className="export-options">
+      <fieldset disabled={isBusy}>
+        <legend className="sr-only">Export format</legend>
+        {shown.map(({ id, title, description, Icon }) => (
+          <label key={id} className={selected === id ? "selected" : ""}>
+            <input
+              type="radio"
+              name="export-target"
+              value={id}
+              checked={selected === id}
+              onChange={() => {
+                setSelected(id);
+                setError("");
+              }}
+            />
+            <Icon size={20} />
+            <span>
+              <strong>{title}</strong>
+              <small>{description}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <FormError>{error}</FormError>
+      {needsAccess ? (
+        <>
+          <p className="text-ui text-zinc-300">
+            BuildX needs your permission for this. GitHub has a single one, which covers all of your repositories. BuildX uses it
+            to create a private repository for this project and to update it. You can take it back in{" "}
+            <Link className="text-link" to="/account">your account</Link>.
+          </p>
+          <Button variant="primary" icon={<Github size={16} />} onClick={() => visitGithub("repositories", `${pathname}?export=github`)}>
+            Allow it on GitHub
+          </Button>
+        </>
+      ) : (
+        <Button variant="primary" loading={isBusy} onClick={() => void run()}>
+          {isBusy ? "Exporting…" : target.title}
+        </Button>
+      )}
+      {project.isOwner && <p className="text-ui text-zinc-400">Exports use saved files. Save your latest edits in the workspace first.</p>}
+    </div>
+  );
+}
+
+interface DeployModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  blueprintId?: string;
+  initialTarget?: ExportTarget;
+}
+
+export function DeployModal({ isOpen, onClose, blueprintId, initialTarget = "zip" }: DeployModalProps) {
+  // The page has loaded it already.
+  const { data: project } = useBlueprintDetail(blueprintId, isOpen);
   return (
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title={`Export ${project?.appName || appName || "project"}`}
+      title={`Export ${project?.appName || "project"}`}
       description="Choose how you want to take the next step."
       size="lg"
     >
-      {!blueprintId ? (
-        <p role="status">Open a saved project before exporting.</p>
-      ) : loading ? (
-        <div className="space-y-3 py-2" role="status" aria-label="Loading project details">
-          <div className="skeleton h-16 w-full rounded-xl" />
-          <div className="skeleton h-16 w-full rounded-xl" />
-          <div className="skeleton h-16 w-full rounded-xl" />
-        </div>
-      ) : !project && error ? (
-        <div className="space-y-4 py-2" role="alert">
-          <p className="text-sm text-red-300">{error}</p>
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={() => setReloadNonce((n) => n + 1)}>
-              Retry
-            </Button>
-            <Button variant="ghost" onClick={onClose}>
-              Close
-            </Button>
-          </div>
-        </div>
-      ) : result ? (
-        <div className="export-result" role="status">
-          <Check size={30} />
-          <h3>
-            {result.target === "zip"
-              ? "Your ZIP download has started"
-              : result.target === "agent"
-                ? "Your AI coding agent kit download has started"
-                : result.target === "github"
-                  ? "Your project was exported"
-                  : "Your preview link is ready"}
-          </h3>
-          {result.url && (
-            <>
-              <a
-                className="ui-button ui-button--primary"
-                href={result.url}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open {result.target === "github" ? "repository" : "preview"}
-                <ArrowUpRight size={16} />
-              </a>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  let shareUrl = result.url;
-                  try {
-                    shareUrl = new URL(result.url, window.location.origin).toString();
-                  } catch {
-                    // keep original string
-                  }
-                  navigator.clipboard
-                    .writeText(shareUrl)
-                    .then(() => {
-                      setCopied(true);
-                      clearTimeout(copyTimer.current);
-                      copyTimer.current = setTimeout(() => setCopied(false), 2000);
-                    })
-                    .catch(() =>
-                      setError(
-                        "Could not copy the link. Use the Open link instead.",
-                      ),
-                    );
-                }}
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-                {copied ? "Copied" : "Copy link"}
-              </Button>
-            </>
-          )}
-          <Button variant="ghost" onClick={onClose}>Done</Button>
-        </div>
-      ) : (
-        <div className="export-options">
-          <fieldset disabled={busy || !project}>
-            <legend className="sr-only">Export format</legend>
-            {targets.map(({ id, title, description, Icon }) => (
-              <label key={id} className={selected === id ? "selected" : ""}>
-                <input
-                  type="radio"
-                  name="export-target"
-                  value={id}
-                  checked={selected === id}
-                  onChange={() => {
-                    setSelected(id);
-                    setError("");
-                  }}
-                />
-                <Icon size={20} />
-                <span>
-                  <strong>{title}</strong>
-                  <small>{description}</small>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-          {project && !permitted && (
-            <p className="text-sm text-zinc-400">
-              Only the project owner can create preview links or export to
-              GitHub. You can download the available source files.
-            </p>
-          )}
-          <div className="mt-5 flex flex-col gap-2.5">
-            {needsGithub && (
-              <Button
-                onClick={() =>
-                  startGithubOAuth(
-                    "link",
-                    window.location.pathname + window.location.search,
-                  )
-                }
-              >
-                Connect GitHub
-              </Button>
-            )}
-            <Button
-              variant="primary"
-              loading={busy}
-              disabled={!permitted}
-              onClick={run}
-            >
-              {busy
-                ? "Exporting…"
-                : targets.find((target) => target.id === selected)?.title}
-            </Button>
-          </div>
-          <p className="mt-3 text-xs text-zinc-400">
-            Exports use saved files. Save your latest edits in the workspace
-            first.
-          </p>
-        </div>
-      )}
-      {error && (project || result) && (
-        <p className="mt-4 text-sm text-red-300" role="alert">
-          {error}
-        </p>
-      )}
+      {project && <ExportForm project={project} initialTarget={initialTarget} onClose={onClose} />}
     </Modal>
   );
 }

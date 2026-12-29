@@ -3,6 +3,7 @@ import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
 import { randomUUID } from "crypto";
+import { neverRan } from "../docker";
 import { isWorkspacePath, revision } from "./validation";
 
 export type CheckKind = "typecheck" | "build" | "test" | "security";
@@ -12,6 +13,8 @@ export interface CheckResult {
   status: "passed" | "failed" | "unavailable";
   output: string;
   revision: string;
+  /** It was only compiled, by BuildX itself, because there is no container to run it in. */
+  compiler?: boolean;
 }
 
 const SANDBOX_SECURITY_SCAN_SCRIPT = `
@@ -63,6 +66,7 @@ export async function runSandboxCheck(
   const directory = path.join(outerDirectory, "workspace");
   await fs.mkdir(directory, { mode: 0o777 });
   const container = `buildx-${randomUUID()}`;
+  const idFile = path.join(outerDirectory, "container");
   try {
     for (const [name, content] of Object.entries(files)) {
       if (
@@ -98,6 +102,7 @@ export async function runSandboxCheck(
       "--pull=never",
       "--name",
       container,
+      `--cidfile=${idFile}`,
       "--network=none",
       "--read-only",
       "--cap-drop=ALL",
@@ -146,26 +151,24 @@ export async function runSandboxCheck(
       };
       child.stdout.on("data", capture);
       child.stderr.on("data", capture);
-      child.on("error", (error) => {
-        cleanup();
+      const unavailable = (reason: string) =>
         resolve({
           kind,
           revision: hash,
           status: "unavailable",
-          output: error.message,
+          output: `Docker could not start this check, so nothing was verified.\n${reason}`,
         });
-      });
-      child.on("close", (code) => {
+      child.on("error", (error) => {
         cleanup();
+        unavailable(error.message);
+      });
+      child.on("close", async (code) => {
+        cleanup();
+        if (await neverRan(code, idFile)) return unavailable(output);
         resolve({
           kind,
           revision: hash,
-          status:
-            code === 125 && !stopped
-              ? "unavailable"
-              : stopped || code !== 0
-                ? "failed"
-                : "passed",
+          status: stopped || code !== 0 ? "failed" : "passed",
           output: stopped
             ? "Execution cancelled or timed out.\n" + output
             : output,

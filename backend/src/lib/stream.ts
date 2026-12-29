@@ -34,22 +34,6 @@ export function endSSE(res: Response): void {
 
 // ─── Partial JSON section detection ────────────────────────
 
-const SECTION_KEYS = [
-  'appName',
-  'description',
-  'targetUsers',
-  'complexity',
-  'features',
-  'schema',
-  'endpoints',
-  'screens',
-  'architecture',
-  'code',
-  'effort',
-] as const;
-
-export type SectionKey = (typeof SECTION_KEYS)[number];
-
 /**
  * Attempt to close an incomplete JSON buffer by adding missing brackets/braces,
  * then parse it. Returns a partial object if successful, null otherwise.
@@ -123,25 +107,4 @@ export function tryParsePartial(
   } catch {
     return null;
   }
-}
-
-/**
- * Compare two partial parse results and return the list of newly completed section keys.
- */
-export function detectNewSections(
-  prev: Record<string, unknown> | null,
-  curr: Record<string, unknown> | null
-): SectionKey[] {
-  if (!curr) return [];
-  const newSections: SectionKey[] = [];
-
-  for (const key of SECTION_KEYS) {
-    const hadBefore = prev && key in prev && prev[key] !== undefined;
-    const hasNow = key in curr && curr[key] !== undefined;
-    if (hasNow && !hadBefore) {
-      newSections.push(key);
-    }
-  }
-
-  return newSections;
 }

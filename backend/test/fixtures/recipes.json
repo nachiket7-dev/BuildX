@@ -1,0 +1,357 @@
+{
+ "appName": "Pantry Notes",
+ "description": "Collect, plan and share family recipes",
+ "targetUsers": "People",
+ "complexity": "Medium",
+ "features": {
+  "authentication": [
+   "Email sign-in"
+  ],
+  "core": [
+   "Collect, plan and share family recipes"
+  ],
+  "admin": [],
+  "optional": []
+ },
+ "architecture": {
+  "frontend": "Next.js 16 (App Router)",
+  "backend": "Next.js route handlers",
+  "database": "PostgreSQL 15",
+  "auth": "JWT access tokens",
+  "hosting": "Vercel",
+  "flow": "Browser to API to database"
+ },
+ "schema": [
+  {
+   "table": "users",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "note": "unique not null"
+    },
+    {
+     "name": "display_name",
+     "type": "text",
+     "note": "not null"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamptz",
+     "note": "default now()"
+    }
+   ]
+  },
+  {
+   "table": "recipes",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "user_id",
+     "type": "uuid",
+     "note": "references users(id)"
+    },
+    {
+     "name": "title",
+     "type": "text",
+     "note": "not null"
+    },
+    {
+     "name": "description",
+     "type": "text"
+    },
+    {
+     "name": "image_url",
+     "type": "text",
+     "note": "nullable"
+    },
+    {
+     "name": "prep_minutes",
+     "type": "integer",
+     "note": "not null"
+    },
+    {
+     "name": "servings",
+     "type": "integer",
+     "note": "not null"
+    },
+    {
+     "name": "difficulty",
+     "type": "text",
+     "note": "check (difficulty in ('easy','medium','hard'))"
+    },
+    {
+     "name": "is_public",
+     "type": "boolean",
+     "note": "default false"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamptz",
+     "note": "default now()"
+    }
+   ]
+  },
+  {
+   "table": "ingredients",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "recipe_id",
+     "type": "uuid",
+     "note": "references recipes(id)"
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "note": "not null"
+    },
+    {
+     "name": "quantity",
+     "type": "numeric"
+    },
+    {
+     "name": "unit",
+     "type": "text"
+    }
+   ]
+  },
+  {
+   "table": "steps",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "recipe_id",
+     "type": "uuid",
+     "note": "references recipes(id)"
+    },
+    {
+     "name": "position",
+     "type": "integer",
+     "note": "not null"
+    },
+    {
+     "name": "instruction",
+     "type": "text",
+     "note": "not null"
+    }
+   ]
+  },
+  {
+   "table": "favorites",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "user_id",
+     "type": "uuid",
+     "note": "references users(id)"
+    },
+    {
+     "name": "recipe_id",
+     "type": "uuid",
+     "note": "references recipes(id)"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamptz",
+     "note": "default now()"
+    }
+   ]
+  },
+  {
+   "table": "meal_plans",
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "note": "primary key"
+    },
+    {
+     "name": "user_id",
+     "type": "uuid",
+     "note": "references users(id)"
+    },
+    {
+     "name": "recipe_id",
+     "type": "uuid",
+     "note": "references recipes(id)"
+    },
+    {
+     "name": "planned_for",
+     "type": "date",
+     "note": "not null"
+    },
+    {
+     "name": "meal",
+     "type": "text",
+     "note": "check (meal in ('breakfast','lunch','dinner'))"
+    }
+   ]
+  }
+ ],
+ "endpoints": [
+  {
+   "method": "POST",
+   "path": "/api/auth/register",
+   "description": "Create an account",
+   "auth": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/auth/login",
+   "description": "Sign in",
+   "auth": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/auth/me",
+   "description": "Get the signed-in user",
+   "auth": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/recipes",
+   "description": "Browse public recipes",
+   "auth": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/recipes/:id",
+   "description": "Get a recipe",
+   "auth": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/recipes",
+   "description": "Create a recipe",
+   "auth": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/recipes/:id",
+   "description": "Update a recipe",
+   "auth": true
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/recipes/:id",
+   "description": "Delete a recipe",
+   "auth": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/favorites",
+   "description": "List favorite recipes",
+   "auth": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/favorites",
+   "description": "Save a favorite",
+   "auth": true
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/favorites/:id",
+   "description": "Remove a favorite",
+   "auth": true
+  },
+  {
+   "method": "GET",
+   "path": "/api/meal-plans",
+   "description": "List planned meals",
+   "auth": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/meal-plans",
+   "description": "Plan a meal",
+   "auth": true
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/meal-plans/:id",
+   "description": "Remove a planned meal",
+   "auth": true
+  }
+ ],
+ "screens": [
+  {
+   "name": "Login",
+   "path": "/login",
+   "icon": "Layout",
+   "components": "Form"
+  },
+  {
+   "name": "Recipes",
+   "path": "/",
+   "icon": "Layout",
+   "components": "Recipe cards with pictures, search"
+  },
+  {
+   "name": "Recipe Details",
+   "path": "/recipes/:id",
+   "icon": "Layout",
+   "components": "Picture, ingredients, steps"
+  },
+  {
+   "name": "New Recipe",
+   "path": "/recipes/new",
+   "icon": "Layout",
+   "components": "Form"
+  },
+  {
+   "name": "Edit Recipe",
+   "path": "/recipes/:id/edit",
+   "icon": "Layout",
+   "components": "Form"
+  },
+  {
+   "name": "Meal Plan",
+   "path": "/meal-plan",
+   "icon": "Layout",
+   "components": "Week with meals"
+  },
+  {
+   "name": "Favorites",
+   "path": "/favorites",
+   "icon": "Layout",
+   "components": "Saved recipes"
+  }
+ ],
+ "code": {
+  "frontend": "",
+  "backend": "",
+  "sql": ""
+ },
+ "effort": {
+  "time": "2 weeks",
+  "complexity": "Medium",
+  "cost": "$20",
+  "team": "1"
+ },
+ "steps": [],
+ "roadmap": [],
+ "risks": []
+}

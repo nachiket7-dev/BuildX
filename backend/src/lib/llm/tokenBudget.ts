@@ -1,6 +1,5 @@
 import { LLMMessage, ToolDefinition } from './types';
 
-export const GROQ_TPM_LIMIT = 8000;
 export const GROQ_SAFE_INPUT_MAX = 4500;
 export const GROQ_SAFE_TOTAL_MAX = 7500;
 

@@ -22,6 +22,17 @@ import { BlueprintArtifact, type DemoArtifact } from "./BlueprintArtifact";
 import { demoBlueprint, demoIdea, DEMO_DURATIONS } from "./demoData";
 import { BorderBeam } from "../ui/BorderBeam";
 
+/** The demo shows the code as well, which follows after planning. */
+const STAGES = [
+  ...GENERATION_STAGES.slice(0, 4),
+  {
+    agent: "coder",
+    label: "Code",
+    title: "Assembling the code",
+    output: "Frontend & backend files",
+  },
+  ...GENERATION_STAGES.slice(4),
+];
 const views: DemoArtifact[] = [
   "features",
   "features",
@@ -111,7 +122,7 @@ export function ProductDemo({
     ? "Your blueprint, ready to explore."
     : step === 0
       ? "Every build starts with an idea."
-      : GENERATION_STAGES[step - 1].title;
+      : STAGES[step - 1].title;
 
   return (
     <figure
@@ -128,12 +139,12 @@ export function ProductDemo({
           <strong>{demoBlueprint.appName}</strong>
         </span>
         <span className="demo-mode">
-          <i /> Guided product demo
+          <i /> Product demo
         </span>
       </div>
       <div className="demo-brief">
         <span className="demo-brief-label">
-          <GitBranch size={16} /> THE IDEA
+          <GitBranch size={16} /> The idea
         </span>
         <p>{demoIdea}</p>
         <span className="demo-stack">
@@ -143,9 +154,9 @@ export function ProductDemo({
       <div className="demo-stage-layout">
         <nav className="demo-stage-rail" aria-label="Demo generation stages">
           <div className="demo-rail-heading">
-            THE BUILD SEQUENCE <span>06</span>
+            What happens next <span>6 steps</span>
           </div>
-          {GENERATION_STAGES.map((stage, index) => {
+          {STAGES.map((stage, index) => {
             const active = step === index + 1;
             const done = step > index + 1;
             return (
@@ -195,13 +206,6 @@ export function ProductDemo({
         <div className="demo-output">
           <div className="demo-output-header">
             <div>
-              <span className="eyebrow">
-                {complete
-                  ? "BLUEPRINT ASSEMBLED"
-                  : step === 0
-                    ? "FROM INTENT TO ARCHITECTURE"
-                    : `AGENT ${String(step).padStart(2, "0")} / 06`}
-              </span>
               <h3>{status}</h3>
             </div>
             <span
@@ -245,13 +249,13 @@ export function ProductDemo({
                 {showIdea ? (
                   <div className="demo-idea-canvas">
                     <span className="demo-idea-kicker">
-                      A FEW WORDS. A PLACE TO START.
+                      A few words are enough to start.
                     </span>
                     <div className="demo-idea-card">
                       <GitBranch size={22} />
                       <p>{demoIdea}</p>
                       <span>
-                        YOUR PROJECT BRIEF <ArrowRight size={14} />
+                        Your idea
                       </span>
                     </div>
                     <div className="demo-idea-outputs">
@@ -283,7 +287,7 @@ export function ProductDemo({
                   ? "Explore the artifacts above. Start your own project in Studio."
                   : step === 0
                     ? "An illustrative project, built around a real BuildX workflow."
-                    : GENERATION_STAGES[step - 1].output}
+                    : STAGES[step - 1].output}
             </span>
             <ArrowRight size={14} />
           </div>
@@ -291,10 +295,7 @@ export function ProductDemo({
       </div>
       <figcaption className="demo-playback">
         <span>
-          <span className="demo-caption-label">IDEA → BLUEPRINT</span>
-          <span className="demo-timing">
-            Simulated outputs · illustrative timing
-          </span>
+          <span className="demo-timing">An example. The results and the timing are made up.</span>
         </span>
         <div>
           <button

@@ -8,7 +8,6 @@ export const buildxEditorTheme = EditorView.theme(
       backgroundColor: '#0F0F12',
       color: '#E2E8F0',
       fontSize: '13px',
-      fontFamily: "'JetBrains Mono', 'Fira Code', 'Geist Mono', monospace",
       height: '100%',
     },
     '.cm-content': {
@@ -38,51 +37,10 @@ export const buildxEditorTheme = EditorView.theme(
     '.cm-lineNumbers .cm-gutterElement': {
       padding: '0 8px 0 12px',
     },
+    // CodeMirror sets its own font here, so one set on the editor itself never shows.
     '.cm-scroller': {
       overflow: 'auto',
-    },
-
-    // ─── CodeMirror 6 Merge Visual Styles (Cursor-Style Inline Diff) ───────
-    '&.cm-editor .cm-merge-inserted, &.cm-editor .cm-insertedLine, .cm-insertedLine, .cm-merge-b .cm-insertedLine': {
-      backgroundColor: 'rgba(16, 185, 129, 0.15) !important',
-      color: '#34D399 !important',
-    },
-    '&.cm-editor .cm-insertedText, .cm-insertedText': {
-      backgroundColor: 'rgba(16, 185, 129, 0.28) !important',
-      color: '#34D399 !important',
-    },
-    '&.cm-editor .cm-merge-deleted, &.cm-editor .cm-deletedLine, .cm-deletedLine, .cm-deletedChunk, .cm-merge-b .cm-deletedLine': {
-      backgroundColor: 'rgba(239, 68, 68, 0.15) !important',
-      color: '#F87171 !important',
-      textDecoration: 'line-through !important',
-    },
-    '&.cm-editor .cm-deletedText, .cm-deletedText': {
-      backgroundColor: 'rgba(239, 68, 68, 0.28) !important',
-      color: '#F87171 !important',
-      textDecoration: 'line-through !important',
-    },
-    '&.cm-editor .cm-changedLine, .cm-changedLine': {
-      backgroundColor: 'rgba(16, 185, 129, 0.12) !important',
-    },
-    '&.cm-editor .cm-changedText, .cm-changedText': {
-      backgroundColor: 'rgba(16, 185, 129, 0.25) !important',
-    },
-    '.cm-deletedChunk': {
-      borderLeft: '3px solid #ef4444 !important',
-      backgroundColor: 'rgba(239, 68, 68, 0.08) !important',
-    },
-    '.cm-insertedChunk': {
-      borderLeft: '3px solid #10b981 !important',
-      backgroundColor: 'rgba(16, 185, 129, 0.08) !important',
-    },
-    '.cm-changeGutter, .cm-changedLineGutter': {
-      width: '4px',
-    },
-    '.cm-insertedLineGutter': {
-      backgroundColor: 'rgba(16, 185, 129, 0.4) !important',
-    },
-    '.cm-deletedLineGutter': {
-      backgroundColor: 'rgba(239, 68, 68, 0.4) !important',
+      fontFamily: 'var(--font-mono)',
     },
   },
   { dark: true }

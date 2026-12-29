@@ -1,8 +1,7 @@
 import { Logo } from "./Logo";
 import { useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
-  ArrowUpRight,
   Code2,
   Grid,
   LogOut,
@@ -11,6 +10,7 @@ import {
   PanelLeftClose,
   Plus,
   Search,
+  Settings,
 } from './ui/icons';
 import { useAuth } from "../hooks/useAuth";
 import { Button } from "./ui/Button";
@@ -32,7 +32,8 @@ export function Header({
   projectTitle,
   onOpenCommandPalette,
 }: HeaderProps) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
   const { user, logout } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const links = [
@@ -65,26 +66,16 @@ export function Header({
           <Link to="/" className="brand-lockup" aria-label="BuildX home">
             <Logo />
           </Link>
-          <span className="app-header-context">
-            {projectTitle ? (
-              <>
-                <span className="app-header-context__title" title={projectTitle}>
-                  {projectTitle}
-                </span>
-                <span className="app-header-context__tag">
-                  {pathname.startsWith("/agent/") ? "Cortex IDE" : "Blueprint"}
-                </span>
-              </>
-            ) : pathname.startsWith("/blueprint/") ? (
-              "Project overview"
-            ) : pathname.startsWith("/agent") ? (
-              "Workspace"
-            ) : pathname === "/gallery" ? (
-              "Your next inspiration"
-            ) : (
-              "Architecture studio"
-            )}
-          </span>
+          {projectTitle && (
+            <span className="app-header-context">
+              <span className="app-header-context__title" title={projectTitle}>
+                {projectTitle}
+              </span>
+              <span className="app-header-context__place">
+                {pathname.startsWith("/agent/") ? "Workspace" : "Blueprint"}
+              </span>
+            </span>
+          )}
         </div>
         <nav className="app-header-nav" aria-label="Main navigation">
           {links.map(({ to, label, Icon }) => (
@@ -113,7 +104,7 @@ export function Header({
           )}
           {onDeploy && (
             <Button variant="secondary" onClick={onDeploy}>
-              Export <ArrowUpRight size={14} />
+              Export
             </Button>
           )}
           {user ? (
@@ -133,6 +124,11 @@ export function Header({
               }
               items={[
                 {
+                  label: "Your account",
+                  icon: <Settings size={14} />,
+                  onClick: () => navigate("/account"),
+                },
+                {
                   label: "Sign out",
                   icon: <LogOut size={14} />,
                   onClick: logout,
@@ -144,7 +140,7 @@ export function Header({
             <Link
               className="ui-button ui-button--secondary"
               to="/login"
-              state={{ from: pathname }}
+              state={{ from: pathname + search }}
             >
               Sign in
             </Link>
@@ -177,7 +173,6 @@ export function Header({
               onClick={() => setMenuOpen(false)}
             >
               {label}
-              <ArrowUpRight size={18} />
             </Link>
           ))}
         </nav>

@@ -2,8 +2,9 @@ import 'dotenv/config';
 import dns from 'dns';
 import app from './app';
 import { getProviderHealth } from './lib/llm/router';
+import { mailService } from './lib/mailer';
 import { closeDb } from './lib/db';
-import { abortAllActiveAgentRuns } from './routes/agent';
+import { abortAllActiveAgentRuns } from './lib/agent/activeRuns';
 import { stopAllPreviewSessions } from './lib/preview/runner';
 
 // Force Node to prefer IPv4 over IPv6 when resolving Supabase database URLs
@@ -25,6 +26,7 @@ const server = app.listen(PORT, () => {
   if (providers.custom.configured) {
     console.log(`   Custom LLM: ✓ set (${process.env.CUSTOM_LLM_MODEL || 'custom'})`);
   }
+  console.log(`   Email:      ${mailService() ? `✓ set (${mailService()})` : '○ optional — MAIL_FROM with BREVO_API_KEY or RESEND_API_KEY'}`);
   if (!providers.gemini.configured && !providers.openrouter.configured && !providers.zai.configured) {
     console.log(`   Get a free Gemini key at https://aistudio.google.com/app/apikey or OpenRouter key at https://openrouter.ai`);
   }

@@ -31,7 +31,9 @@ export default {
       },
       fontSize: {
         "2xs": ["var(--text-2xs)", "1rem"],
+        xs: ["var(--text-xs)", "1.125rem"],
         ui: ["var(--text-ui)", "1.25rem"],
+        sm: ["var(--text-sm)", "1.375rem"],
       },
       colors: {
         zinc: neutral,

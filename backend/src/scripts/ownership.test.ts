@@ -9,14 +9,14 @@ import Module from 'node:module';
  * Ownership & visibility isolation suite:
  * - Verifies a user cannot read, modify, delete, fork, or toggle visibility of another user's private blueprint.
  * - Verifies anonymous requests only see public blueprints (and only public-safe files).
- * - Verifies hardened ownership checks on /api/auth/chat/:id and /api/blueprint/check-github-repo,
+ * - Verifies hardened ownership checks on /api/auth/chat/:id and /api/blueprint/export-github,
  *   while /api/blueprint/export without ?id= remains optionalAuth for unsaved client-side ZIP exports.
  */
 test('Ownership suite enforces private blueprint isolation and public read-only guarantees across all routes', async () => {
   const root = path.resolve(__dirname, '../../..');
   const distDir = path.resolve(__dirname, '..');
   const prevNodePath = process.env.NODE_PATH;
-  process.env.NODE_PATH = path.join(root, 'node_modules');
+  process.env.NODE_PATH = ['backend/node_modules', 'node_modules'].map((folder) => path.join(root, folder)).join(path.delimiter);
   (Module as any)._initPaths();
 
   const savedEnv = { ...process.env };
@@ -120,6 +120,26 @@ test('Ownership suite enforces private blueprint isolation and public read-only 
     assert.ok(!otherMineList.data.some((b) => b.id === privateId));
     assert.ok(!otherMineList.data.some((b) => b.id === publicId));
 
+    // The pictures of the cards tell as much about a project as its plan does.
+    const coversFor = async (scope: string, token?: string) => {
+      const answer = await req(`/api/blueprint/covers${scope}`, 'GET', undefined, token);
+      assert.equal(answer.status, 200);
+      return Object.keys((await answer.json() as { data: Record<string, unknown> }).data);
+    };
+    for (const token of [undefined, otherToken, ownerToken]) {
+      for (const scope of ['', '?scope=public', '?scope=everything']) {
+        const shown = await coversFor(scope, token);
+        assert.ok(shown.includes(publicId), 'public covers include the public blueprint');
+        assert.ok(!shown.includes(privateId), 'public covers must never include a private blueprint');
+      }
+    }
+    assert.equal((await req('/api/blueprint/covers?scope=mine')).status, 401);
+    assert.deepEqual(await coversFor('?scope=mine', otherToken), []);
+    assert.deepEqual((await coversFor('?scope=mine', ownerToken)).sort(), [privateId, publicId].sort());
+    await db.saveBlueprintFile(publicId, 'frontend/src/index.css', ':root { --canvas: 1 2 3; }', 'css');
+    const redrawn = await (await req('/api/blueprint/covers')).json() as { data: Record<string, { colours: { canvas: string } }> };
+    assert.equal(redrawn.data[publicId].colours.canvas, '1 2 3', 'a kept picture is drawn again once the look of the app has changed');
+
     // 2. Private blueprint isolation (read, files, VFS, versions, preview, mutations, delete)
     assert.equal((await req(`/api/blueprint/${privateId}`, 'GET')).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}`, 'GET', undefined, otherToken)).status, 404);
@@ -143,6 +163,15 @@ test('Ownership suite enforces private blueprint isolation and public read-only 
     assert.equal((await req(`/api/blueprint/${privateId}/preview`, 'GET', undefined, otherToken)).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}/preview/source`, 'GET')).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}/preview/source`, 'GET', undefined, otherToken)).status, 404);
+    for (const part of ['screens', 'server']) {
+      assert.equal((await req(`/api/blueprint/${privateId}/preview/${part}`, 'GET')).status, 404);
+      assert.equal((await req(`/api/blueprint/${privateId}/preview/${part}`, 'GET', undefined, otherToken)).status, 404);
+    }
+    assert.equal((await req(`/api/blueprints/${privateId}/vfs/starter`, 'POST', {}, otherToken)).status, 404);
+    assert.equal((await req(`/api/blueprints/${privateId}/vfs/starter`, 'POST', {})).status, 401);
+    const change = { changes: { 'a.ts': { original: '', modified: 'x' } } };
+    assert.equal((await req(`/api/blueprints/${privateId}/vfs/changes`, 'POST', change, otherToken)).status, 404);
+    assert.equal((await req(`/api/blueprints/${privateId}/vfs/changes`, 'POST', change)).status, 401);
     assert.equal((await req(`/api/blueprint/${privateId}/runtime`, 'GET', undefined, otherToken)).status, 404);
     assert.equal((await req(`/api/agent/${privateId}/messages`, 'GET', undefined, otherToken)).status, 404);
 
@@ -192,14 +221,7 @@ test('Ownership suite enforces private blueprint isolation and public read-only 
 
     assert.equal((await req('/api/blueprint/export', 'POST', fixture)).status, 200);
 
-    assert.equal(
-      (await req('/api/blueprint/check-github-repo', 'POST', { id: privateId, appName: 'PrivateApp' }, otherToken)).status,
-      404,
-    );
-    assert.equal(
-      (await req('/api/blueprint/check-github-repo', 'POST', { id: privateId, appName: 'PrivateApp' }, ownerToken)).status,
-      200,
-    );
+    assert.equal((await req('/api/blueprint/export-github', 'POST', { id: privateId }, otherToken)).status, 404);
 
     // 5. Verify owner's blueprints remained unmodified by non-owner attempts
     const ownerPrivRes = await req(`/api/blueprint/${privateId}`, 'GET', undefined, ownerToken);

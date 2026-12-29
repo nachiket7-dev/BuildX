@@ -1,20 +1,24 @@
 import { Router, Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
 import {
   createUser,
   getUserByEmail,
   getUserById,
-  listUserBlueprints,
+  listBlueprints,
   renameBlueprint,
-  deleteBlueprint,
   getUserByGithubId,
-  createGithubUser,
-  linkUserGithub,
+  hasPassword,
+  noPassword,
+  updateUser,
   getChatMessages,
   getBlueprintOwnedByUser,
+  type UserRow,
 } from '../lib/db';
-import { generateToken, requireAuth } from '../lib/auth';
+import { accountOf, emailOf, hashPassword, isNewPassword, isPasswordOf, PASSWORD_RULE } from '../lib/accounts';
+import { generateToken, recheckSignIns, requireAuth } from '../lib/auth';
+import { githubAccountOf, GithubError } from '../lib/github';
+import { pageOf } from '../lib/paging';
+import { removeProject } from '../lib/removal';
 
 const router = Router();
 
@@ -23,258 +27,114 @@ const authLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Too many authentication attempts. Please try again later.' },
+  message: { error: 'Too many attempts. Try again in a few minutes.' },
 });
 
-function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<globalThis.Response> {
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(url, {
-    ...options,
-    signal: controller.signal as any,
-  }).finally(() => clearTimeout(id));
-}
+const EMAIL_TAKEN = 'There is already an account with this email address. Sign in instead.';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-class GithubOAuthError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
-}
-
-function getAllowedOAuthOrigins(): Set<string> {
-  const raw = [
-    ...(process.env.ALLOWED_ORIGINS || 'http://localhost:5173').split(','),
-    process.env.FRONTEND_URL || '',
-    process.env.NODE_ENV === 'production' ? 'https://my-buildx.vercel.app' : '',
-  ];
-  return new Set(raw.map((o) => o.trim().replace(/\/+$/, '')).filter(Boolean));
-}
-
-function validateOAuthRedirectUri(redirectUri: unknown): string | undefined {
-  if (redirectUri === undefined || redirectUri === null || redirectUri === '') return undefined;
-  if (typeof redirectUri !== 'string' || redirectUri.length > 500) {
-    throw new GithubOAuthError('Invalid OAuth redirect_uri', 400);
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(redirectUri);
-  } catch {
-    throw new GithubOAuthError('Invalid OAuth redirect_uri', 400);
-  }
-  const origin = parsed.origin.replace(/\/+$/, '');
-  const isDevLocalhost =
-    process.env.NODE_ENV !== 'production' &&
-    parsed.protocol === 'http:' &&
-    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-  if (parsed.pathname !== '/login/callback' || (!isDevLocalhost && !getAllowedOAuthOrigins().has(origin))) {
-    throw new GithubOAuthError('Invalid OAuth redirect_uri', 400);
-  }
-  return redirectUri;
-}
-
-async function exchangeGithubOAuthCode(
-  code: string,
-  redirectUri: unknown
-): Promise<{ accessToken: string; userData: { id: number; login: string; name?: string; email?: string | null } }> {
-  const validRedirectUri = validateOAuthRedirectUri(redirectUri);
-
-  const clientId = process.env.GITHUB_CLIENT_ID;
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-  if (!clientId || !clientSecret) {
-    console.error('[Auth] GitHub OAuth credentials not configured on backend');
-    throw new GithubOAuthError('GitHub OAuth is not configured on the server', 500);
-  }
-  const tokenBody: Record<string, string> = {
-    client_id: clientId,
-    client_secret: clientSecret,
-    code,
-  };
-  if (validRedirectUri) {
-    tokenBody.redirect_uri = validRedirectUri;
-  }
-
-  const tokenRes = await fetchWithTimeout('https://github.com/login/oauth/access_token', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    },
-    body: JSON.stringify(tokenBody),
-  });
-
-  if (!tokenRes.ok) {
-    throw new GithubOAuthError(
-      `GitHub token exchange failed: ${tokenRes.statusText}`,
-      tokenRes.status >= 400 && tokenRes.status < 500 ? 400 : 502
-    );
-  }
-
-  const tokenData = await tokenRes.json() as { access_token?: string; error?: string; error_description?: string };
-  if (tokenData.error || !tokenData.access_token) {
-    throw new GithubOAuthError(
-      tokenData.error_description || tokenData.error || 'Failed to obtain access token',
-      400
-    );
-  }
-
-  const accessToken = tokenData.access_token;
-  const userRes = await fetchWithTimeout('https://api.github.com/user', {
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'User-Agent': 'BuildX-App',
-    },
-  });
-
-  if (!userRes.ok) {
-    throw new GithubOAuthError(
-      `GitHub user fetch failed: ${userRes.statusText}`,
-      userRes.status === 401 ? 401 : 502
-    );
-  }
-
-  const userData = await userRes.json() as { id: number; login: string; name?: string; email?: string | null };
-  return { accessToken, userData };
-}
+/** What somebody gets who has just signed in. */
+const signedIn = (user: UserRow, viaGithub = false) => ({
+  success: true,
+  token: generateToken({ userId: user.id, email: user.email, version: user.sessionVersion, viaGithub }),
+  user: accountOf(user),
+});
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/auth/signup
 // Body: { name, email, password }
-// Returns: { success, token, user: { id, name, email } }
+// Returns: { success, token, user }
 // ─────────────────────────────────────────────────────────────
 router.post('/signup', authLimiter, async (req: Request, res: Response): Promise<void> => {
-  const { name, email, password } = req.body;
-
-  // Validate
-  if (!name || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
-    res.status(400).json({ error: 'Name must be between 2 and 100 characters' });
+  const { name, password } = req.body;
+  const email = emailOf(req.body.email);
+  if (typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
+    res.status(400).json({ error: 'Enter your name, with 2 to 100 characters.' });
     return;
   }
-  if (!email || typeof email !== 'string' || email.trim().length > 254 || !EMAIL_REGEX.test(email.trim())) {
-    res.status(400).json({ error: 'Valid email is required' });
+  if (!email) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
     return;
   }
-  if (!password || typeof password !== 'string' || password.length < 6 || password.length > 128) {
-    res.status(400).json({ error: 'Password must be between 6 and 128 characters' });
+  if (!isNewPassword(password)) {
+    res.status(400).json({ error: PASSWORD_RULE });
     return;
   }
 
   try {
-    // Check if email already exists inside the guarded block so database
-    // outages are converted into a controlled response.
-    const existing = await getUserByEmail(email.toLowerCase().trim());
-    if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists' });
+    if (await getUserByEmail(email)) {
+      res.status(409).json({ error: EMAIL_TAKEN });
       return;
     }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    const id = await createUser(name.trim(), email.toLowerCase().trim(), hashedPassword);
-
-    const token = generateToken({ userId: id, email: email.toLowerCase().trim() });
-
-    console.log(`[Auth] New user: ${name.trim()} (${email.toLowerCase().trim()})`);
-    res.status(201).json({
-      success: true,
-      token,
-      user: { id, name: name.trim(), email: email.toLowerCase().trim() },
-    });
+    const user = await getUserById(await createUser(name.trim(), email, await hashPassword(password)));
+    if (!user) throw new Error('The new account could not be read');
+    console.log(`[Auth] New account ${user.id}`);
+    res.status(201).json(signedIn(user));
   } catch (err) {
-    const pgErr = err as { code?: string };
-    if (pgErr.code === '23505') {
-      res.status(409).json({ error: 'An account with this email already exists' });
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: EMAIL_TAKEN });
       return;
     }
     console.error('[Auth] Signup error:', (err as Error).message);
-    res.status(500).json({ error: 'Failed to create account' });
+    res.status(500).json({ error: 'Your account could not be created. Try again in a moment.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/auth/login
 // Body: { email, password }
-// Returns: { success, token, user: { id, name, email } }
+// Returns: { success, token, user }
 // ─────────────────────────────────────────────────────────────
 router.post('/login', authLimiter, async (req: Request, res: Response): Promise<void> => {
-  const { email, password } = req.body;
-
-  if (
-    typeof email !== 'string' ||
-    typeof password !== 'string' ||
-    !email.trim() ||
-    email.length > 254 ||
-    !password ||
-    password.length > 128
-  ) {
-    res.status(400).json({ error: 'Valid email and password are required' });
+  const email = emailOf(req.body.email);
+  const { password } = req.body;
+  if (!email || typeof password !== 'string' || !password) {
+    res.status(400).json({ error: 'Enter your email address and your password.' });
     return;
   }
 
   try {
-    const user = await getUserByEmail(email.toLowerCase().trim());
-    if (!user) {
-      res.status(401).json({ error: 'Invalid email or password' });
+    const user = await getUserByEmail(email);
+    if (!user || !await isPasswordOf(user, password)) {
+      res.status(401).json({ error: 'The email address or the password is not right. If you joined with GitHub, continue with GitHub.' });
       return;
     }
-
-    const match = await bcrypt.compare(password, user.password);
-    if (!match) {
-      res.status(401).json({ error: 'Invalid email or password' });
-      return;
-    }
-
-    const token = generateToken({ userId: user.id, email: user.email });
-
-    console.log(`[Auth] Login: ${user.name} (${user.email})`);
-    res.json({
-      success: true,
-      token,
-      user: { id: user.id, name: user.name, email: user.email },
-    });
+    console.log(`[Auth] Sign-in of ${user.id}`);
+    res.json(signedIn(user));
   } catch (err) {
     console.error('[Auth] Login error:', (err as Error).message);
-    res.status(500).json({ error: 'Login failed' });
+    res.status(500).json({ error: 'You could not be signed in. Try again in a moment.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // GET /api/auth/me
 // Headers: Authorization: Bearer <token>
-// Returns: { success, user: { id, name, email } }
+// Returns: { success, user, confirmed }: whether they came from GitHub a moment ago
 // ─────────────────────────────────────────────────────────────
 router.get('/me', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
     const user = await getUserById(req.user!.userId);
     if (!user) {
-      res.status(404).json({ error: 'User not found' });
+      res.status(401).json({ error: 'This account does not exist any more.' });
       return;
     }
-
-    res.json({
-      success: true,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        githubLinked: Boolean(user.githubId),
-      },
-    });
+    res.json({ success: true, user: accountOf(user), confirmed: Boolean(req.user!.freshFromGithub) });
   } catch (err) {
     console.error('[Auth] /me error:', (err as Error).message);
-    res.status(500).json({ error: 'Failed to load account' });
+    res.status(500).json({ error: 'Your account could not be loaded. Try again in a moment.' });
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // GET /api/auth/my-blueprints
 // Headers: Authorization: Bearer <token>
-// Returns: { success, data: BlueprintListItem[] }
+// Query: ?page=0 for the newest projects, and so on
+// Returns: { success, data: BlueprintListItem[], more: boolean }
 // ─────────────────────────────────────────────────────────────
 router.get('/my-blueprints', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const items = await listUserBlueprints(req.user!.userId);
-    res.json({ success: true, data: items });
+    const { items, more } = await listBlueprints(req.user!.userId, pageOf(req));
+    res.json({ success: true, data: items, more });
   } catch (err) {
     console.error('[Auth] my-blueprints error:', (err as Error).message);
     res.status(500).json({ error: 'Failed to load blueprints' });
@@ -301,7 +161,8 @@ router.get('/chat/:id', requireAuth, async (req: Request, res: Response): Promis
   }
 });
 
-
+// ─────────────────────────────────────────────────────────────
+// PATCH /api/auth/blueprint/:id/rename
 // Body: { title: string }
 // ─────────────────────────────────────────────────────────────
 router.patch('/blueprint/:id/rename', requireAuth, async (req: Request, res: Response): Promise<void> => {
@@ -333,7 +194,7 @@ router.patch('/blueprint/:id/rename', requireAuth, async (req: Request, res: Res
 // ─────────────────────────────────────────────────────────────
 router.delete('/blueprint/:id', requireAuth, async (req: Request, res: Response): Promise<void> => {
   try {
-    const ok = await deleteBlueprint(req.params.id, req.user!.userId);
+    const ok = await removeProject(req.params.id, req.user!.userId);
     if (!ok) {
       res.status(404).json({ error: 'Blueprint not found or not owned by you' });
       return;
@@ -345,138 +206,109 @@ router.delete('/blueprint/:id', requireAuth, async (req: Request, res: Response)
   }
 });
 
+/** Tells why something with GitHub did not work. Only a GithubError has words for the person. */
+function githubFailed(res: Response, err: unknown, otherwise: string): void {
+  if (err instanceof GithubError) {
+    res.status(err.status).json({ error: err.message });
+    return;
+  }
+  console.error('[Auth] GitHub error:', (err as Error).message);
+  res.status(500).json({ error: otherwise });
+}
+
 // ─────────────────────────────────────────────────────────────
 // POST /api/auth/github/callback
-// Body: { code }
-// Returns: { success, token, user: { id, name, email } }
+// Body: { code, redirect_uri }
+// Returns: { success, token, user, passwordRemoved }
+// Signs somebody in, and never keeps GitHub's key: signing in needs no access to repositories.
 // ─────────────────────────────────────────────────────────────
 router.post('/github/callback', authLimiter, async (req: Request, res: Response): Promise<void> => {
   const { code, redirect_uri } = req.body;
-
   if (!code || typeof code !== 'string') {
-    res.status(400).json({ error: 'OAuth authorization code is required' });
+    res.status(400).json({ error: 'GitHub did not send a code to sign in with. Please start again.' });
     return;
   }
 
   try {
-    const { accessToken, userData } = await exchangeGithubOAuthCode(code, redirect_uri);
-    const githubId = String(userData.id);
-    const githubName = userData.name || userData.login;
-
-    // Fetch GitHub emails and enforce verified-email ownership before account lookup/linking
-    let email = '';
-    const emailsRes = await fetchWithTimeout('https://api.github.com/user/emails', {
-      headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'User-Agent': 'BuildX-App',
-      },
-    });
-    if (emailsRes.ok) {
-      const emailsData = await emailsRes.json() as Array<{ email: string; primary: boolean; verified: boolean }>;
-      const verifiedMatch = userData.email
-        ? emailsData.find((e) => e.verified && e.email.toLowerCase() === userData.email!.toLowerCase())
-        : undefined;
-      const primaryEmail =
-        verifiedMatch ||
-        emailsData.find((e) => e.primary && e.verified) ||
-        emailsData.find((e) => e.verified);
-      if (primaryEmail) {
-        email = primaryEmail.email;
-      }
-    }
-
+    const github = await githubAccountOf(code, redirect_uri);
+    const [email] = github.emails;
     if (!email) {
-      res.status(400).json({ error: 'A verified primary email is required on your GitHub account' });
+      res.status(400).json({ error: 'Your GitHub account has no confirmed email address. Confirm one at GitHub, then try again.' });
       return;
     }
 
-    const normalizedEmail = email.toLowerCase().trim();
-
-    // Authenticate user
-    let user = await getUserByGithubId(githubId);
-
-    if (user) {
-      // User exists with this GitHub account — update/refresh token
-      await linkUserGithub(user.id, githubId, accessToken);
-    } else {
-      // Check if a user with this email already exists
-      const existingUser = await getUserByEmail(normalizedEmail);
-      if (existingUser) {
-        if (existingUser.githubId && existingUser.githubId !== githubId) {
-          res.status(409).json({ error: 'This email is already linked to a different GitHub account' });
-          return;
-        }
-        // Link GitHub to this existing email account
-        await linkUserGithub(existingUser.id, githubId, accessToken);
-        user = await getUserByGithubId(githubId);
+    let user = await getUserByGithubId(github.id);
+    let passwordRemoved = false;
+    if (!user) {
+      const existing = await getUserByEmail(email);
+      if (existing?.githubId) {
+        res.status(409).json({ error: 'Your BuildX account is connected to another GitHub account. Use that one, or sign in with your password.' });
+        return;
+      }
+      if (!existing) {
+        user = await getUserById(await createUser(github.name, email, null, github.id));
+        console.log(`[Auth] New account ${user?.id} through GitHub`);
+      } else if (existing.emailVerified) {
+        user = await updateUser(existing.id, { githubId: github.id });
       } else {
-        // Create new user
-        await createGithubUser(githubName, normalizedEmail, githubId, accessToken);
-        user = await getUserByGithubId(githubId);
+        // Anybody can sign up with somebody else's address. Now that GitHub says whose it is, the
+        // password and the sign-ins from before must not open this person's account any more.
+        passwordRemoved = hasPassword(existing);
+        user = await updateUser(existing.id, { githubId: github.id, githubToken: null, emailVerified: true, password: noPassword() }, { endSessions: true });
+        recheckSignIns(existing.id);
       }
     }
+    if (!user) throw new Error('The account could not be read after signing in');
 
-    if (!user) {
-      throw new Error('Failed to retrieve user record after authentication');
-    }
-
-    const token = generateToken({ userId: user.id, email: user.email });
-
-    console.log(`[Auth] GitHub Login: ${user.name} (${user.email})`);
-    res.json({
-      success: true,
-      token,
-      user: { id: user.id, name: user.name, email: user.email },
-    });
+    console.log(`[Auth] Sign-in of ${user.id} through GitHub`);
+    res.json({ ...signedIn(user, true), passwordRemoved });
   } catch (err) {
-    if (err instanceof GithubOAuthError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    const errMsg = (err as Error).message;
-    console.error('[Auth] GitHub OAuth error:', errMsg);
-    res.status(500).json({ error: 'GitHub authentication failed' });
+    githubFailed(res, err, 'You could not be signed in with GitHub. Try again in a moment.');
   }
 });
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/auth/github/link
 // Headers: Authorization: Bearer <token>
-// Body: { code }
-// Links a GitHub account to the currently authenticated user
+// Body: { code, redirect_uri, confirm? }
+// Returns: { success, user, token? }
+// Connects a GitHub account to the person who is signed in, and keeps GitHub's key if it opens their
+// repositories. With `confirm`, it only checks that they are the person of the connected account.
 // ─────────────────────────────────────────────────────────────
 router.post('/github/link', authLimiter, requireAuth, async (req: Request, res: Response): Promise<void> => {
-  const { code, redirect_uri } = req.body;
-
+  const { code, redirect_uri, confirm } = req.body;
   if (!code || typeof code !== 'string') {
-    res.status(400).json({ error: 'OAuth authorization code is required' });
+    res.status(400).json({ error: 'GitHub did not send a code to sign in with. Please start again.' });
     return;
   }
 
   try {
-    const { accessToken, userData } = await exchangeGithubOAuthCode(code, redirect_uri);
-    const githubId = String(userData.id);
-
-    // Check if this GitHub account is already linked to another user
-    const existingGhUser = await getUserByGithubId(githubId);
-    if (existingGhUser && existingGhUser.id !== req.user!.userId) {
-      res.status(409).json({ error: 'This GitHub account is already linked to a different BuildX account' });
+    const github = await githubAccountOf(code, redirect_uri);
+    const before = await getUserById(req.user!.userId);
+    const isSame = before?.githubId === github.id;
+    if (confirm && !isSame) {
+      res.status(409).json({ error: 'That is not the GitHub account that is connected here. Sign in to GitHub with the connected one, then try again.' });
+      return;
+    }
+    const other = await getUserByGithubId(github.id);
+    if (other && other.id !== req.user!.userId) {
+      res.status(409).json({ error: 'This GitHub account is already connected to another BuildX account.' });
       return;
     }
 
-    // Link to current user
-    await linkUserGithub(req.user!.userId, githubId, accessToken);
+    const user = before && await updateUser(before.id, {
+      githubId: github.id,
+      // A key of the account that was connected before does not fit the new one.
+      ...(github.repositories ? { githubToken: github.token } : !isSame && { githubToken: null }),
+      ...(github.emails.includes(before.email) && { emailVerified: true }),
+    });
+    if (!user) throw new Error('The account could not be changed');
 
-    console.log(`[Auth] GitHub linked for user ${req.user!.userId}`);
-    res.json({ success: true, githubLinked: true });
+    console.log(`[Auth] GitHub connected to ${user.id}${github.repositories ? ', with repositories' : ''}`);
+    // Only the account that was connected before proves who this is.
+    res.json(isSame ? signedIn(user, true) : { success: true, user: accountOf(user) });
   } catch (err) {
-    if (err instanceof GithubOAuthError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    const errMsg = (err as Error).message;
-    console.error('[Auth] GitHub link error:', errMsg);
-    res.status(500).json({ error: 'Failed to link GitHub account' });
+    githubFailed(res, err, 'GitHub could not be connected. Try again in a moment.');
   }
 });
 

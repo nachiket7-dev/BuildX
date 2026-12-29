@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { rise } from "../lib/motion";
-import { AlertCircle, Check, ChevronRight, Copy, Cpu, Loader2, Sparkles, User } from "./ui/icons";
+import { fileLabel } from "../lib/filePaths";
+import { countLabel } from "../lib/utils";
+import { Check, ChevronRight, Copy, Loader2 } from "./ui/icons";
+import { Button } from "./ui/Button";
 import { FileTypeIcon } from "./ui/FileTypeIcon";
 
 export interface AgentChatMessage {
@@ -10,6 +13,8 @@ export interface AgentChatMessage {
   thinkingSteps?: string[];
   model?: string;
   error?: boolean;
+  /** A run that ended early and what was asked of it, to go on from there. */
+  resume?: { runId: string; prompt: string };
   telemetry?: {
     planner?: {
       modelUsed: string;
@@ -18,7 +23,7 @@ export interface AgentChatMessage {
     };
     patches?: Array<{
       filePath: string;
-      modelUsed: string;
+      modelUsed?: string;
       executionTimeMs?: number;
       wasFallback?: boolean;
     }>;
@@ -81,11 +86,17 @@ function formatDurationMs(ms?: number): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
+/** Which model did it, and how long that took. */
+function describeWork({ modelUsed, executionTimeMs, wasFallback }: { modelUsed?: string; executionTimeMs?: number; wasFallback?: boolean }): string {
+  const time = formatDurationMs(executionTimeMs);
+  return `${formatAgentModelName(modelUsed ?? "")}${time && ` in ${time}`}${wasFallback ? ", because the first choice did not answer" : ""}`;
+}
+
 const stages: Record<string, string> = {
   INGESTION: "Reading the workspace",
   PLANNING: "Planning the changes",
-  DIFF_GENERATION: "Preparing changes",
-  SCHEMA_VERIFIER: "Checking changes",
+  DIFF_GENERATION: "Writing the changes",
+  SCHEMA_VERIFIER: "Checking the changes",
 };
 
 const FILE_REF_RE =
@@ -114,7 +125,7 @@ function AgentCodeBlock({ lang, code }: { lang: string; code: string }) {
           aria-label={copied ? "Copied snippet" : "Copy code snippet"}
           title={copied ? "Copied" : "Copy snippet"}
         >
-          {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
+          {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
           <span>{copied ? "Copied" : "Copy"}</span>
         </button>
       </div>
@@ -145,8 +156,8 @@ function renderInlineSegments(
             onClick={() => onSelectFile(targetPath, targetLine)}
             title={targetLine ? `Open ${targetPath} at line ${targetLine}` : `Open ${targetPath}`}
           >
-            <FileTypeIcon name={targetPath} size={12} />
-            <span>{inner}</span>
+            <FileTypeIcon name={targetPath} size={14} />
+            <span>{fileLabel(targetPath)}{targetLine ? `:${targetLine}` : ""}</span>
           </button>
         );
       }
@@ -180,6 +191,13 @@ function renderInlineSegments(
   });
 }
 
+/** Code inside a list is as far in as the list. */
+function withoutIndent(code: string): string {
+  const lines = code.trimEnd().split("\n");
+  const indent = Math.min(...lines.filter((line) => line.trim()).map((line) => line.search(/\S/)));
+  return Number.isFinite(indent) ? lines.map((line) => line.slice(indent)).join("\n") : "";
+}
+
 function renderFormattedAgentContent(
   content: string,
   onSelectFile?: (path: string, line?: number) => void,
@@ -191,8 +209,8 @@ function renderFormattedAgentContent(
       const inner = block.slice(3, -3);
       const nl = inner.indexOf("\n");
       const lang = nl > -1 ? inner.slice(0, nl).trim() : "";
-      const code = nl > -1 ? inner.slice(nl + 1).replace(/\n$/, "") : inner;
-      return <AgentCodeBlock key={bIdx} lang={lang} code={code} />;
+      const code = nl > -1 ? inner.slice(nl + 1) : inner;
+      return <AgentCodeBlock key={bIdx} lang={lang} code={withoutIndent(code)} />;
     }
 
     const lines = block.split("\n");
@@ -253,9 +271,12 @@ function renderFormattedAgentContent(
 export function AgentMessage({
   message,
   onSelectFile,
+  onContinue,
 }: {
   message: AgentChatMessage;
   onSelectFile?: (path: string, line?: number) => void;
+  /** Goes on with a run that ended early. Leave it out while that is not possible. */
+  onContinue?: () => void;
 }) {
   const { role, content, telemetry, thinkingSteps = [] } = message;
   const reducedMotion = useReducedMotion();
@@ -264,9 +285,8 @@ export function AgentMessage({
 
   useEffect(() => () => clearTimeout(copyTimer.current), []);
 
-  const hasDetails = Boolean(
-    thinkingSteps.length || telemetry?.planner || telemetry?.patches?.length,
-  );
+  const authored = telemetry?.patches?.filter((patch) => patch.modelUsed) ?? [];
+  const hasDetails = Boolean(thinkingSteps.length || telemetry?.planner || authored.length);
   const longRequest =
     role === "user" && (content.length > 550 || content.split("\n").length > 7);
 
@@ -293,43 +313,26 @@ export function AgentMessage({
       className={`agent-message agent-message--${role}${message.error ? " agent-message--error" : ""}`}
       aria-label={role === "user" ? "Your message" : "Agent response"}
     >
-      <div className="agent-message-author">
-        <span className="agent-message-author__identity">
-          {role === "user" ? (
-            <>
-              <span className="agent-avatar agent-avatar--user" aria-hidden="true">
-                <User size={11} />
-              </span>
-              <span>You</span>
-            </>
-          ) : (
-            <>
-              <span className="agent-avatar agent-avatar--bot" aria-hidden="true">
-                {message.error ? <AlertCircle size={11} /> : <Sparkles size={11} />}
-              </span>
-              <span>BuildX</span>
-              {resolvedModelLabel && (telemetry?.planner || telemetry?.patches?.length || message.model) && (
-                <span className="agent-message-model-badge" title="Model used for this response">
-                  <Cpu size={10} aria-hidden="true" />
-                  {resolvedModelLabel}
-                </span>
-              )}
-            </>
+      {role === "assistant" && (
+        <div className="agent-message-author">
+          <strong>Agent</strong>
+          {resolvedModelLabel && (telemetry?.planner || telemetry?.patches?.length || message.model) && (
+            <span title="The AI model that answered">{resolvedModelLabel}</span>
           )}
-        </span>
-        {message.error && <span className="agent-message-error-tag">Request failed</span>}
-        {content && (
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="agent-message-copy"
-            aria-label={copied ? "Copied message" : "Copy message"}
-            title={copied ? "Copied" : "Copy message"}
-          >
-            {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
-          </button>
-        )}
-      </div>
+          {message.error && <span className="agent-message-error-tag">Did not finish</span>}
+          {content && (
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="agent-message-copy"
+              aria-label={copied ? "Copied message" : "Copy message"}
+              title={copied ? "Copied" : "Copy message"}
+            >
+              {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            </button>
+          )}
+        </div>
+      )}
       {longRequest ? (
         <details className="agent-request-details">
           <summary>
@@ -338,7 +341,7 @@ export function AgentMessage({
               {content.split("\n")[0].length > 120 ? "…" : ""}
             </span>
             <small>
-              Show full request <ChevronRight size={12} />
+              Show full request <ChevronRight size={16} />
             </small>
           </summary>
           <div className="agent-message-content">{content}</div>
@@ -350,6 +353,11 @@ export function AgentMessage({
       ) : (
         <div className="agent-message-content">{content}</div>
       )}
+      {message.resume && onContinue && (
+        <Button type="button" variant="secondary" size="sm" className="mt-2" onClick={onContinue}>
+          Continue
+        </Button>
+      )}
       {role === "assistant" && (telemetry?.patches?.length ?? 0) > 0 && onSelectFile && (
         <div className="agent-patch-chips" aria-label="Modified files">
           {telemetry!.patches!.map((patch, idx) => (
@@ -360,8 +368,8 @@ export function AgentMessage({
               onClick={() => onSelectFile(patch.filePath)}
               title={`Open ${patch.filePath}`}
             >
-              <FileTypeIcon name={patch.filePath} size={12} />
-              <span>{patch.filePath.split("/").pop()}</span>
+              <FileTypeIcon name={patch.filePath} size={14} />
+              <span>{fileLabel(patch.filePath)}</span>
             </button>
           ))}
         </div>
@@ -369,35 +377,16 @@ export function AgentMessage({
       {role === "assistant" && hasDetails && (
         <details className="agent-run-details">
           <summary>
-            <ChevronRight size={12} /> Run details{" "}
+            <ChevronRight size={16} /> Run details{" "}
             <span>
-              {thinkingSteps.length
-                ? `${thinkingSteps.length} ${thinkingSteps.length === 1 ? "activity" : "activities"}`
-                : "Models & files"}
+              {thinkingSteps.length > 0 && countLabel(thinkingSteps.length, "step")}
             </span>
           </summary>
-          {telemetry?.planner && (
-            <p className="agent-model-detail">
-              Planner · {formatAgentModelName(telemetry.planner.modelUsed)}
-              {formatDurationMs(telemetry.planner.executionTimeMs)
-                ? ` · ${formatDurationMs(telemetry.planner.executionTimeMs)}`
-                : ""}
-              {telemetry.planner.wasFallback ? " (fallback)" : ""}
-            </p>
-          )}
-          {telemetry?.patches?.map((patch, index) => (
-            <p
-              className="agent-model-detail"
-              key={`${patch.filePath}-${index}`}
-            >
+          {telemetry?.planner && <p className="agent-model-detail">Written by {describeWork(telemetry.planner)}</p>}
+          {authored.map((patch, index) => (
+            <p className="agent-model-detail" key={`${patch.filePath}-${index}`}>
               <code>{patch.filePath}</code>
-              <span>
-                {formatAgentModelName(patch.modelUsed)}
-                {formatDurationMs(patch.executionTimeMs)
-                  ? ` · ${formatDurationMs(patch.executionTimeMs)}`
-                  : ""}
-                {patch.wasFallback ? " (fallback)" : ""}
-              </span>
+              <span>{describeWork(patch)}</span>
             </p>
           ))}
           {thinkingSteps.length > 0 && (
@@ -416,8 +405,8 @@ export function AgentMessage({
 const STAGE_STEPS = [
   { id: "INGESTION", label: "Read" },
   { id: "PLANNING", label: "Plan" },
-  { id: "DIFF_GENERATION", label: "Patch" },
-  { id: "SCHEMA_VERIFIER", label: "Verify" },
+  { id: "DIFF_GENERATION", label: "Write" },
+  { id: "SCHEMA_VERIFIER", label: "Check" },
 ] as const;
 
 export function AgentRunStatus({
@@ -479,10 +468,10 @@ export function AgentRunStatus({
       {(steps.length > 0 || plan || model) && (
         <details className="agent-run-details">
           <summary>
-            <ChevronRight size={12} /> View activity
+            <ChevronRight size={16} /> View activity
             {steps.length > 0 && <span>{steps.length}</span>}
           </summary>
-          {model && <p className="agent-model-detail">Model · {formatAgentModelName(model)}</p>}
+          {model && <p className="agent-model-detail">Model: {formatAgentModelName(model)}</p>}
           {plan && (
             <div className="agent-plan">
               <span>Plan</span>

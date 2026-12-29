@@ -61,10 +61,9 @@ const SCHEMA_BEAMS: AnimatedBeamEdge[] = [
 
 const WORKFLOW_STAGES = [
   {
-    kicker: "01 / YOUR BRIEF",
     summary:
       "Describe who the app serves, the essential features, and your preferred stack. Your draft stays with you when you sign in.",
-    previewLabel: "STUDIO COMPOSER",
+    previewLabel: "Your idea",
     chips: ["Next.js", "PostgreSQL", "Clerk Auth"],
     lines: [
       { label: "Goal", text: "Multi-tenant analytics workspace for revenue teams" },
@@ -72,10 +71,9 @@ const WORKFLOW_STAGES = [
     ],
   },
   {
-    kicker: "02 / YOUR BLUEPRINT",
     summary:
       "Inspect the features, data model, API endpoints, screens, architecture, diagrams, and effort estimate in one place.",
-    previewLabel: "CONNECTED ARTIFACTS",
+    previewLabel: "Your blueprint",
     chips: ["4 tables", "9 endpoints", "6 screens"],
     lines: [
       { label: "Schema", text: "orgs ─< projects ─< events (indexed FK)" },
@@ -83,10 +81,9 @@ const WORKFLOW_STAGES = [
     ],
   },
   {
-    kicker: "03 / YOUR WORKSPACE",
     summary:
       "Ask for a change, review the proposed diff, and decide what to keep. Explore the preview or export the project.",
-    previewLabel: "CORTEX DIFF + PREVIEW",
+    previewLabel: "Your workspace",
     chips: ["+14 −3 lines", "Preview Live", "GitHub ready"],
     lines: [
       { label: "Patch", text: "+ export function CohortChart({ range }) {" },
@@ -140,7 +137,6 @@ export function MechanismSection() {
       <section className="landing-section" id="features">
         <div className="landing-container">
           <div className="section-intro">
-            <p className="eyebrow">01 / ROOM TO BUILD</p>
             <h2>
               From the big picture
               <br />
@@ -341,7 +337,6 @@ export function MechanismSection() {
       <section className="landing-section workflow-section" id="how-it-works">
         <div className="landing-container">
           <div className="section-intro">
-            <p className="eyebrow">02 / A CLEAR PATH FORWARD</p>
             <h2>One idea. Three steps.</h2>
           </div>
           <div className="workflow-selector" aria-label="Explore the workflow">
@@ -393,7 +388,6 @@ export function MechanismSection() {
               {...swap(reducedMotion)}
             >
               <div className="workflow-detail__copy">
-                <span>{activeWorkflow.kicker}</span>
                 <p>{activeWorkflow.summary}</p>
               </div>
               <div className="workflow-detail__visual" aria-hidden="true">

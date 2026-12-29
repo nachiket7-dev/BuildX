@@ -2,12 +2,13 @@ import { RouteLoading } from "./ui/RouteLoading";
 import { AVAILABLE_MODELS, useModel, type ModelId } from "../hooks/useModel";
 import { useToast } from "../hooks/useToast";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-import { Outlet, useLocation, useNavigate } from "react-router-dom";
+import { Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Header } from "./Header";
 import { Sidebar } from "./Sidebar";
 import { SkipLink } from "./SkipLink";
 import { BlueprintSessionProvider } from "../hooks/useBlueprintSession";
 import { VFSProvider } from "../context/VFSContext";
+import { CodeGenerationProvider } from "../context/CodeGenerationContext";
 import { useAuth } from "../hooks/useAuth";
 import { useBlueprintDetail } from "../hooks/useBlueprints";
 import { useLinger } from "../hooks/useLinger";
@@ -22,10 +23,9 @@ const CommandPalette = lazy(() =>
   import("./CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
 export type AppShellOutletContext = {
-  sidebarOpen: boolean;
   onDeploy?: (target?: ExportTarget) => void;
 };
-const FULL_BLEED_ROUTES = ["/agent", "/gallery"];
+const FULL_BLEED_ROUTES = ["/agent", "/gallery", "/account", "/privacy"];
 
 export function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -40,8 +40,7 @@ export function AppShell() {
   const { user, authReady } = useAuth();
   const desktop = useMediaQuery("(min-width: 1024px)");
 
-  // Full-bleed routes (Cortex IDE & Community Gallery) hide the global sidebar
-  // to maximize workspace real estate and stretch to 100% viewport width.
+  // The list of projects is for the studio. These pages need the room, or have nothing to do with it.
   const isFullBleed = FULL_BLEED_ROUTES.some((route) =>
     pathname.startsWith(route),
   );
@@ -72,6 +71,17 @@ export function AppShell() {
   useEffect(() => {
     setIsDeployModalOpen(false);
   }, [routeId]);
+  // Whoever allowed an export on GitHub comes back to the dialog.
+  const [params, setParams] = useSearchParams();
+  const isBackFromGithub = params.get("export") === "github";
+  useEffect(() => {
+    if (!isBackFromGithub || !canExport) return;
+    openExport("github");
+    setParams((current) => {
+      current.delete("export");
+      return current;
+    }, { replace: true });
+  }, [isBackFromGithub, canExport, openExport, setParams]);
 
   // Global Cmd+K for non-agent pages (agent pages have their own handler)
   useEffect(() => {
@@ -158,20 +168,21 @@ export function AppShell() {
               } flex flex-col relative z-10`}
               style={{ marginLeft: sidebarVisible && desktop ? 280 : 0 }}
             >
-              <ErrorBoundary resetKey={pathname}>
-                <Suspense
-                  fallback={<RouteLoading label="Opening your project" />}
-                >
-                  <Outlet
-                    context={
-                      {
-                        sidebarOpen: sidebarVisible && desktop,
-                        onDeploy: canExport ? openExport : undefined,
-                      } satisfies AppShellOutletContext
-                    }
-                  />
-                </Suspense>
-              </ErrorBoundary>
+              <CodeGenerationProvider blueprintId={routeId}>
+                <ErrorBoundary resetKey={pathname}>
+                  <Suspense
+                    fallback={<RouteLoading label="Opening your project" />}
+                  >
+                    <Outlet
+                      context={
+                        {
+                          onDeploy: canExport ? openExport : undefined,
+                        } satisfies AppShellOutletContext
+                      }
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              </CodeGenerationProvider>
             </div>
           </div>
 
@@ -194,6 +205,7 @@ export function AppShell() {
                 appName="BuildX"
                 scope="global"
                 canExport={canExport}
+                isOwner={activeBlueprint?.isOwner}
               />
             )}
           </Suspense>

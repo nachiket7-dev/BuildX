@@ -127,54 +127,54 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
     const isItemRoute = ITEM_PARAM_RE.test(ep.path);
     const authRequired = ep.auth !== undefined ? Boolean(ep.auth) : !isPublicEntry;
 
-    let ownershipRule = 'Scope read access to authorized user or explicit public records only.';
+    let ownershipRule = 'Return only records that this person may see.';
     let severity: 'ok' | 'warn' | 'risk' = 'ok';
     let note: string | undefined;
 
     if (isPublicEntry) {
-      ownershipRule = 'Public authentication/health route — enforce rate limiting and input validation.';
+      ownershipRule = 'Anyone can call this, so limit how often and check what is sent.';
       if (isMutating && ep.path.includes('login')) {
-        note = 'Add brute-force throttling and generic invalid-credentials errors.';
+        note = 'Slow down repeated attempts, and never say whether the email or the password was wrong.';
       }
     } else if (isAdmin) {
-      ownershipRule = 'Require authenticated session AND server-verified admin role claim.';
+      ownershipRule = 'Only for administrators. Check the role on the server, not in the browser.';
       if (ep.auth === false) {
         severity = 'risk';
-        note = 'Admin endpoint is marked unauthenticated (auth: false).';
+        note = 'This administrator endpoint is open to everyone.';
       } else if (ep.auth === undefined) {
         severity = 'warn';
-        note = 'auth flag omitted; ensure admin guard middleware is explicitly attached.';
+        note = 'The plan does not say that sign-in is needed here. Make sure it is.';
       }
     } else if (isItemRoute) {
-      ownershipRule = 'Require authenticated user ownership check (record.userId === authUser.id) or explicit public read guard.';
+      ownershipRule = 'Check on the server that the record belongs to the person who asks, or that it is meant to be public.';
       if (ep.auth === false && isMutating) {
         severity = 'risk';
-        note = 'Unauthenticated item mutation invites unauthorized modification/IDOR.';
+        note = 'Anyone could change or delete records here without signing in.';
       } else if (ep.auth === false) {
         severity = 'warn';
-        note = 'Public item lookup — verify only intentionally public records are exposed.';
+        note = 'Anyone can read a single record here. Make sure that only public ones are returned.';
       }
     } else if (isMutating) {
-      ownershipRule = 'Require authenticated session, validate request body with Zod, and derive userId from server session.';
+      ownershipRule = 'Ask for sign-in, check what is sent, and take the user from the session instead of the request.';
       if (ep.auth === false) {
         severity = 'risk';
-        note = 'Unauthenticated write route without abuse protection or auth check.';
+        note = 'Anyone can add or change data here without signing in.';
       } else if (ep.auth === undefined) {
         severity = 'warn';
-        note = 'auth flag not explicitly set; default to protected unless intentionally public.';
+        note = 'The plan does not say whether sign-in is needed here. Ask for it unless this is meant to be public.';
       }
     } else if (ep.auth === false) {
-      ownershipRule = 'Public collection read — strip PII (emails, tokens, private flags) from projection.';
+      ownershipRule = 'Anyone can read this list, so leave out emails, tokens and other private fields.';
       severity = 'warn';
     } else {
-      ownershipRule = 'Filter rows by authenticated user/tenant context on the server.';
+      ownershipRule = 'Return only the records of the person who is signed in.';
     }
 
     if (severity === 'risk') {
       warnings.push({
         id: `ep-risk-${ep.method}-${ep.path}`,
         severity: 'high',
-        title: `Unauthenticated sensitive route: ${ep.method} ${ep.path}`,
+        title: `${ep.method} ${ep.path} is open to everyone`,
         detail: note || ownershipRule,
         resource: `${ep.method} ${ep.path}`,
       });
@@ -205,18 +205,18 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
       warnings.push({
         id: `seq-id-${table.table}`,
         severity: 'high',
-        title: `Sequential IDs on "${table.table}" without clear ownership scoping`,
+        title: `Records in "${table.table}" can be guessed`,
         detail: ownerCol
-          ? `Uses sequential integer PK with item route lacking explicit auth enforcement — verify server-side ownership checks on every :id query.`
-          : `Uses sequential integer PK and has no detected owner column (e.g. user_id). Prefer UUID primary keys and add ownership checks to prevent IDOR enumeration.`,
+          ? 'They are numbered 1, 2, 3, and an endpoint returns single records without clearly asking for sign-in. Check on the server whose record it is, or use UUIDs as ids.'
+          : 'They are numbered 1, 2, 3, and no column says who owns a record. Use UUIDs as ids and add a column such as user_id.',
         resource: table.table,
       });
     } else if (seqPk) {
       warnings.push({
         id: `seq-pk-${table.table}`,
         severity: 'medium',
-        title: `Sequential integer primary key on "${table.table}"`,
-        detail: `Prefer UUIDv4/gen_random_uuid() on externally addressable IDs so record volume and adjacent IDs cannot be guessed.`,
+        title: `Records in "${table.table}" are numbered`,
+        detail: 'Whoever sees one id can guess the next one and how many there are. UUIDs avoid that.',
         resource: table.table,
       });
     }
@@ -225,8 +225,8 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
       warnings.push({
         id: `rls-owner-${table.table}`,
         severity: 'medium',
-        title: `No owner column detected on Supabase table "${table.table}"`,
-        detail: `Generated RLS defaults "${table.table}" to deny-all until an ownership column (user_id / owner_id) or role policy is added.`,
+        title: `"${table.table}" has no owner column`,
+        detail: 'The rules below keep this table closed until a column such as user_id says whose record it is.',
         resource: table.table,
       });
     }
@@ -237,13 +237,13 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
   if (isMongo) {
     secrets.push({
       envVar: 'MONGODB_URI',
-      reason: 'Database connection string with credentials.',
+      reason: 'The address of the database, with its password.',
       neverExposeIn: clientEnvHint,
     });
   } else {
     secrets.push({
       envVar: 'DATABASE_URL',
-      reason: 'PostgreSQL connection string with database credentials.',
+      reason: 'The address of the database, with its password.',
       neverExposeIn: clientEnvHint,
     });
   }
@@ -251,31 +251,31 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
   if (isSupabase) {
     secrets.push({
       envVar: 'SUPABASE_SERVICE_ROLE_KEY',
-      reason: 'Bypasses Row Level Security — server-only admin privilege.',
+      reason: 'Gets past every access rule of the database.',
       neverExposeIn: clientEnvHint,
     });
   }
   if (authText.includes('clerk')) {
     secrets.push({
       envVar: 'CLERK_SECRET_KEY',
-      reason: 'Server SDK credential for verifying sessions and managing users.',
+      reason: 'Lets the server check who is signed in and manage accounts.',
       neverExposeIn: clientEnvHint,
     });
     secrets.push({
       envVar: 'CLERK_WEBHOOK_SECRET',
-      reason: 'Verifies webhook signatures from Clerk.',
+      reason: 'Proves that a message really comes from Clerk.',
       neverExposeIn: clientEnvHint,
     });
   } else if (authText.includes('nextauth') || authText.includes('auth.js')) {
     secrets.push({
       envVar: 'NEXTAUTH_SECRET',
-      reason: 'Signs and encrypts session tokens and cookies.',
+      reason: 'Signs the sign-in cookies. Whoever has it can sign in as anyone.',
       neverExposeIn: clientEnvHint,
     });
   } else {
     secrets.push({
       envVar: 'JWT_SECRET',
-      reason: 'Signs and verifies authentication JWTs.',
+      reason: 'Signs the sign-in tokens. Whoever has it can sign in as anyone.',
       neverExposeIn: clientEnvHint,
     });
   }
@@ -283,33 +283,33 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
   if (/stripe|payment|checkout|billing|escrow/.test(fullText)) {
     secrets.push({
       envVar: 'STRIPE_SECRET_KEY',
-      reason: 'Authorizes server-side charges, refunds, and customer objects.',
+      reason: 'Takes payments and pays them back.',
       neverExposeIn: clientEnvHint,
     });
     secrets.push({
       envVar: 'STRIPE_WEBHOOK_SECRET',
-      reason: 'Validates incoming Stripe webhook signatures.',
+      reason: 'Proves that a message really comes from Stripe.',
       neverExposeIn: clientEnvHint,
     });
   }
   if (/oauth|github|google login/.test(fullText)) {
     secrets.push({
       envVar: 'OAUTH_CLIENT_SECRET',
-      reason: 'Exchanges authorization codes for access tokens on the backend.',
+      reason: 'Completes sign-in with Google and other accounts.',
       neverExposeIn: clientEnvHint,
     });
   }
-  if (/email|smtp|resend|sendgrid|mail/.test(fullText)) {
+  if (/mail|smtp|resend|sendgrid/.test(fullText)) {
     secrets.push({
       envVar: 'EMAIL_API_KEY',
-      reason: 'Authenticates transactional email delivery.',
+      reason: 'Sends email in the name of the app.',
       neverExposeIn: clientEnvHint,
     });
   }
-  if (/ai|llm|openai|gemini|anthropic|rag/.test(fullText)) {
+  if (/\b(?:ai|llm|rag|chatbot)\b|openai|gemini|anthropic/.test(fullText)) {
     secrets.push({
       envVar: 'LLM_API_KEY',
-      reason: 'AI provider API keys must be proxied through backend routes.',
+      reason: 'Pays for the AI requests of the app.',
       neverExposeIn: clientEnvHint,
     });
   }
@@ -318,7 +318,7 @@ export function analyzeBlueprintSecurity(blueprint: Blueprint): SecurityReviewRe
 
   return {
     disclaimer:
-      'Derived static security guidance from blueprint metadata — not a runtime scan or security guarantee.',
+      'Worked out from the blueprint. This is advice, not a test of the finished app.',
     isSupabase,
     isMongo,
     endpoints,

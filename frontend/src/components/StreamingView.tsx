@@ -58,7 +58,6 @@ export function StreamingView({
         <span className="feature-icon">
           <Loader2 size={22} className={reducedMotion ? undefined : "animate-spin"} />
         </span>
-        <p className="eyebrow">YOUR IDEA IS TAKING SHAPE</p>
         <h1>{partialBlueprint.appName || "Building your blueprint"}</h1>
         <p>
           We’re connecting the data, features, and screens for your project.
@@ -71,7 +70,7 @@ export function StreamingView({
           </span>
           <span className="tabular-nums flex items-center gap-1.5">
             <span>
-              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} elapsed ·
+              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
             </span>
             <NumberFlow value={percent} suffix="%" />
           </span>

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { DURATION, EASE_OUT } from "../../lib/motion";
-import { ArrowDown, ArrowUpRight } from "../ui/icons";
 import { Link } from "react-router-dom";
 import { ProductDemo } from "./ProductDemo";
 import type { DemoArtifact } from "./BlueprintArtifact";
@@ -45,10 +44,6 @@ export function LandingHero({ ready = true }: { ready?: boolean }) {
       <div className="landing-container">
         <div className="landing-hero-copy">
           <motion.div {...enter(0.02)}>
-            <p className="eyebrow">
-              <span className="eyebrow-line" /> YOUR IDEA. EVERY LAYER.
-              CONNECTED.
-            </p>
             <h1>
               Think it through.
               <br />
@@ -66,10 +61,10 @@ export function LandingHero({ ready = true }: { ready?: boolean }) {
                 to="/create"
                 className="ui-button ui-button--primary ui-button--lg"
               >
-                Launch Studio <ArrowUpRight size={18} />
+                Launch Studio
               </Link>
               <a href="#product-demo" className="landing-text-link">
-                Watch it take shape <ArrowDown size={15} />
+                Watch it take shape
               </a>
               <DesktopDownload />
             </div>
@@ -79,7 +74,7 @@ export function LandingHero({ ready = true }: { ready?: boolean }) {
           <ProductDemo ready={ready} requestedArtifact={requestedArtifact} />
         </motion.div>
         <div className="landing-output-rail">
-          <span>ONE CONNECTED WORKFLOW</span>
+          <span>What you get</span>
           {OUTPUT_SHORTCUTS.map((item, idx) => (
             <span key={item.view} className="landing-output-rail__item">
               {idx > 0 && <i aria-hidden="true" />}

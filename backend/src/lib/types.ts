@@ -30,8 +30,6 @@ export const BlueprintRequestSchema = z.object({
   intake: IntakeAnswersSchema,
 });
 
-export type BlueprintRequest = z.infer<typeof BlueprintRequestSchema>;
-
 // ─── Response types ────────────────────────────────────────
 export interface SchemaColumn {
   name: string;
@@ -78,7 +76,6 @@ export interface StarterCode {
   frontend: string;
   backend: string;
   sql: string;
-  files?: Record<string, string>;
 }
 
 export interface Effort {
@@ -157,14 +154,6 @@ export interface Blueprint {
   modelUsed?: string;
 }
 
-// ─── Saved blueprint (with persistence metadata) ──────────
-export interface SavedBlueprint extends Blueprint {
-  id: string;
-  idea: string;
-  views: number;
-  createdAt: string;
-}
-
 // ─── Zod schema for validating AI output ──────────────────
 export const BlueprintSchema = z.object({
   stack: StackSpecSchema,
@@ -227,7 +216,7 @@ export const BlueprintSchema = z.object({
     frontend: z.string(),
     backend: z.string(),
     sql: z.string(),
-    files: z.record(z.string()).optional(),
+    files: z.record(z.string(), z.string()).optional(),
   }),
   effort: z.object({
     time: z.string(),
@@ -270,26 +259,3 @@ export const BlueprintSchema = z.object({
   githubUrl: z.string().optional(),
   modelUsed: z.string().optional(),
 });
-
-// ─── Subagent Pipeline Contracts ──────────────────────────
-
-export const PlannerOutputSchema = z.object({
-  plan: z.array(z.string()),
-  targetFiles: z.array(z.string()),
-});
-export type PlannerOutput = z.infer<typeof PlannerOutputSchema>;
-
-export const PatchFileSchema = z.object({
-  filePath: z.string(),
-  content: z.string(),
-});
-export type PatchFile = z.infer<typeof PatchFileSchema>;
-
-export const PatchGeneratorOutputSchema = z.array(PatchFileSchema);
-export type PatchGeneratorOutput = z.infer<typeof PatchGeneratorOutputSchema>;
-
-export type SubagentStreamEvent =
-  | { type: 'agent_plan'; data: { plan: string[]; targetFiles: string[] } }
-  | { type: 'agent_patch'; data: { filePath: string; content: string } }
-  | { type: 'agent_complete'; data: { success: boolean; modifiedFiles: string[]; message?: string } }
-  | { type: 'file_patch'; data: { filePath: string; content: string } };

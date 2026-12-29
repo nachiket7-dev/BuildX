@@ -1,30 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { applySearchReplaceStrict, parseDiffBlocks } from '../lib/codegen/diffParser';
-import {
-  isPlausibleSourceCode,
-  isPlausibleFrontendApp,
-  isPlausibleBackendApp,
-} from '../lib/codegen/skeletonizer';
+import { starterFiles } from '../lib/codegen/foundation';
+import { compileWorkspace } from '../lib/codegen/compileProject';
+import { repairCode, undoDoubleEscaping } from '../lib/codeText';
+import { databaseJson } from '../lib/databaseJson';
 import { extractJSON } from '../lib/jsonExtract';
 import { applyBlueprintFallbacks, coerceBlueprintInput, deriveLayoutParadigm, deriveScreenPath, trimBlueprintForAgent } from '../lib/normalizeBlueprint';
-import { detectAppDomain, generateFrontendApp, generateMonorepoFiles, streamScaffoldZip } from '../lib/scaffold';
+import { streamProjectZip } from '../lib/projectZip';
 import {
   completeWithPipelineFallback,
   isModelCoolingDown,
-  PartialPipelineStreamError,
   PIPELINE_ROUTES,
   resetAllCooldowns,
-  streamWithPipelineFallback,
-  SUBAGENT_TIERS,
   resolveModelId,
-  resolveModelKey,
   getFriendlyModelName,
 } from '../lib/llm/router';
-import { ProviderCapacityError } from '../lib/llm/providerFailure';
 import type { LLMProvider } from '../lib/llm/types';
 import type { Blueprint } from '../lib/types';
+
+test('JSON for PostgreSQL has no half emoji and no character zero, and keeps everything else', () => {
+  const fine = { emoji: '🌿', code: String.raw`'\ud83c' + '\\\u0000'`, path: String.raw`C:\users\\u0000` };
+  const cut = { start: '🌿!'.slice(1), end: 'a\\🌿'.slice(0, 3), zero: 'a\0b' };
+  assert.deepEqual(JSON.parse(databaseJson({ ...fine, ...cut })), { ...fine, start: '\uFFFD!', end: 'a\\\uFFFD', zero: 'a\uFFFDb' });
+  assert.equal(databaseJson(undefined), undefined);
+});
 
 test('NVIDIA, Gemini 4, Z.ai, OpenRouter, and custom model keys resolve cleanly', () => {
   assert.equal(resolveModelId('glm-5.3'), 'z-ai/glm-5.3');
@@ -41,26 +41,43 @@ test('NVIDIA, Gemini 4, Z.ai, OpenRouter, and custom model keys resolve cleanly'
   assert.equal(getFriendlyModelName('custom:qwen3.5-27b'), 'Custom (qwen3.5-27b)');
 });
 
-test('diff parser applies a complete search/replace block', () => {
-  const source = 'const value = 1;\n';
-  const diff = '<<<<<<< SEARCH\nconst value = 1;\n=======\nconst value = 2;\n>>>>>>> REPLACE';
-  assert.equal(applySearchReplaceStrict(source, diff), 'const value = 2;\n');
-  assert.notEqual(parseDiffBlocks(diff), 'NO_CHANGE');
+test('code that an AI escaped twice is restored, and healthy code is never touched', () => {
+  const code = 'import x from "y";\n\nexport default function App() {\n  const parts = "a\\n\\tb".split(/\\n/);\n  return <p title="C:\\\\new">{parts}</p>;\n}\n';
+  assert.equal(repairCode(code, 'tsx'), code);
+  assert.equal(repairCode(JSON.stringify(code).slice(1, -1), 'tsx'), code);
+  const oneLine = 'export default function App() { return <pre>{"say \\"hi\\"\\n"}</pre>; }';
+  assert.equal(repairCode(oneLine, 'tsx'), oneLine);
+  assert.equal(undoDoubleEscaping('One\\n\\nTwo \\"three\\"'), 'One\n\nTwo "three"');
+  assert.equal(undoDoubleEscaping('First line\nshows \\n as text'), 'First line\nshows \\n as text');
 });
 
-test('source plausibility rejects prose and accepts TypeScript', () => {
-  assert.equal(isPlausibleSourceCode('Here is the requested implementation.', 'App.tsx'), false);
-  assert.equal(isPlausibleSourceCode('export const answer: number = 42;', 'answer.ts'), true);
+test('strings that older versions broke over two lines are joined again', () => {
+  const code = "export default function App() {\n  return <p>{'No hikes yet.\\nLog one.'}{\"a\\nb\\nc\"}</p>;\n}\n";
+  const broken = code.replace(/\\n/g, '\n');
+  assert.equal(repairCode(broken, 'tsx'), code);
+  for (const hopeless of ['export default () => <p>{</p>;\n', "const a = 'cut off", 'x\n'.repeat(80_000)])
+    assert.equal(repairCode(hopeless, 'tsx'), hopeless);
 });
 
-test('generated scaffold contains executable route and page implementations', () => {
+test('loading a saved project again and again does not change it', () => {
+  const frontend = "export default function App() {\n  return <p>{'No hikes yet.\\nLog one.'}</p>;\n}";
+  const saved = coerceBlueprintInput({ appName: 'Trails', description: 'Hikes', targetUsers: 'Hikers', code: { frontend, backend: '', sql: '' }, stack: { framework: 'express', db: 'postgres', auth: 'jwt' } });
+  let loaded = saved;
+  for (let i = 0; i < 3; i++) loaded = coerceBlueprintInput(JSON.parse(JSON.stringify(loaded)));
+  assert.deepEqual(loaded, saved);
+  assert.equal(loaded.code.frontend, frontend);
+  // Older versions stored every generated file inside the blueprint as well.
+  assert.deepEqual(coerceBlueprintInput({ ...saved, code: { ...saved.code, files: { 'frontend/src/App.tsx': frontend } } }), saved);
+});
+
+test('a project starts with pages that use its server', () => {
   const blueprint = {
     appName: 'Smoke App',
     description: 'A generated smoke test application',
     targetUsers: 'Testers',
     complexity: 'Low',
     features: { authentication: [], core: [], admin: [], optional: [] },
-    schema: [{ table: 'items', columns: [{ name: 'id', type: 'UUID' }] }],
+    schema: [{ table: 'items', columns: [{ name: 'id', type: 'UUID' }, { name: 'title', type: 'TEXT NOT NULL' }] }],
     endpoints: [
       { method: 'GET', path: '/api/items', description: 'List items', auth: false },
       { method: 'POST', path: '/api/items', description: 'Create item', auth: true },
@@ -78,15 +95,19 @@ test('generated scaffold contains executable route and page implementations', ()
     effort: { time: '1 week', complexity: 'Low', cost: '0', team: '1' },
   } as Blueprint;
 
-  const files = generateMonorepoFiles(blueprint);
-  assert.match(files['backend/src/routes/items.ts'], /handle/);
+  const files = starterFiles(blueprint);
+  assert.match(files['backend/src/routes/items.ts'], /listItems[^]*createItem/);
+  assert.match(files['backend/src/services/items.ts'], /tables\.items\.create\(/);
   assert.match(files['backend/src/runtime/repository.ts'], /INSERT INTO buildx_records/);
   assert.match(files['backend/src/runtime/auth.ts'], /jwt.verify/);
-  assert.doesNotMatch(files['backend/src/routes/items.ts'], /TODO/);
-  assert.doesNotMatch(files['frontend/src/pages/ItemsPage.tsx'], /TODO/);
+  assert.match(files['frontend/src/pages/ItemsPage.tsx'], /import \{ createItem, listItems \} from '\.\.\/lib\/api';/);
+  assert.match(files['frontend/src/App.tsx'], /ItemsPage/);
+  assert.ok(JSON.parse(files['backend/examples.json']).items.length > 2, 'something to look at in the preview');
+  assert.deepEqual(Object.values(files).filter((content) => /TODO/.test(content)), []);
+  assert.deepEqual(compileWorkspace(files).problems, []);
 });
 
-test('generated scaffold keeps Express, Fastify, and Next.js variants coherent', () => {
+test('a project fits the chosen technology', () => {
   const base = {
     appName: 'Variant Smoke',
     description: 'Generated variant test',
@@ -108,19 +129,17 @@ test('generated scaffold keeps Express, Fastify, and Next.js variants coherent',
     effort: { time: '1 week', complexity: 'Low', cost: '0', team: '1' },
   } as Blueprint;
 
-  const express = generateMonorepoFiles(base);
+  const express = starterFiles(base);
   assert.match(express['backend/src/app.ts'], /import express/);
-  assert.match(express['backend/src/routes/items.ts'], /from 'express'/);
 
-  const fastify = generateMonorepoFiles({
+  const fastify = starterFiles({
     ...base,
     architecture: { ...base.architecture, backend: 'Fastify + Node.js' },
   });
   assert.match(fastify['backend/src/app.ts'], /import Fastify/);
-  assert.match(fastify['backend/src/routes/items.ts'], /from 'fastify'/);
-  assert.doesNotMatch(fastify['backend/src/routes/items.ts'], /from 'express'/);
+  assert.deepEqual(Object.values(fastify).filter((content) => /from 'express'/.test(content)), []);
 
-  const next = generateMonorepoFiles({
+  const next = starterFiles({
     ...base,
     architecture: { ...base.architecture, frontend: 'Next.js 14' },
   });
@@ -158,7 +177,7 @@ test('unified router fails over immediately on a rate-limited preferred model', 
 
   assert.equal(result.text, 'fallback response');
   assert.equal(result.usedFallback, true);
-  assert.deepEqual(calls, ['gemini-4-hydrogen', 'flint-v1-free']);
+  assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-helium']);
   assert.equal(await isModelCoolingDown('gemini-4-hydrogen'), true);
   await resetAllCooldowns();
 });
@@ -189,59 +208,7 @@ test('unified router honors an explicitly selected model before stage defaults',
   assert.deepEqual(calls, ['gpt-oss-120b']);
 });
 
-test('subagent compatibility tiers derive from unified pipeline routes', () => {
-  assert.equal(SUBAGENT_TIERS.INGESTION, PIPELINE_ROUTES.INGESTION);
-  assert.equal(SUBAGENT_TIERS.PLANNER, PIPELINE_ROUTES.PLANNING);
-  assert.equal(SUBAGENT_TIERS.PATCH_GENERATOR, PIPELINE_ROUTES.DIFF_GENERATION);
-  assert.equal(SUBAGENT_TIERS.SCHEMA_VERIFIER, PIPELINE_ROUTES.SCHEMA_VERIFIER);
-});
-
-test('partial streams fail explicitly instead of switching to a second response', async () => {
-  await resetAllCooldowns();
-  const providersCreated: string[] = [];
-  const providerFactory = (modelKey: string): LLMProvider => {
-    providersCreated.push(modelKey);
-    return {
-      complete: async () => 'unused',
-      async *stream() {
-        yield 'partial output';
-        throw new Error('connection dropped after first chunk');
-      },
-    };
-  };
-
-  let received = '';
-  await assert.rejects(
-    (async () => {
-      for await (const chunk of streamWithPipelineFallback(
-        'CODE_GENERATION',
-        [{ role: 'user', content: 'test' }],
-        undefined,
-        undefined,
-        providerFactory
-      )) {
-        received += chunk;
-      }
-    })(),
-    (err: unknown) => err instanceof PartialPipelineStreamError && err.emittedChunks === 1
-  );
-
-  assert.equal(received, 'partial output');
-  assert.deepEqual(providersCreated, ['gemini-4-hydrogen']);
-  await resetAllCooldowns();
-});
-
-test('plausibility, JSON thinking tags, and blueprint trimming enforce safety contracts', () => {
-  assert.equal(
-    isPlausibleSourceCode('// import export const default\n/* function => */ Here is prose only.', 'App.tsx'),
-    false
-  );
-  assert.equal(isPlausibleFrontendApp('export default function App() { return <main>Hi</main>; }'), true);
-  assert.equal(
-    isPlausibleBackendApp('import express from "express"; const app = express(); app.get("/health", (_, res) => res.json({ ok: true })); export default app;'),
-    true
-  );
-  assert.equal(isPlausibleBackendApp('import express from "express"; const app = express(); app.listen(3001);'), false);
+test('thinking tags are ignored, names become valid identifiers, and an agent gets a short blueprint', () => {
   assert.equal(
     extractJSON('<redacted_thinking>{"ignored":true}</redacted_thinking>\n{"ok":true}'),
     '{"ok":true}'
@@ -263,50 +230,19 @@ test('plausibility, JSON thinking tags, and blueprint trimming enforce safety co
   });
   assert.equal(normalized.code?.frontend, '');
   assert.equal(normalized.code?.backend, '');
-  assert.equal(normalized.code?.files?.['backend/prisma/schema.prisma'], undefined);
 
   const trimmed = trimBlueprintForAgent(normalized);
   assert.equal((trimmed.code as Record<string, unknown> | undefined)?.files, undefined);
 
-  const files = generateMonorepoFiles(normalized);
+  const files = starterFiles(normalized);
   const pkg = JSON.parse(files['backend/package.json']);
   assert.equal(pkg.dependencies.prisma, undefined);
   assert.equal(pkg.dependencies['@prisma/client'], undefined);
   assert.equal(pkg.dependencies.express, undefined);
   assert.ok(files['frontend/next-env.d.ts']);
   assert.ok(Object.keys(files).some((p) => p.startsWith('frontend/src/components/screens/')));
-  assert.match(files['backend/src/app.ts'], /import\s+[A-Za-z_][A-Za-z0-9_]*Routes\s+from\s+'\.\/routes\/123_orders'/);
-  assert.doesNotMatch(files['backend/src/app.ts'], /import\s+123_orders/);
-});
-
-test('legacy glm-5.2 alias maps to gemini-4-hydrogen and streaming surfaces ProviderCapacityError', async () => {
-  await resetAllCooldowns();
-  assert.equal(resolveModelKey('glm-5.2'), 'gemini-4-hydrogen');
-
-  const rateLimitedFactory = (): LLMProvider => ({
-    complete: async () => 'unused',
-    async *stream() {
-      const error: any = new Error('Too many requests');
-      error.status = 429;
-      throw error;
-    },
-  });
-
-  await assert.rejects(
-    (async () => {
-      for await (const _chunk of streamWithPipelineFallback(
-        'CODE_GENERATION',
-        [{ role: 'user', content: 'test' }],
-        undefined,
-        undefined,
-        rateLimitedFactory
-      )) {
-        // no-op
-      }
-    })(),
-    (err: unknown) => err instanceof ProviderCapacityError
-  );
-  await resetAllCooldowns();
+  assert.match(files['backend/src/app.ts'], /import \{ routes as [A-Za-z_]\w* \} from '\.\/routes\/123_orders'/);
+  assert.deepEqual(compileWorkspace(files).problems, []);
 });
 
 test('Tier 3 preview runner reports capabilities cleanly and stays safe-by-default', async () => {
@@ -351,7 +287,7 @@ test('coerceBlueprintInput handles legacy blueprints and malformed Plan fields c
     schema: [{ table: 'items', columns: [{ name: 'id', type: 'UUID' }] }],
     endpoints: [{ method: 'GET', path: '/api/items', description: 'List items', auth: true }],
     screens: [{ name: 'Items', icon: 'layout', components: 'Table' }],
-  }, { skipScaffoldRegen: true });
+  });
   assert.equal(legacy.appName, 'LegacyApp');
   assert.equal(legacy.userStories, undefined);
   assert.equal(legacy.tasks, undefined);
@@ -392,7 +328,7 @@ test('coerceBlueprintInput handles legacy blueprints and malformed Plan fields c
     ],
     assumptions: ['Single org per user', '', 42, { ignored: true }],
     openQuestions: ['Require SSO on day one?'],
-  }, { skipScaffoldRegen: true });
+  });
 
   assert.equal(normalized.userStories?.length, 1);
   assert.equal(normalized.userStories?.[0].id, 'US-2');
@@ -428,7 +364,7 @@ test('Task 2: agent exports deterministically generate AGENTS.md, tasks.md, and 
       { id: 'T-1', title: 'Add tasks table', phase: 'Backend', estimatedHours: 3, dependencies: [], tableRefs: ['tasks'], endpointRefs: ['/api/tasks'] },
     ],
     assumptions: ['Single workspace per team'],
-  }, { skipScaffoldRegen: true });
+  });
 
   const agentFiles = generateAgentExportFiles(bp);
   const agentFilesAgain = generateAgentExportFiles(bp);
@@ -445,9 +381,12 @@ test('Task 2: agent exports deterministically generate AGENTS.md, tasks.md, and 
   assert.ok(agentFiles['blueprint.json']);
   assert.doesNotMatch(JSON.stringify(agentFiles), /sk-[a-zA-Z0-9]{10,}|gho_[a-zA-Z0-9]{10,}|JWT_SECRET=/);
 
-  const monorepo = generateMonorepoFiles(bp);
+  const monorepo = starterFiles(bp);
   assert.equal(monorepo['blueprint.json'], agentFiles['blueprint.json']);
-  assert.equal(monorepo['AGENTS.md'], agentFiles['AGENTS.md']);
+  // Inside a project, the instructions also say how its files belong together.
+  const withoutGuide = (text: string) => text.replace(/(## Repository Structure & Conventions\n)[^]*?(\n## )/, '$1$2');
+  assert.equal(withoutGuide(monorepo['AGENTS.md']), withoutGuide(agentFiles['AGENTS.md']));
+  assert.match(monorepo['AGENTS.md'], /`backend\/src\/contract\.ts`/);
   assert.equal(monorepo['tasks.md'], agentFiles['tasks.md']);
   assert.equal(monorepo['.cursor/rules/project.mdc'], agentFiles['.cursor/rules/project.mdc']);
 });
@@ -501,7 +440,7 @@ test('Task 6: specExports deterministically generate OpenAPI and SQL migration f
       { method: 'POST', path: '/api/invoices', description: 'Create invoice', auth: true },
     ],
     screens: [{ name: 'Invoices', icon: 'layout', components: 'Table' }],
-  }, { skipScaffoldRegen: true });
+  });
 
   const openapiRaw = generateOpenApiSpec(bp);
   const openapi = JSON.parse(openapiRaw) as {
@@ -522,9 +461,39 @@ test('Task 6: specExports deterministically generate OpenAPI and SQL migration f
   assert.match(sqlMigration, /invoices/i);
 
   const docs = generateSpecDocFiles(bp);
-  const monorepo = generateMonorepoFiles(bp);
+  const monorepo = starterFiles(bp);
   assert.equal(monorepo['docs/openapi.json'], docs['docs/openapi.json']);
   assert.equal(monorepo['backend/migrations/0001_init.sql'], docs['backend/migrations/0001_init.sql']);
+});
+
+test('the instructions of a project fit the project', () => {
+  const notes = { schema: [{ table: 'notes', columns: [{ name: 'id', type: 'UUID' }, { name: 'title', type: 'TEXT' }] }], endpoints: [{ method: 'GET', path: '/api/notes', description: 'Notes', auth: true }] };
+  const project = (appName: string, architecture: Record<string, string>, plan: object = notes) => starterFiles(coerceBlueprintInput({ appName, architecture, ...plan }));
+  const own = project("Müller's App: Pro", { frontend: 'React + Vite', backend: 'Express', database: 'PostgreSQL', auth: 'JWT tokens' });
+  const [compose, env] = [own['docker-compose.yml'], own['backend/.env.example']];
+  assert.doesNotMatch(compose, /build:/, 'there is nothing that could be built');
+  const [, user, password, port, database] = /DATABASE_URL=postgresql:\/\/(\w+):(\w+)@localhost:(\d+)\/(\w+)\n/.exec(env)!;
+  assert.deepEqual([user, database], ['m_ller_s_app_pro', 'm_ller_s_app_pro_dev']);
+  for (const part of [`POSTGRES_USER: "${user}"`, `POSTGRES_PASSWORD: "${password}"`, `POSTGRES_DB: "${database}"`, `"127.0.0.1:${port}:5432"`]) assert.ok(compose.includes(part), part);
+  assert.match(env, /\nJWT_SECRET=\n/);
+  assert.doesNotMatch(env, /CLERK|NEXTAUTH/);
+  assert.match(own['README.md'], /\nnpm install\n[\s\S]*\ncp backend\/\.env\.example backend\/\.env\n[\s\S]*Set `JWT_SECRET`[\s\S]*\nnpm run dev\n[\s\S]*Frontend: http:\/\/localhost:5173\n/);
+  assert.match(JSON.parse(own['package.json']).scripts.install, /cd backend && npm install && cd \.\.\/frontend && npm install/, 'npm install does all of it');
+
+  const clerk = project('计划', { frontend: 'Next.js', backend: 'Next.js Route Handlers', database: 'MongoDB', auth: 'Clerk' });
+  assert.match(clerk['backend/.env.example'], /mongodb:\/\/admin:admin_password@localhost:27017\/app_dev[\s\S]*\nCLERK_SECRET_KEY=\nAUTHORIZED_PARTIES=http:\/\/localhost:3000\n/);
+  assert.match(clerk['README.md'], /\ncp backend\/\.env\.example backend\/\.env\ncp frontend\/\.env\.example frontend\/\.env\n[\s\S]*`CLERK_SECRET_KEY`[\s\S]*`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`[\s\S]*Frontend: http:\/\/localhost:3000\n/);
+  assert.match(clerk['frontend/.env.example'], /\nNEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=\n/);
+  assert.match(clerk['.gitignore'], /^\.env$/m, 'keys stay on the computer');
+  assert.ok(!('frontend/.env.example' in own), 'the website has nothing to set up');
+
+  const nextAuth = project('Log', { frontend: 'Next.js', auth: 'Next-Auth' });
+  for (const file of ['backend/.env.example', 'frontend/.env.example']) assert.match(nextAuth[file], /\nNEXTAUTH_SECRET=\n/, file);
+  assert.match(nextAuth['README.md'], /same in both files/);
+
+  // Without accounts, there is nothing to set up for them.
+  const open = project('Dice', { frontend: 'Next.js', auth: 'Clerk' }, {});
+  for (const file of ['README.md', 'backend/.env.example', 'backend/package.json', 'frontend/package.json']) assert.doesNotMatch(open[file], /clerk|sign-?in|jsonwebtoken/i, file);
 });
 
 test('Task 7: BlueprintRequestSchema raises idea limit to 5000 chars and appendIntakeToIdea formats clarifying answers', async () => {
@@ -583,7 +552,7 @@ test('Task 8: specExports deterministically generate Prisma schema and Postman v
       { method: 'POST', path: '/api/orders', description: 'Create order', auth: true },
     ],
     screens: [{ name: 'Orders', icon: 'layout', components: 'Table' }],
-  }, { skipScaffoldRegen: true });
+  });
 
   const prisma = generatePrismaSchema(bp);
   assert.match(prisma, /provider = "postgresql"/);
@@ -606,7 +575,7 @@ test('Task 8: specExports deterministically generate Prisma schema and Postman v
   assert.equal(postman.item[1].request.body?.mode, 'raw');
 
   const docs = generateSpecDocFiles(bp);
-  const monorepo = generateMonorepoFiles(bp);
+  const monorepo = starterFiles(bp);
   assert.equal(monorepo['prisma/schema.prisma'], docs['prisma/schema.prisma']);
   assert.equal(monorepo['docs/postman_collection.json'], docs['docs/postman_collection.json']);
 });
@@ -644,7 +613,7 @@ test('Component 6: generateBlueprintJsonFile emits canonical Build Coach spec wi
     },
     diagrams: { er: 'erDiagram', arch: 'flowchart TD', apiFlow: 'sequenceDiagram' },
     githubUrl: 'https://github.com/acme/coach-shop',
-  }, { skipScaffoldRegen: true });
+  });
 
   // Normalized blueprint preserves explicit screen.path without injecting paths on omitted screens
   assert.equal(bp.screens[0].path, undefined);
@@ -701,14 +670,14 @@ test('Component 6: generateBlueprintJsonFile emits canonical Build Coach spec wi
   // Agent exports, monorepo files, and fallback tasks.md all embed blueprint.json & CLI verification guidance
   const meta = { buildxId: 'bp_123456', buildxUrl: 'https://my-buildx.vercel.app/blueprint/bp_123456' };
   const agentFiles = generateAgentExportFiles(bp, meta);
-  const monorepo = generateMonorepoFiles(bp, meta);
+  const monorepo = starterFiles(bp, meta);
   assert.equal(agentFiles['blueprint.json'], rawJson);
   assert.equal(monorepo['blueprint.json'], rawJson);
   assert.ok(agentFiles['tasks.md'].includes('npm run typecheck && npm test'));
   assert.ok(agentFiles['tasks.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
   assert.ok(agentFiles['AGENTS.md'].includes('npx build-coach check . --blueprint ./blueprint.json'));
 
-  // streamScaffoldZip embeds blueprint.json in both mode='agent' and mode='full' (including savedFiles)
+  // streamProjectZip embeds blueprint.json in both mode='agent' and mode='full' (including savedFiles)
   const collectZip = (mode: 'agent' | 'full', savedFiles?: Record<string, string>) =>
     new Promise<Buffer>((resolve, reject) => {
       const stream = new PassThrough() as unknown as PassThrough & { setHeader: (k: string, v: string) => void };
@@ -717,7 +686,7 @@ test('Component 6: generateBlueprintJsonFile emits canonical Build Coach spec wi
       stream.on('data', (c: Buffer) => chunks.push(c));
       stream.on('end', () => resolve(Buffer.concat(chunks)));
       stream.on('error', reject);
-      streamScaffoldZip(bp, stream as unknown as any, savedFiles, { mode, meta });
+      streamProjectZip(bp, stream as unknown as any, savedFiles, { mode, meta });
     });
 
   const agentZip = await collectZip('agent');
@@ -752,25 +721,25 @@ test('Component 6: applyBlueprintFallbacks and coerceBlueprintInput sanitize mal
   const withCommaCost = applyBlueprintFallbacks({
     ...base,
     effort: { time: '2 weeks', complexity: 'Medium', cost: ',000', team: '2 devs' },
-  }, { skipScaffoldRegen: true });
+  });
   assert.equal(withCommaCost.effort.cost, 'Estimate on request');
 
   const coercedComma = coerceBlueprintInput({
     ...base,
     effort: { time: '2 weeks', complexity: 'Medium', cost: ' ,000 - $12,000', team: '2 devs' },
-  }, { skipScaffoldRegen: true });
+  });
   assert.equal(coercedComma.effort.cost, 'Estimate on request');
 
   const coercedDollarComma = coerceBlueprintInput({
     ...base,
     effort: { time: '2 weeks', complexity: 'Medium', cost: '$,000', team: '2 devs' },
-  }, { skipScaffoldRegen: true });
+  });
   assert.equal(coercedDollarComma.effort.cost, 'Estimate on request');
 
   const validCost = coerceBlueprintInput({
     ...base,
     effort: { time: '2 weeks', complexity: 'Medium', cost: '$8,000', team: '2 devs' },
-  }, { skipScaffoldRegen: true });
+  });
   assert.equal(validCost.effort.cost, '$8,000');
 });
 
@@ -810,34 +779,6 @@ test('AUTO_FIX pipeline prioritizes fast verified fallbacks and GeminiProvider b
   assert.ok(PIPELINE_ROUTES.AUTO_FIX.alternates?.includes('openrouter-free'));
 });
 
-test('starter template choice matches whole words and ignores icon names', () => {
-  const app = (appName: string, description = '', core: string[] = [], icon = 'layout') =>
-    ({
-      appName,
-      description,
-      screens: [{ name: 'Items', icon, components: 'Item list and form' }],
-      features: { authentication: ['Sign in'], core, admin: [], optional: [] },
-    }) as unknown as Blueprint;
-
-  // Partial words and icon names used to pick an unrelated template.
-  assert.equal(detectAppDomain(app('Audit Tasks', 'A task tracking application', [], 'code')), null);
-  assert.equal(detectAppDomain(app('Digital wedding planner')), null); // di-git-al
-  assert.equal(detectAppDomain(app('Therapist booking')), null); // ther-api-st
-  assert.equal(detectAppDomain(app('Social media scheduler')), null); // med-ia
-  assert.equal(detectAppDomain(app('School leaderboard')), null); // lead-erboard
-  assert.equal(detectAppDomain(app('Team outfit planner')), null); // out-fit
-  // One everyday word is not enough on its own.
-  assert.equal(detectAppDomain(app('Recipe box', 'Store recipes and share them', ['Export via API'])), null);
-
-  assert.equal(detectAppDomain(app('FlowCRM', 'Track deals and leads')), 'crm');
-  assert.equal(detectAppDomain(app('CareDesk', 'Patient triage for clinics')), 'medical');
-  assert.equal(detectAppDomain(app('ShipLog', 'Deployment history for developers')), 'dev');
-  assert.equal(detectAppDomain(app('Biteswift', 'Food delivery for busy teams')), 'commerce');
-
-  const source = generateFrontendApp(app('Audit Tasks', 'A task tracking application', [], 'code'));
-  assert.doesNotMatch(source, /Developer Console|All Systems Operational/);
-});
-
 test('preview layout is chosen by whole words, so an ordinary web app is not shown in a phone', () => {
   const layout = (appName: string, description = '') => deriveLayoutParadigm({ appName, description });
   const dashboard = 'LEFT_SIDEBAR_DASHBOARD';
@@ -854,34 +795,4 @@ test('preview layout is chosen by whole words, so an ordinary web app is not sho
   assert.equal(layout('Biteswift', 'Food delivery for busy teams'), 'TOP_NAV_STOREFRONT');
   assert.equal(layout('DevConnect', 'Telemetry for developers'), 'SPLIT_CONSOLE');
   assert.equal(deriveLayoutParadigm({ appName: 'Notes', layoutParadigm: 'FULLSCREEN_CANVAS' }), 'FULLSCREEN_CANVAS');
-});
-
-test('the general starter page shows the project\'s own data shape, never invented business figures', () => {
-  const column = (name: string, type: string) => ({ name, type });
-  const bp = {
-    appName: 'Streaks',
-    description: 'Daily habits "for teams"',
-    screens: [{ name: 'Habits', icon: 'layout', components: 'Habit list' }],
-    features: { authentication: [], core: ['Check in every day', 'See your streak'], admin: [], optional: [] },
-    schema: [
-      { table: 'users', columns: [column('id', 'uuid'), column('email', 'text')] },
-      {
-        table: 'daily_habits',
-        columns: [
-          column('id', 'uuid'), column('user_id', 'uuid'), column('title', 'text'), column('is_done', 'boolean'),
-          column('streak_length', 'integer'), column('meta', 'jsonb'), column('due_date', 'date'), column('created_at', 'timestamp'),
-        ],
-      },
-    ],
-  } as unknown as Blueprint;
-
-  const source = generateFrontendApp(bp);
-  assert.doesNotMatch(source, /\$\d|Revenue|Acme|Vercel|Enterprise|SLA|user_id|jsonb|created_at/);
-  for (const text of ['Daily habits', 'Add daily habit', 'Sample title 1', 'Streak length', 'Check in every day', 'Sample data'])
-    assert.ok(source.includes(text), text);
-  assert.ok(isPlausibleFrontendApp(source));
-
-  // A blueprint with no usable tables still gets a page.
-  const empty = generateFrontendApp({ appName: 'Blank', screens: [], features: {}, schema: [] } as unknown as Blueprint);
-  assert.ok(empty.includes('Sample name 1') && isPlausibleFrontendApp(empty));
 });

@@ -19,7 +19,11 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     headless: true,
-    launchOptions: executablePath ? { executablePath } : {},
+    launchOptions: {
+      ...(executablePath ? { executablePath } : {}),
+      // Keeps the sandboxed preview in the page's process, where tests can answer its requests.
+      args: ['--disable-features=IsolateSandboxedIframes'],
+    },
   },
   webServer: {
     command: 'node e2e/mock-server.cjs',

@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import { randomUUID } from 'crypto';
 import { isWorkspacePath } from '../agent/validation';
+import { neverRan } from '../docker';
 
 export type PreviewRunnerMode = 'docker' | 'local' | 'disabled';
 
@@ -22,7 +23,8 @@ export interface PreviewSessionStatus {
 interface ActiveSession {
   blueprintId: string;
   mode: 'docker' | 'local';
-  status: 'starting' | 'running' | 'error';
+  status: 'starting' | 'running' | 'error' | 'unavailable';
+  reason?: string;
   port: number;
   url: string;
   tempDir: string;
@@ -135,6 +137,7 @@ export function getPreviewSession(blueprintId: string): PreviewSessionStatus {
     url: existing.url,
     port: existing.port,
     logs: [...existing.logs],
+    reason: existing.reason,
   };
 }
 
@@ -176,9 +179,11 @@ export async function startPreviewSession(
   const port = await allocatePort();
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'buildx-preview-'));
   const targetProject = files['frontend/package.json'] ? 'frontend' : '.';
-  const workDir = targetProject === '.' ? tempDir : path.join(tempDir, targetProject);
+  const projectDir = path.join(tempDir, 'project');
+  const workDir = path.join(projectDir, targetProject);
 
-  await materializeWorkspace(tempDir, files);
+  await fs.mkdir(projectDir);
+  await materializeWorkspace(projectDir, files);
 
   const url = `http://127.0.0.1:${port}`;
   const containerName = caps.mode === 'docker' ? `buildx-prev-${randomUUID()}` : undefined;
@@ -203,6 +208,7 @@ export async function startPreviewSession(
 
   if (caps.mode === 'docker') {
     const image = (process.env.PREVIEW_SANDBOX_IMAGE || process.env.AGENT_SANDBOX_IMAGE)!;
+    const idFile = path.join(tempDir, 'container');
     const child = spawn(
       'docker',
       [
@@ -210,13 +216,14 @@ export async function startPreviewSession(
         '--rm',
         '--name',
         containerName!,
+        `--cidfile=${idFile}`,
         '--memory=768m',
         '--cpus=1',
         '--pids-limit=128',
         '-p',
         `127.0.0.1:${port}:5173`,
         '--mount',
-        `type=bind,source=${tempDir},target=/workspace`,
+        `type=bind,source=${projectDir},target=/workspace`,
         '--workdir',
         `/workspace${targetProject === '.' ? '' : '/' + targetProject}`,
         image,
@@ -234,15 +241,20 @@ export async function startPreviewSession(
       }
     });
     child.stderr.on('data', (d) => appendLog(session, d));
+    const notStarted = () => {
+      session.status = 'unavailable';
+      session.reason = 'Docker could not start the server. Check that Docker is running, then try again.';
+    };
     child.on('error', (err) => {
       appendLog(session, `[runner:error] ${err.message}`);
-      session.status = 'error';
+      notStarted();
     });
-    child.on('close', (code) => {
-      if (sessions.get(blueprintId) === session && code !== 0) {
-        session.status = 'error';
-        appendLog(session, `[runner] Container exited with code ${code}`);
-      }
+    child.on('close', async (code) => {
+      const hasNotRun = await neverRan(code, idFile);
+      if (sessions.get(blueprintId) !== session || code === 0) return;
+      if (hasNotRun) return notStarted();
+      session.status = 'error';
+      appendLog(session, `[runner] Container exited with code ${code}`);
     });
   } else {
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';

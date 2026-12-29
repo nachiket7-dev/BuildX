@@ -13,13 +13,14 @@ test('E2E smoke: create idea -> stream -> blueprint renders -> open workspace (d
     },
   });
   expect(signupRes.status()).toBe(201);
-  const { token } = await signupRes.json();
+  const { token, user } = await signupRes.json();
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.addInitScript((tok) => {
+  await page.addInitScript(([tok, person]) => {
     window.localStorage.setItem('buildx_token', tok);
+    window.localStorage.setItem('buildx_user', JSON.stringify(person));
     window.sessionStorage.setItem('buildx_entered', '1');
-  }, token);
+  }, [token, user]);
 
   await page.goto('/create');
   await expect(page.locator('#project-idea')).toBeVisible();
@@ -42,22 +43,23 @@ test('E2E smoke: create idea -> stream -> blueprint renders -> open workspace (d
   await expect(page.getByText('Track task items')).toBeVisible();
 
   await page.getByRole('tab', { name: /Security/i }).click();
-  await expect(page.getByText(/Security Guidance Only/i)).toBeVisible();
+  await expect(page.getByText(/advice, not a test of the finished app/i)).toBeVisible();
 
   await page.getByRole('tab', { name: /Consistency/i }).click();
-  await expect(page.getByText(/Blueprint Health:/i)).toBeVisible();
+  await expect(page.getByText(/^\d+ of 100$/)).toBeVisible();
 
   // 3. Open workspace
   await page.getByRole('link', { name: /Open workspace/i }).click();
   await expect(page).toHaveURL(/\/agent\/.+/);
   await expect(page.locator('.agent-workspace')).toBeVisible({ timeout: 15_000 });
 
-  // 4. Phone layout check at 375px width: read-only blueprint view + chat without horizontal overflow
+  // 4. Phone layout check at 375px width: the app, the chat and the changes without horizontal overflow
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator('.agent-workspace--phone')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Blueprint', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Chat', exact: true })).toBeVisible();
-  await expect(page.getByText(/Read-only mobile blueprint view/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Preview', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.agent-workspace iframe').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Changes', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Nothing to review' })).toBeVisible();
   const phoneOverflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,
   );

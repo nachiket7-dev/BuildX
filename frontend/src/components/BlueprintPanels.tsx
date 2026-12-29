@@ -1,19 +1,20 @@
 import React, { lazy, Suspense, useState, useRef, useEffect, useMemo } from "react";
-import NumberFlow from "@number-flow/react";
 import { Drawer } from "vaul";
 import type { Blueprint, HttpMethod, SchemaColumn, SchemaTable, TabId, UiScreen } from "../lib/types";
 import {
   countLabel,
   methodClass,
-  complexityColor,
   resolveFlowSteps,
   flowStepRole,
+  TABS,
 } from "../lib/utils";
 import { sanitizeEffortCostDisplay } from "../lib/blueprintExport";
-import { classifyColumnRole, deriveForeignKeys } from "../lib/schemaRelations";
+import { classifyColumnRole, deriveForeignKeys, describeColumn } from "../lib/schemaRelations";
 import { analyzeBlueprintSecurity } from "../lib/securityReview";
 import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
+import { buildPlanFor } from "../lib/buildPlan";
 const LazySchemaCodeEditor = lazy(() => import("./SchemaCodeEditor"));
+import { Button } from "./ui/Button";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { SpotlightCard } from "./SpotlightCard";
 import {
@@ -26,7 +27,6 @@ import {
   Zap,
   DollarSign,
   Users,
-  Terminal,
   User,
   ShoppingCart,
   Key,
@@ -45,59 +45,38 @@ import {
   FileText,
   Wrench,
   Layout,
-  Send,
   Check,
   Copy,
   Download,
   Eye,
   Link2,
   X,
-  CheckSquare,
   Clock,
   AlertCircle,
   Lightbulb,
-  Activity,
-  ArrowRight,
+  RefreshCw,
 } from "./ui/icons";
 
 const LazySchemaCanvas = lazy(() => import("./canvas/SchemaCanvas"));
 const LazyArchTopologyCanvas = lazy(() => import("./canvas/ArchTopologyCanvas"));
-const LazySchemaUISynthesizer = lazy(() =>
-  import("./preview/SchemaUISynthesizer").then((m) => ({
-    default: m.SchemaUISynthesizer,
-  })),
-);
+const LazyScreenPreview = lazy(() => import("./preview/ScreenPreview"));
 
 // ─── Shared ─────────────────────────────────────────────────
 
-// Map of section titles to Norvin numbered monospace prefixes
-const SECTION_NUMBER_MAP: Record<string, string> = {
-  "feature breakdown": "01",
-  "requirements & build plan": "02",
-  "database schema": "03",
-  "api endpoints": "04",
-  "security review": "05",
-  "traceability & consistency": "06",
-  "ui screens": "07",
-  architecture: "08",
-  diagrams: "09",
-  "effort estimation": "10",
-};
-
-function SectionLabel({ children }: { children: React.ReactNode }) {
-  const raw = React.Children.toArray(children)
-    .join("")
-    .replace(/^\/\/\s*/, "")
-    .trim();
-  const number = Object.entries(SECTION_NUMBER_MAP).find(([key]) =>
-    raw.toLowerCase().startsWith(key),
-  )?.[1];
+/** The heading of one part of a tab, and how much is in it. */
+function PartHeading({ children, count }: { children: React.ReactNode; count?: number }) {
   return (
-    <div className="panel-section-label">
-      <span aria-hidden="true">{number || "↳"}</span>
-      <h2>{raw}</h2>
-    </div>
+    <h3 className="panel-heading">
+      {children}
+      {count !== undefined && <span>{count}</span>}
+    </h3>
   );
+}
+
+function SeverityTag({ level }: { level: "high" | "error" | "medium" | "warning" | "info" }) {
+  if (level === "high" || level === "error") return <span className="panel-tag panel-tag--bad">Important</span>;
+  if (level === "info") return <span className="panel-tag">Good to know</span>;
+  return <span className="panel-tag panel-tag--warn">Worth a look</span>;
 }
 
 function Card({
@@ -174,82 +153,32 @@ function emojiToIcon(emoji: string, size = 16) {
 
 // ─── Features ───────────────────────────────────────────────
 
-const FEATURE_CATS = [
-  {
-    key: "authentication" as const,
-    label: "Authentication",
-    icon: Lock,
-    iconColor: "text-indigo-400",
-    iconBg: "bg-indigo-500/10 border border-indigo-500/20",
-    labelColor: "text-indigo-300",
-  },
-  {
-    key: "core" as const,
-    label: "Core Features",
-    icon: Sliders,
-    iconColor: "text-emerald-400",
-    iconBg: "bg-emerald-500/10 border border-emerald-500/20",
-    labelColor: "text-emerald-300",
-  },
-  {
-    key: "admin" as const,
-    label: "Admin Features",
-    icon: ShieldCheck,
-    iconColor: "text-amber-400",
-    iconBg: "bg-amber-500/10 border border-amber-500/20",
-    labelColor: "text-amber-300",
-  },
-  {
-    key: "optional" as const,
-    label: "Enhancements",
-    icon: Sparkles,
-    iconColor: "text-purple-400",
-    iconBg: "bg-purple-500/10 border border-purple-500/20",
-    labelColor: "text-purple-300",
-  },
+const FEATURE_GROUPS = [
+  { key: "core", label: "Core features", icon: Sliders },
+  { key: "authentication", label: "Accounts and sign-in", icon: Lock },
+  { key: "admin", label: "Administration", icon: ShieldCheck },
+  { key: "optional", label: "Ideas for later", icon: Sparkles },
 ] as const;
 
 export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
+  const groups = FEATURE_GROUPS.filter(({ key }) => blueprint.features?.[key]?.length);
   return (
     <div>
-      <SectionLabel>// feature breakdown</SectionLabel>
-      {!FEATURE_CATS.some((cat) => blueprint.features?.[cat.key]?.length) && (
-        <p className="panel-empty">No features defined in this blueprint.</p>
-      )}
-      <div className="blueprint-card-grid feature-grid">
-        {FEATURE_CATS.map((cat) => {
-          const items = blueprint.features?.[cat.key];
-          if (!items?.length) return null;
-          const Icon = cat.icon;
-          return (
-            <Card key={cat.key} className="feature-category">
-              <div className="feature-category-heading">
-                <div
-                  className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${cat.iconBg} ${cat.iconColor}`}
-                >
-                  <Icon size={14} />
-                </div>
-                <span
-                  className={`font-sans text-xs font-semibold ${cat.labelColor}`}
-                >
-                  {cat.label}
-                </span>
-              </div>
-              <div className="flex flex-col">
-                {items.map((item, i) => (
-                  <div key={i} className="feature-item">
-                    <span
-                      className={`font-bold select-none mr-1 opacity-60 group-hover:opacity-100 ${cat.iconColor}`}
-                    >
-                      +
-                    </span>
-                    <span>{item}</span>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          );
-        })}
+      {!groups.length && <p className="panel-empty">This blueprint has no features yet.</p>}
+      <div className="blueprint-card-grid feature-groups">
+        {groups.map(({ key, label, icon: Icon }) => (
+          <Card key={key}>
+            <PartHeading count={blueprint.features[key].length}>
+              <Icon size={16} aria-hidden />
+              {label}
+            </PartHeading>
+            <ul className="panel-rows">
+              {blueprint.features[key].map((item, index) => (
+                <li key={index}>{item}</li>
+              ))}
+            </ul>
+          </Card>
+        ))}
       </div>
     </div>
   );
@@ -257,11 +186,15 @@ export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
 
 // ─── Requirements & Build Plan ───────────────────────────────
 
-export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
-  const stories = blueprint.userStories || [];
-  const tasks = blueprint.tasks || [];
-  const assumptions = blueprint.assumptions || [];
-  const openQuestions = blueprint.openQuestions || [];
+export function PlanPanel({
+  blueprint,
+  onRegenerate,
+}: {
+  blueprint: Blueprint;
+  /** Only passed to people who may change this blueprint. */
+  onRegenerate?: () => void;
+}) {
+  const { stories, tasks, assumptions, openQuestions, derived } = buildPlanFor(blueprint);
   const totalHours = tasks.reduce((sum, t) => sum + (t.estimatedHours ?? 0), 0);
   const hasAny =
     stories.length > 0 ||
@@ -271,206 +204,132 @@ export function PlanPanel({ blueprint }: { blueprint: Blueprint }) {
 
   return (
     <div className="space-y-6">
-      <SectionLabel>// requirements & build plan</SectionLabel>
 
-      {!hasAny ? (
+      {!hasAny && (
+        <p className="panel-empty">
+          There is nothing to plan yet. Add tables, endpoints or screens to this blueprint
+          and its build steps will appear here.
+        </p>
+      )}
+
+      {derived && hasAny && (
         <Card>
-          <p className="panel-empty">
-            This saved blueprint was created before structured user stories, build tasks,
-            assumptions, and open questions were added. Refine or regenerate the blueprint
-            to populate an agent-ready execution plan.
-          </p>
-        </Card>
-      ) : (
-        <>
-          <div className="effort-scope-strip">
-            <span className="inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 text-indigo-200 font-medium">
-              <CheckSquare size={13} aria-hidden />
-              <strong>{countLabel(stories.length, "story", "stories")}</strong> · <strong>{countLabel(tasks.length, "task")}</strong>
-            </span>
-            <div className="effort-scope-counts">
-              {totalHours > 0 && <span>~{Math.round(totalHours)}h estimated</span>}
-              <span>{countLabel(assumptions.length, "assumption")}</span>
-              <span>{countLabel(openQuestions.length, "open question")}</span>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <p className="panel-text flex-1 basis-80">
+              These steps are worked out from this project&rsquo;s tables, endpoints and screens,
+              because the AI hasn&rsquo;t written a plan for it yet.
+              {onRegenerate &&
+                " Regenerating asks for one, with user stories and hour estimates. It rewrites the whole blueprint from your original idea and keeps this one in Version history."}
+            </p>
+            {onRegenerate && (
+              <Button icon={<RefreshCw size={16} aria-hidden />} onClick={onRegenerate}>
+                Regenerate blueprint
+              </Button>
+            )}
           </div>
+        </Card>
+      )}
 
-          {stories.length > 0 && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-                User Stories &amp; Acceptance Criteria ({stories.length})
-              </h3>
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {stories.map((story) => (
-                  <Card key={story.id} className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-mono text-2xs">
-                          {story.id}
-                        </span>
-                        <span className="text-xs font-medium text-emerald-300">
-                          As {story.asA}
-                        </span>
-                      </div>
-                      {story.featureRef && (
-                        <span className="text-2xs font-mono px-2 py-0.5 rounded bg-surface-1 border border-default text-zinc-300">
-                          {story.featureRef}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-sm font-medium text-white leading-snug">
-                      {story.title ? `${story.title}: ` : ""}I want to {story.iWant}
-                      {story.soThat ? `, so that ${story.soThat}` : ""}.
-                    </p>
-                    {story.acceptanceCriteria.length > 0 && (
-                      <ul className="space-y-1.5 pt-2 border-t border-white/10">
-                        {story.acceptanceCriteria.map((criterion, idx) => (
-                          <li
-                            key={`${story.id}-ac-${idx}`}
-                            className="text-xs text-zinc-300 font-mono leading-relaxed flex items-start gap-2"
-                          >
-                            <span className="text-emerald-400 shrink-0 mt-0.5" aria-hidden>
-                              ✓
-                            </span>
-                            <span>{criterion}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </Card>
-                ))}
-              </div>
-            </div>
-          )}
+      {stories.length > 0 && (
+        <section className="space-y-3">
+          <PartHeading count={stories.length}>User stories</PartHeading>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {stories.map((story) => (
+              <Card key={story.id}>
+                <div className="space-y-3">
+                  <div className="panel-tags">
+                    <span className="panel-tag">{story.id}</span>
+                    <span className="text-xs text-zinc-400">As {story.asA}</span>
+                    {story.featureRef && <span className="panel-tag ml-auto">{story.featureRef}</span>}
+                  </div>
+                  <p className="text-sm font-medium text-white">
+                    {story.title ? `${story.title}: ` : ""}I want to {story.iWant}
+                    {story.soThat ? `, so that ${story.soThat}` : ""}.
+                  </p>
+                  {story.acceptanceCriteria.length > 0 && (
+                    <ul className="panel-checks">
+                      {story.acceptanceCriteria.map((criterion, index) => (
+                        <li key={index}>
+                          <Check size={16} aria-hidden />
+                          {criterion}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </Card>
+            ))}
+          </div>
+        </section>
+      )}
 
-          {tasks.length > 0 && (
-            <Card className="space-y-3">
-              <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-                Ordered Build Plan ({tasks.length})
-              </h3>
-              <ol className="space-y-3">
-                {tasks.map((task, idx) => (
-                  <li
-                    key={task.id}
-                    className="p-3.5 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="shrink-0 whitespace-nowrap px-2 py-0.5 rounded bg-surface-2 border border-default font-mono text-2xs text-zinc-300">
-                          {task.id || `#${idx + 1}`}
-                        </span>
-                        {task.phase && (
-                          <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 font-mono text-2xs">
-                            {task.phase}
-                          </span>
-                        )}
-                        <h4 className="min-w-0 break-words text-sm font-semibold text-white">
-                          {task.title}
-                        </h4>
-                      </div>
-                      <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
-                        {typeof task.estimatedHours === "number" && (
-                          <span className="inline-flex items-center gap-1 text-emerald-300">
-                            <Clock size={12} aria-hidden />
-                            {task.estimatedHours}h
-                          </span>
-                        )}
-                        {task.dependencies.length > 0 && (
-                          <span className="text-amber-300">
-                            deps: {task.dependencies.join(", ")}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    {task.description && (
-                      <p className="text-xs text-zinc-300 leading-relaxed">
-                        {task.description}
-                      </p>
+      {tasks.length > 0 && (
+        <Card>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+            <PartHeading count={tasks.length}>Build steps</PartHeading>
+            {totalHours > 0 && (
+              <span className="text-xs text-zinc-400">About {countLabel(Math.round(totalHours), "hour")}</span>
+            )}
+          </div>
+          <ol className="panel-rows">
+            {tasks.map((task, index) => (
+              <li key={task.id} className="plan-task">
+                <span className="plan-task__id">{task.id || index + 1}</span>
+                <div className="space-y-1.5 min-w-0">
+                  <h4>{task.title}</h4>
+                  {task.description && <p className="panel-text">{task.description}</p>}
+                  <div className="panel-tags">
+                    {task.phase && <span className="panel-tag">{task.phase}</span>}
+                    {task.featureRef && <span className="panel-tag">feature: {task.featureRef}</span>}
+                    {task.tableRefs?.map((table) => (
+                      <span key={table} className="panel-tag">table: {table}</span>
+                    ))}
+                    {task.endpointRefs?.map((endpoint) => (
+                      <span key={endpoint} className="panel-tag">endpoint: {endpoint}</span>
+                    ))}
+                    {task.screenRefs?.map((screen) => (
+                      <span key={screen} className="panel-tag">screen: {screen}</span>
+                    ))}
+                    {task.dependencies.length > 0 && (
+                      <span className="text-xs text-zinc-500">after {task.dependencies.join(", ")}</span>
                     )}
-                    {(task.featureRef ||
-                      task.endpointRefs?.length ||
-                      task.tableRefs?.length ||
-                      task.screenRefs?.length) && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {task.featureRef && (
-                          <span className="px-2 py-0.5 rounded bg-purple-500/10 border border-purple-500/25 text-purple-300 text-2xs font-mono">
-                            feature: {task.featureRef}
-                          </span>
-                        )}
-                        {task.tableRefs?.map((t) => (
-                          <span
-                            key={`tbl-${task.id}-${t}`}
-                            className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 text-2xs font-mono"
-                          >
-                            table: {t}
-                          </span>
-                        ))}
-                        {task.endpointRefs?.map((ep) => (
-                          <span
-                            key={`ep-${task.id}-${ep}`}
-                            className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/25 text-sky-300 text-2xs font-mono"
-                          >
-                            api: {ep}
-                          </span>
-                        ))}
-                        {task.screenRefs?.map((sc) => (
-                          <span
-                            key={`sc-${task.id}-${sc}`}
-                            className="px-2 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 text-2xs font-mono"
-                          >
-                            screen: {sc}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ol>
+                  </div>
+                </div>
+                {typeof task.estimatedHours === "number" && (
+                  <span className="plan-task__hours">
+                    <Clock size={14} aria-hidden />
+                    {task.estimatedHours} h
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+        </Card>
+      )}
+
+      {(assumptions.length > 0 || openQuestions.length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {[
+            { label: "Assumptions", icon: Lightbulb, items: assumptions, none: "The plan names no assumptions." },
+            { label: "Open questions", icon: AlertCircle, items: openQuestions, none: "Nothing is left open." },
+          ].map(({ label, icon: Icon, items, none }) => (
+            <Card key={label}>
+              <PartHeading count={items.length}>
+                <Icon size={16} aria-hidden />
+                {label}
+              </PartHeading>
+              {items.length ? (
+                <ul className="panel-rows">
+                  {items.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="panel-text">{none}</p>
+              )}
             </Card>
-          )}
-
-          {(assumptions.length > 0 || openQuestions.length > 0) && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Card className="space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
-                  <Lightbulb size={14} aria-hidden />
-                  <span>Assumptions ({assumptions.length})</span>
-                </div>
-                {assumptions.length === 0 ? (
-                  <p className="text-xs text-zinc-400">No explicit assumptions recorded.</p>
-                ) : (
-                  <ul className="space-y-1.5 text-xs text-zinc-300">
-                    {assumptions.map((item, idx) => (
-                      <li key={`assumption-${idx}`} className="flex items-start gap-2">
-                        <span className="text-amber-400 select-none">•</span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-
-              <Card className="space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-sky-300">
-                  <AlertCircle size={14} aria-hidden />
-                  <span>Open Questions ({openQuestions.length})</span>
-                </div>
-                {openQuestions.length === 0 ? (
-                  <p className="text-xs text-zinc-400">No open questions flagged.</p>
-                ) : (
-                  <ul className="space-y-1.5 text-xs text-zinc-300">
-                    {openQuestions.map((item, idx) => (
-                      <li key={`question-${idx}`} className="flex items-start gap-2">
-                        <span className="text-sky-400 select-none">?</span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Card>
-            </div>
-          )}
-        </>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -497,7 +356,6 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
     () => blueprint.schema || [],
     [blueprint.schema],
   );
-  const entityLabel = isMongo ? "collection" : "table";
   const foreignKeys = useMemo(
     () => deriveForeignKeys(schemaItems),
     [schemaItems],
@@ -593,18 +451,14 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
 
   return (
     <div>
-      <div className="schema-panel-heading">
-        <SectionLabel>
-          // database schema · {countLabel(schemaItems.length, entityLabel)}
-        </SectionLabel>
-
+      <div className="panel-views">
         <SegmentedControl
           ariaLabel="Schema view mode"
           value={activeTab}
           onChange={setActiveTab}
           options={[
-            { value: "visual", label: "Visual Cards" },
-            { value: "er", label: "Interactive ER" },
+            { value: "visual", label: isMongo ? "Collections" : "Tables" },
+            { value: "er", label: "Map" },
             { value: "sql", label: "SQL" },
             { value: "prisma", label: "Prisma" },
             { value: "mongoose", label: "Mongoose" },
@@ -613,7 +467,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
       </div>
 
       {activeTab === "visual" && !schemaItems.length && (
-        <p className="panel-empty">No data model defined in this blueprint.</p>
+        <p className="panel-empty">This blueprint has no {isMongo ? "collections" : "tables"} yet.</p>
       )}
       {activeTab === "visual" ? (
         <div className="blueprint-card-grid schema-grid">
@@ -641,15 +495,11 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
                   {/* Columns */}
                   <div style={{ background: "var(--color-surface-1)" }}>
                     {cols.length === 0 ? (
-                      <div
-                        className="px-5 py-4 text-xs font-sans tracking-tight"
-                        style={{ color: "var(--color-text-3)" }}
-                      >
-                        No fields defined
-                      </div>
+                      <p className="px-4 py-3 text-ui text-zinc-400">No fields yet</p>
                     ) : (
                       cols.map((col) => {
                         const { isPk, isFk, isUnique } = classifyColumnRole(col);
+                        const { type, facts } = describeColumn(col);
                         const fkTarget = foreignKeys.find(
                           (fk) =>
                             fk.fromTable === table.table &&
@@ -663,7 +513,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
                                   className="bx-schema-badge bx-schema-badge--pk"
                                   title="Primary key"
                                 >
-                                  <Key size={9} aria-hidden /> PK
+                                  <Key size={10} aria-hidden /> PK
                                 </span>
                               )}
                               {!isPk && isFk && (
@@ -671,7 +521,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
                                   className="bx-schema-badge bx-schema-badge--fk"
                                   title="Foreign key"
                                 >
-                                  <Link2 size={9} aria-hidden /> FK
+                                  <Link2 size={10} aria-hidden /> FK
                                 </span>
                               )}
                               {!isPk && !isFk && isUnique && (
@@ -684,19 +534,17 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
                               )}
                               <span className="schema-field-label" title={col.name}>{col.name}</span>
                             </div>
-                            <span className="schema-field-type">{col.type}</span>
+                            <span className="schema-field-type" title={col.type}>{type}</span>
                             {fkTarget && (
                               <button
                                 type="button"
                                 className="schema-fk-jump"
                                 onClick={() => jumpToTable(fkTarget.toTable)}
                               >
-                                → {fkTarget.toTable}.id
+                                points to {fkTarget.toTable}
                               </button>
                             )}
-                            {col.note && (
-                              <span className="schema-field-note">{col.note}</span>
-                            )}
+                            {facts.length > 0 && <span className="schema-field-note">{facts.join(", ")}</span>}
                           </div>
                         );
                       })
@@ -711,7 +559,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
         <Suspense
           fallback={
             <div className="panel-empty" role="status">
-              Loading interactive ER canvas…
+              Loading the map…
             </div>
           }
         >
@@ -734,10 +582,7 @@ export function SchemaPanel({ blueprint }: { blueprint: Blueprint }) {
               background: "var(--color-surface-2)",
             }}
           >
-            <span
-              className="font-mono text-2xs tracking-tight"
-              style={{ color: "var(--color-text-2)" }}
-            >
+            <span className="font-mono text-xs text-zinc-400">
               schema.
               {activeTab === "sql"
                 ? "sql"
@@ -915,6 +760,8 @@ export function synthesizeSchemaPayload(
   };
 }
 
+const STATUS_WORDS = { "200": "OK", "201": "created", "401": "not signed in", "422": "invalid input" } as const;
+
 export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
   const endpoints = useMemo(
     () => blueprint.endpoints || [],
@@ -925,9 +772,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(() =>
     endpoints.length ? 0 : null,
   );
-  const [sandboxLoading, setSandboxLoading] = useState(false);
-  const [sandboxResponse, setSandboxResponse] = useState<string | null>(null);
-  const [statusSim, setStatusSim] = useState<"200" | "201" | "401" | "422">("200");
+  const [statusSim, setStatusSim] = useState<keyof typeof STATUS_WORDS>("200");
   const [consoleTab, setConsoleTab] = useState<"headers" | "body" | "snippet">(
     "headers",
   );
@@ -937,7 +782,6 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
   const [copiedRoute, setCopiedRoute] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
-  const requestTimer = useRef<ReturnType<typeof setTimeout>>();
   const copyRouteTimer = useRef<ReturnType<typeof setTimeout>>();
   const snippetTimer = useRef<ReturnType<typeof setTimeout>>();
 
@@ -954,15 +798,12 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
 
   useEffect(() => {
     return () => {
-      clearTimeout(requestTimer.current);
       clearTimeout(copyRouteTimer.current);
       clearTimeout(snippetTimer.current);
     };
   }, []);
 
   useEffect(() => {
-    setSandboxLoading(false);
-    setSandboxResponse(null);
     setCopiedRoute(false);
     if (selectedEndpoint) {
       setHeadersJson(
@@ -992,7 +833,6 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
       setStatusSim(selectedEndpoint.method === "POST" ? "201" : "200");
     }
     return () => {
-      clearTimeout(requestTimer.current);
       clearTimeout(copyRouteTimer.current);
     };
   }, [selectedIdx, selectedEndpoint, blueprint]);
@@ -1015,22 +855,17 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
     copyRouteTimer.current = setTimeout(() => setCopiedRoute(false), 1500);
   };
 
-  const triggerSandboxTest = (epMethod: string, epPath: string) => {
-    setSandboxLoading(true);
-    setSandboxResponse(null);
-    clearTimeout(requestTimer.current);
-    requestTimer.current = setTimeout(() => {
-      setSandboxLoading(false);
-      const payload = synthesizeSchemaPayload(
-        blueprint,
-        epMethod,
-        epPath,
-        "response",
-        statusSim,
-      );
-      setSandboxResponse(JSON.stringify(payload, null, 2));
-    }, 360);
-  };
+  const sampleAnswer = useMemo(
+    () =>
+      selectedEndpoint
+        ? JSON.stringify(
+            synthesizeSchemaPayload(blueprint, selectedEndpoint.method, selectedEndpoint.path, "response", statusSim),
+            null,
+            2,
+          )
+        : "",
+    [blueprint, selectedEndpoint, statusSim],
+  );
 
   const snippetText = useMemo(() => {
     if (!selectedEndpoint) return "";
@@ -1059,9 +894,6 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
     <div className="api-explorer">
       {/* Endpoints List */}
       <div className="api-routes">
-        <SectionLabel>
-          // api endpoints · {countLabel(endpoints.length, "route")}
-        </SectionLabel>
         <div className="api-filter-bar api-filter-bar--stack">
           <label>
             <Search size={16} aria-hidden="true" />
@@ -1069,7 +901,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               aria-label="Search endpoints"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search routes or descriptions"
+              placeholder="Search endpoints"
             />
           </label>
           <div className="api-method-pills" role="group" aria-label="Filter by HTTP method">
@@ -1083,7 +915,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                   m === "ALL" ? "" : methodClass(m as HttpMethod)
                 } ${method === m ? "is-active" : ""}`}
               >
-                <span>{m}</span>
+                <span>{m === "ALL" ? "All" : m}</span>
                 <b>{methodCounts[m]}</b>
               </button>
             ))}
@@ -1097,10 +929,7 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
               <button
                 key={`${ep.method}-${ep.path}-${i}`}
                 type="button"
-                onClick={() => {
-                  setSelectedIdx(i);
-                  setSandboxResponse(null);
-                }}
+                onClick={() => setSelectedIdx(i)}
                 aria-pressed={isSelected}
                 className={`api-endpoint-card ${isSelected ? "api-endpoint-card--selected" : ""}`}
               >
@@ -1111,14 +940,12 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                 </span>
                 <div className="api-endpoint-card__body">
                   <span className="api-endpoint-card__path">{ep.path}</span>
-                  <span className="api-endpoint-card__desc">
-                    {ep.description}
-                    {ep.auth && (
-                      <span className="api-endpoint-card__auth">
-                        auth required
-                      </span>
-                    )}
-                  </span>
+                  <span className="api-endpoint-card__desc">{ep.description}</span>
+                  {ep.auth && (
+                    <span className="api-endpoint-card__auth">
+                      <Lock size={12} aria-hidden /> Sign-in required
+                    </span>
+                  )}
                 </div>
               </button>
             );
@@ -1126,8 +953,8 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
           {filteredEndpoints.length === 0 && (
             <p className="panel-empty">
               {endpoints.length
-                ? "No routes match your filters."
-                : "No endpoints defined in this blueprint."}
+                ? "No endpoint matches this search."
+                : "This blueprint has no endpoints yet."}
             </p>
           )}
         </div>
@@ -1135,76 +962,31 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
 
       {/* Sandbox console */}
       <div className="api-inspector">
-        <SectionLabel>// endpoint inspector</SectionLabel>
         {selectedEndpoint ? (
-          <SpotlightCard
-            fillHeight
-            className="api-sandbox-card api-sandbox-card--active"
-            spotlightColor="rgba(124, 124, 244, 0.10)"
-          >
-            <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-white/10">
-              <span
-                className="font-mono text-xs font-semibold flex items-center gap-1.5"
-                style={{ color: "var(--color-text-1)" }}
-              >
-                <Terminal size={13} className="text-accent-hover" aria-hidden />
-                Schema-aware sandbox
-              </span>
-              <div className="flex items-center gap-1.5" role="group" aria-label="Simulated response status">
-                {(["200", "201", "401", "422"] as const).map((code) => (
-                  <button
-                    key={code}
-                    type="button"
-                    aria-pressed={statusSim === code}
-                    onClick={() => setStatusSim(code)}
-                    className={`api-status-chip ${statusSim === code ? "is-active" : ""}`}
-                  >
-                    {code}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Request input bar */}
-            <div
-              className="flex items-center gap-2 p-2.5 rounded-lg bg-surface-2 border border-default mb-3 text-xs font-mono"
-              style={{ color: "var(--color-text-1)" }}
-            >
-              <span
-                className={`text-2xs font-bold px-2 py-0.5 rounded ${methodClass(selectedEndpoint.method)}`}
-              >
+          <Card>
+            <div className="api-sample__route">
+              <span className={`panel-tag panel-tag--code ${methodClass(selectedEndpoint.method)}`}>
                 {selectedEndpoint.method}
               </span>
-              <span className="break-all font-mono leading-snug">
-                {selectedEndpoint.path}
-              </span>
+              <h3>{selectedEndpoint.path}</h3>
               <button
                 type="button"
                 onClick={handleCopyRoute}
                 aria-label={copiedRoute ? "Copied route" : "Copy endpoint route"}
-                className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-2xs font-sans text-zinc-300 shrink-0 transition-colors"
+                className="diagram-tool-btn"
               >
-                {copiedRoute ? (
-                  <>
-                    <Check size={11} className="text-emerald-400" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy size={11} aria-hidden="true" />
-                    <span>Copy</span>
-                  </>
-                )}
+                {copiedRoute ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+                {copiedRoute ? "Copied" : "Copy"}
               </button>
             </div>
 
-            {/* Parameter Selection Tabs */}
-            <div className="flex border-b border-white/10 mb-3 text-2xs font-sans gap-1">
+            <div className="api-sample__parts" role="group" aria-label="Sample request">
+              <h4>Request</h4>
               {(
                 [
                   { id: "headers", label: "Headers" },
-                  { id: "body", label: "Body JSON" },
-                  { id: "snippet", label: "cURL / fetch" },
+                  { id: "body", label: "Body" },
+                  { id: "snippet", label: "Code" },
                 ] as const
               ).map((t) => (
                 <button
@@ -1212,19 +994,14 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                   type="button"
                   onClick={() => setConsoleTab(t.id)}
                   aria-pressed={consoleTab === t.id}
-                  className={`pb-1.5 px-3 border-b-2 transition-colors ${
-                    consoleTab === t.id
-                      ? "border-accent text-accent-hover"
-                      : "border-transparent text-zinc-400 hover:text-zinc-200"
-                  }`}
+                  className={`api-status-chip ${consoleTab === t.id ? "is-active" : ""}`}
                 >
                   {t.label}
                 </button>
               ))}
             </div>
 
-            {/* Parameter panels */}
-            <div className="flex-1 overflow-y-auto custom-scrollbar space-y-3 font-mono text-xs pr-1 min-h-0">
+            <div>
               {consoleTab === "headers" && (
                 <textarea
                   aria-label="Editable request headers JSON"
@@ -1269,95 +1046,36 @@ export function ApiPanel({ blueprint }: { blueprint: Blueprint }) {
                         snippetTimer.current = setTimeout(() => setCopiedSnippet(false), 1500);
                       }}
                     >
-                      {copiedSnippet ? <Check size={11} /> : <Copy size={11} />}
+                      {copiedSnippet ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
                       <span>{copiedSnippet ? "Copied" : "Copy"}</span>
                     </button>
                   </div>
-                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-zinc-200 overflow-x-auto text-2xs font-mono leading-relaxed">
-                    {snippetText}
-                  </pre>
+                  <pre className="api-sample__code">{snippetText}</pre>
                 </div>
               )}
 
-              {/* Action Trigger Button */}
-              <button
-                type="button"
-                onClick={() =>
-                  triggerSandboxTest(
-                    selectedEndpoint.method,
-                    selectedEndpoint.path,
-                  )
-                }
-                disabled={sandboxLoading}
-                className="ui-button ui-button--primary api-send-button"
-              >
-                {sandboxLoading ? (
-                  <>
-                    <div className="w-3.5 h-3.5 border-2 border-bg/30 border-t-bg rounded-full animate-spin" />
-                    Executing Request...
-                  </>
-                ) : (
-                  <>
-                    <Send size={13} />
-                    Simulate {statusSim} Request
-                  </>
-                )}
-              </button>
-
-              {(sandboxResponse || sandboxLoading) && (
-                <div className="space-y-1.5">
-                  <div
-                    className="flex items-center justify-between text-2xs uppercase tracking-wider font-sans"
-                    style={{ color: "var(--color-text-2)" }}
-                  >
-                    <span>Response Payload</span>
-                    {!sandboxLoading && (
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`font-bold px-1.5 py-0.5 rounded border ${
-                            statusSim.startsWith("2")
-                              ? "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
-                              : "text-amber-300 bg-amber-500/10 border-amber-500/20"
-                          }`}
-                        >
-                          {statusSim}{" "}
-                          {statusSim === "201"
-                            ? "CREATED"
-                            : statusSim === "401"
-                              ? "UNAUTHORIZED"
-                              : statusSim === "422"
-                                ? "INVALID"
-                                : "OK"}
-                        </span>
-                        <span className="text-accent-hover bg-accent-muted px-1.5 py-0.5 rounded border border-accent/25">
-                          14ms
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                  <pre className="p-2.5 rounded-lg bg-surface-0 border border-default text-emerald-300 text-2xs font-mono overflow-auto max-h-[150px] custom-scrollbar leading-relaxed">
-                    {sandboxLoading
-                      ? "Synthesizing response from schema…"
-                      : sandboxResponse}
-                  </pre>
-                </div>
-              )}
             </div>
-          </SpotlightCard>
+
+            <div className="api-sample__parts" role="group" aria-label="Sample answer">
+              <h4>Answer</h4>
+              {(Object.keys(STATUS_WORDS) as (keyof typeof STATUS_WORDS)[]).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  aria-pressed={statusSim === code}
+                  title={STATUS_WORDS[code]}
+                  onClick={() => setStatusSim(code)}
+                  className={`api-status-chip ${statusSim === code ? "is-active" : ""}`}
+                >
+                  {code}
+                </button>
+              ))}
+              <span className="text-xs text-zinc-400">{STATUS_WORDS[statusSim]}</span>
+            </div>
+            <pre className="api-sample__code custom-scrollbar">{sampleAnswer}</pre>
+          </Card>
         ) : (
-          <SpotlightCard
-            fillHeight
-            className="api-sandbox-card api-sandbox-card--empty"
-            spotlightColor="rgba(124, 124, 244, 0.08)"
-          >
-            <Terminal size={28} className="mb-3 text-accent-hover opacity-80" aria-hidden />
-            <p
-              className="text-sm leading-relaxed max-w-[16rem] font-sans"
-              style={{ color: "var(--color-text-2)" }}
-            >
-              No routes defined yet in this blueprint.
-            </p>
-          </SpotlightCard>
+          <p className="panel-empty">Endpoints appear here with a sample request and answer.</p>
         )}
       </div>
     </div>
@@ -1383,146 +1101,87 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
   };
 
   return (
-    <div className="space-y-6">
-      <SectionLabel>// security review</SectionLabel>
+    <div className="space-y-4">
 
-      {/* Honest Guidance Banner */}
-      <div
-        role="note"
-        className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200"
-      >
-        <ShieldCheck size={16} className="text-amber-300 shrink-0 mt-0.5" aria-hidden />
-        <div>
-          <strong className="font-semibold text-amber-100">Security Guidance Only: </strong>
-          <span>{review.disclaimer}</span>
-        </div>
-      </div>
+      <p className="panel-text flex items-start gap-2.5">
+        <ShieldCheck size={16} className="text-zinc-500 shrink-0 mt-1" aria-hidden />
+        <span>{review.disclaimer}</span>
+      </p>
 
-      {/* Warnings (Sequential IDs, Unauthenticated Writes, Missing Owner Columns) */}
       {review.warnings.length > 0 && (
-        <Card className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-red-300">
-              Security Findings ({review.warnings.length})
-            </h3>
-          </div>
-          <ul className="space-y-2.5">
-            {review.warnings.map((w) => (
-              <li
-                key={w.id}
-                className={`p-3 rounded-xl border text-xs space-y-1 ${
-                  w.severity === "high"
-                    ? "bg-red-950/30 border-red-500/35 text-red-200"
-                    : "bg-amber-950/20 border-amber-500/30 text-amber-200"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <strong className="font-semibold">{w.title}</strong>
-                  <span
-                    className={`px-2 py-0.5 rounded font-mono text-2xs uppercase border ${
-                      w.severity === "high"
-                        ? "border-red-400/35 text-red-300"
-                        : "border-amber-400/35 text-amber-300"
-                    }`}
-                  >
-                    {w.severity}
-                  </span>
+        <Card>
+          <PartHeading count={review.warnings.length}>To look at</PartHeading>
+          <ul className="panel-rows">
+            {review.warnings.map((warning) => (
+              <li key={warning.id} className="space-y-1">
+                <div className="panel-tags">
+                  <SeverityTag level={warning.severity} />
+                  <h4>{warning.title}</h4>
                 </div>
-                <p className="text-zinc-300 leading-relaxed">{w.detail}</p>
+                <p className="panel-text">{warning.detail}</p>
               </li>
             ))}
           </ul>
         </Card>
       )}
 
-      {/* Per-Endpoint Auth & Ownership Rules */}
-      <Card className="space-y-3">
-        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-          Endpoint Auth &amp; Ownership Rules ({review.endpoints.length})
-        </h3>
+      <Card>
+        <PartHeading count={review.endpoints.length}>Who may use each endpoint</PartHeading>
         {review.endpoints.length === 0 ? (
-          <p className="text-xs text-zinc-400">No endpoints defined to audit.</p>
+          <p className="panel-text">This blueprint has no endpoints yet.</p>
         ) : (
-          <div className="space-y-2">
-            {review.endpoints.map((ep, idx) => (
-              <div
-                key={`${ep.method}-${ep.path}-${idx}`}
-                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 flex flex-col gap-1.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className={`px-2 py-0.5 rounded text-2xs font-mono border ${methodClass(ep.method as HttpMethod)}`}>
-                      {ep.method}
-                    </span>
-                    <span className="text-xs font-mono text-white break-all">{ep.path}</span>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-2xs font-mono border ${
-                      ep.authRequired
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-zinc-800 border-zinc-700 text-zinc-300"
-                    }`}
-                  >
-                    {ep.authRequired ? "Auth Required" : "Public Route"}
+          <ul className="panel-rows">
+            {review.endpoints.map((endpoint, index) => (
+              <li key={`${endpoint.method}-${endpoint.path}-${index}`} className="space-y-1">
+                <div className="panel-tags">
+                  <span className={`panel-tag panel-tag--code ${methodClass(endpoint.method as HttpMethod)}`}>
+                    {endpoint.method}
+                  </span>
+                  <span className="text-xs font-mono text-white break-all">{endpoint.path}</span>
+                  <span className={`panel-tag ml-auto ${endpoint.authRequired ? "" : "panel-tag--warn"}`}>
+                    {endpoint.authRequired ? "Sign-in required" : "Open to everyone"}
                   </span>
                 </div>
-                <p className="text-xs text-zinc-300 leading-relaxed">{ep.ownershipRule}</p>
-                {ep.note && (
-                  <p className={`text-2xs font-mono ${ep.severity === "risk" ? "text-red-300" : "text-amber-300"}`}>
-                    Note: {ep.note}
+                <p className="panel-text">{endpoint.ownershipRule}</p>
+                {endpoint.note && (
+                  <p className={`text-xs ${endpoint.severity === "risk" ? "text-red-300" : "text-amber-300"}`}>
+                    {endpoint.note}
                   </p>
                 )}
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </Card>
 
-      {/* Supabase Row-Level Security SQL */}
       {review.isSupabase && review.rlsSql && (
-        <Card className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-mono uppercase tracking-wider text-emerald-300">
-              Supabase Row-Level Security (RLS) Policy SQL
-            </h3>
-            <button
-              type="button"
-              onClick={handleCopyRls}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-surface-1 border border-default text-xs text-zinc-200 hover:text-white transition-colors"
-            >
-              {copiedRls ? <Check size={12} aria-hidden /> : <Copy size={12} aria-hidden />}
-              <span>{copiedRls ? "Copied SQL" : "Copy RLS SQL"}</span>
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <PartHeading>Supabase Row-Level Security</PartHeading>
+            <button type="button" onClick={handleCopyRls} className="diagram-tool-btn">
+              {copiedRls ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />}
+              <span>{copiedRls ? "Copied" : "Copy SQL"}</span>
             </button>
           </div>
-          <pre className="p-3.5 rounded-xl bg-zinc-950 border border-slate-800 text-xs font-mono text-emerald-200 overflow-x-auto whitespace-pre-wrap">
+          <pre className="p-3.5 rounded-xl bg-surface-0 border border-default text-xs font-mono text-zinc-200 overflow-x-auto whitespace-pre-wrap">
             {review.rlsSql}
           </pre>
         </Card>
       )}
 
-      {/* Server-Side Secrets Checklist */}
-      <Card className="space-y-3">
-        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-          Secrets That Must Stay Server-Side ({review.secrets.length})
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {review.secrets.map((sec) => (
-            <div
-              key={sec.envVar}
-              className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-1"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <code className="text-xs font-mono font-semibold text-indigo-300">
-                  {sec.envVar}
-                </code>
-                <span className="text-2xs font-mono text-red-300">
-                  Never in {sec.neverExposeIn}
-                </span>
+      <Card>
+        <PartHeading count={review.secrets.length}>Secrets that stay on the server</PartHeading>
+        <ul className="panel-rows">
+          {review.secrets.map((secret) => (
+            <li key={secret.envVar} className="space-y-1">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                <code className="text-xs font-mono text-white">{secret.envVar}</code>
+                <span className="text-xs text-zinc-500">never in {secret.neverExposeIn}</span>
               </div>
-              <p className="text-xs text-zinc-300">{sec.reason}</p>
-            </div>
+              <p className="panel-text">{secret.reason}</p>
+            </li>
           ))}
-        </div>
+        </ul>
       </Card>
     </div>
   );
@@ -1530,18 +1189,7 @@ export function SecurityPanel({ blueprint }: { blueprint: Blueprint }) {
 
 // ─── Traceability & Consistency ──────────────────────────────
 
-const TAB_LABELS: Record<TabId, string> = {
-  features: "Features",
-  plan: "Plan",
-  schema: "Database",
-  api: "API Endpoints",
-  security: "Security",
-  health: "Consistency",
-  ui: "UI Screens",
-  architecture: "Architecture",
-  diagrams: "Diagrams",
-  effort: "Effort",
-};
+const tabLabel = (tab: TabId) => TABS.find(({ id }) => id === tab)?.label ?? tab;
 
 export function HealthPanel({
   blueprint,
@@ -1551,71 +1199,40 @@ export function HealthPanel({
   onSelectTab?: (tab: TabId) => void;
 }) {
   const report = useMemo(() => analyzeBlueprintConsistency(blueprint), [blueprint]);
-  const scoreColor =
-    report.healthScore >= 80
-      ? "text-emerald-300 border-emerald-500/35 bg-emerald-500/10"
-      : report.healthScore >= 55
-        ? "text-amber-300 border-amber-500/35 bg-amber-500/10"
-        : "text-red-300 border-red-500/35 bg-red-500/10";
-
   return (
-    <div className="space-y-6">
-      <SectionLabel>// traceability & consistency</SectionLabel>
+    <div className="space-y-4">
 
-      {/* Blueprint Health Summary Strip */}
-      <div className="effort-scope-strip">
-        <span className={`inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border font-semibold ${scoreColor}`}>
-          <Activity size={14} aria-hidden />
-          <span>Blueprint Health: {report.healthScore}/100</span>
-        </span>
-        <div className="effort-scope-counts">
-          <span>{report.metrics.connectedFeatures}/{report.metrics.totalFeatures} connected features</span>
-          <span>{report.issues.length} {report.issues.length === 1 ? "issue" : "issues"}</span>
-        </div>
-      </div>
-
-      {/* Flagged Issues with Direct Tab Links */}
-      <Card className="space-y-3">
-        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-          Consistency Issues &amp; Orphans ({report.issues.length})
-        </h3>
-        {report.issues.length === 0 ? (
-          <p className="text-xs text-emerald-300">
-            No orphan screens, missing FK tables, orphan features, or disconnected endpoints detected.
+      <Card>
+        <div className="health-score">
+          <p>
+            <strong>{report.healthScore}</strong> of 100
           </p>
+          <p className="panel-text">
+            How well the parts of this blueprint fit together. {report.metrics.connectedFeatures} of{" "}
+            {countLabel(report.metrics.totalFeatures, "feature")} have their own endpoints, tables and screens.
+          </p>
+        </div>
+      </Card>
+
+      <Card>
+        <PartHeading count={report.issues.length}>What does not fit yet</PartHeading>
+        {report.issues.length === 0 ? (
+          <p className="panel-text">Every screen, feature, endpoint and table is connected.</p>
         ) : (
-          <ul className="space-y-2.5">
+          <ul className="panel-rows">
             {report.issues.map((issue) => (
-              <li
-                key={issue.id}
-                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
+              <li key={issue.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono text-2xs uppercase border ${
-                        issue.severity === "error"
-                          ? "bg-red-500/15 border-red-500/35 text-red-300"
-                          : issue.severity === "warning"
-                            ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                            : "bg-sky-500/15 border-sky-500/35 text-sky-300"
-                      }`}
-                    >
-                      {issue.kind}
-                    </span>
-                    <strong className="text-xs font-semibold text-white">{issue.title}</strong>
+                  <div className="panel-tags">
+                    <SeverityTag level={issue.severity} />
+                    <h4>{issue.title}</h4>
                   </div>
-                  <p className="text-xs text-zinc-300 leading-relaxed">{issue.detail}</p>
+                  <p className="panel-text">{issue.detail}</p>
                 </div>
                 {onSelectTab && (
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab(issue.targetTab)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-1 border border-default text-xs font-medium text-indigo-300 hover:text-white hover:border-indigo-400/50 transition-colors shrink-0 self-start sm:self-center"
-                  >
-                    <span>Open {TAB_LABELS[issue.targetTab]}</span>
-                    <ArrowRight size={13} aria-hidden />
-                  </button>
+                  <Button size="sm" className="self-start sm:self-center" onClick={() => onSelectTab(issue.targetTab)}>
+                    Open {tabLabel(issue.targetTab)}
+                  </Button>
                 )}
               </li>
             ))}
@@ -1623,49 +1240,30 @@ export function HealthPanel({
         )}
       </Card>
 
-      {/* Feature -> Endpoint -> Table -> Screen Traceability Matrix */}
-      <Card className="space-y-3">
-        <h3 className="text-xs font-mono uppercase tracking-wider text-zinc-400">
-          Traceability Matrix: Feature → Endpoint → Table → Screen ({report.links.length})
-        </h3>
+      <Card>
+        <PartHeading count={report.links.length}>What each feature uses</PartHeading>
         {report.links.length === 0 ? (
-          <p className="text-xs text-zinc-400">No features defined to trace.</p>
+          <p className="panel-text">This blueprint has no features yet.</p>
         ) : (
-          <div className="space-y-2">
-            {report.links.map((link, idx) => (
-              <div
-                key={`${link.feature}-${idx}`}
-                className="p-3 rounded-xl bg-zinc-900/60 border border-slate-800 space-y-2"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-white">{link.feature}</span>
-                  <span className="px-2 py-0.5 rounded bg-surface-1 border border-default text-2xs font-mono text-zinc-400">
-                    {link.category}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-2xs font-mono">
-                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-400 block mb-1">Endpoints</span>
-                    <span className="text-sky-300">
-                      {link.endpoints.length ? link.endpoints.join(", ") : "None matched"}
-                    </span>
-                  </div>
-                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-400 block mb-1">Tables</span>
-                    <span className="text-emerald-300">
-                      {link.tables.length ? link.tables.join(", ") : "None matched"}
-                    </span>
-                  </div>
-                  <div className="p-2 rounded bg-zinc-950/80 border border-slate-800/80">
-                    <span className="text-zinc-400 block mb-1">Screens</span>
-                    <span className="text-indigo-300">
-                      {link.screens.length ? link.screens.join(", ") : "None matched"}
-                    </span>
-                  </div>
-                </div>
-              </div>
+          <ul className="panel-rows">
+            {report.links.map((link, index) => (
+              <li key={`${link.feature}-${index}`}>
+                <h4>{link.feature}</h4>
+                <dl className="feature-uses">
+                  {[
+                    { label: "Endpoints", names: link.endpoints, code: true },
+                    { label: "Tables", names: link.tables, code: true },
+                    { label: "Screens", names: link.screens, code: false },
+                  ].map(({ label, names, code }) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd className={code && names.length ? "font-mono" : undefined}>{names.join(", ") || "None"}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
             ))}
-          </div>
+          </ul>
         )}
       </Card>
     </div>
@@ -1722,47 +1320,30 @@ function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
   );
 }
 
-export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
+export function UiPanel({ blueprint, blueprintId }: { blueprint: Blueprint; blueprintId?: string | null }) {
   const [activeScreen, setActiveScreen] = useState<UiScreen | null>(null);
   const screens = blueprint.screens || [];
   return (
     <div>
-      <SectionLabel>
-        // ui screens · {countLabel(screens.length, "screen")}
-      </SectionLabel>
       <div className="screen-definition-grid">
         {screens.map((screen, index) => (
           <Card key={`${screen.name}-${index}`} className="screen-definition">
-            <div className="screen-definition-heading">
-              <span className="panel-icon">{emojiToIcon(screen.icon, 18)}</span>
-              <span>Screen {String(index + 1).padStart(2, "0")}</span>
-            </div>
             <ScreenMiniWireframe screen={screen} />
-            <h3>{screen.name}</h3>
-            <p>Interface components</p>
-            <ul>
-              {(screen.components || "")
-                .split(",")
-                .filter((c) => c.trim())
-                .map((c, i) => (
-                  <li key={i}>{c.trim()}</li>
-                ))}
-            </ul>
-            <div className="screen-definition-footer">
-              <button
-                type="button"
-                className="screen-preview-trigger"
-                onClick={() => setActiveScreen(screen)}
-              >
-                <Eye size={13} aria-hidden />
-                <span>Interactive preview</span>
-              </button>
-            </div>
+            <h3>
+              {emojiToIcon(screen.icon, 16)}
+              {screen.name}
+            </h3>
+            <p className="panel-text">{screen.components}</p>
+            {blueprintId && (
+              <Button size="sm" icon={<Eye size={16} aria-hidden />} onClick={() => setActiveScreen(screen)}>
+                Try this screen
+              </Button>
+            )}
           </Card>
         ))}
       </div>
       {!screens.length && (
-        <p className="panel-empty">No screen definitions in this blueprint.</p>
+        <p className="panel-empty">This blueprint has no screens yet.</p>
       )}
       <Drawer.Root
         open={Boolean(activeScreen)}
@@ -1777,7 +1358,7 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
             <div className="bx-vaul-handle" aria-hidden="true" />
             <div className="bx-vaul-header">
               <Drawer.Title className="bx-vaul-title">
-                {activeScreen?.name || "Screen preview"} · Interactive Synthesizer
+                {activeScreen?.name || "Screen"}
               </Drawer.Title>
               <Drawer.Close asChild>
                 <button
@@ -1790,16 +1371,9 @@ export function UiPanel({ blueprint }: { blueprint: Blueprint }) {
               </Drawer.Close>
             </div>
             <div className="bx-vaul-body">
-              {activeScreen && (
-                <Suspense
-                  fallback={
-                    <div className="panel-empty">Loading live synthesizer…</div>
-                  }
-                >
-                  <LazySchemaUISynthesizer
-                    blueprint={blueprint}
-                    activeScreenId={activeScreen.name}
-                  />
+              {activeScreen && blueprintId && (
+                <Suspense fallback={<p className="panel-empty" role="status">Starting the app…</p>}>
+                  <LazyScreenPreview blueprintId={blueprintId} screen={activeScreen.name} />
                 </Suspense>
               )}
             </div>
@@ -1818,21 +1392,9 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
   if (!Object.values(architecture).some(Boolean))
     return (
       <div>
-        <SectionLabel>// architecture</SectionLabel>
-        <p className="panel-empty">
-          No architecture defined in this blueprint.
-        </p>
+        <p className="panel-empty">This blueprint has no architecture yet.</p>
       </div>
     );
-  const appLayers = [
-    { label: "Frontend", value: architecture.frontend || "Not specified" },
-    { label: "Backend", value: architecture.backend || "Not specified" },
-    { label: "Auth", value: architecture.auth || "Not specified" },
-  ];
-  const infraLayers = [
-    { label: "Database", value: architecture.database || "Not specified" },
-    { label: "Hosting", value: architecture.hosting || "Not specified" },
-  ];
   const flowSteps = resolveFlowSteps(architecture.flow || "", {
     frontend: architecture.frontend || "",
     backend: architecture.backend || "",
@@ -1841,85 +1403,43 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
 
   return (
     <div className="space-y-6">
-      <div className="schema-panel-heading">
-        <SectionLabel>// architecture</SectionLabel>
-        <SegmentedControl
-          ariaLabel="Architecture visualization"
-          value={viewMode}
-          onChange={setViewMode}
-          options={[
-            { value: "flow", label: "Request Flow" },
-            { value: "canvas", label: "Topology Canvas" },
-          ]}
-        />
-      </div>
+      <dl className="architecture-layers">
+        {[
+          { label: "Frontend", value: architecture.frontend },
+          { label: "Backend", value: architecture.backend },
+          { label: "Sign-in", value: architecture.auth },
+          { label: "Database", value: architecture.database },
+          { label: "Hosting", value: architecture.hosting },
+        ].map(({ label, value }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value || "Not chosen yet"}</dd>
+          </div>
+        ))}
+      </dl>
 
-      {/* Balanced 3-col App + 2-col Infra Bento */}
-      <div className="space-y-4">
-        <div className="architecture-layers architecture-layers--app">
-          {appLayers.map(({ label, value }) => (
-            <SpotlightCard
-              key={label}
-              className="p-4"
-              spotlightColor="rgba(124, 124, 244, 0.12)"
-            >
-              <div
-                className="font-mono text-2xs uppercase tracking-wider mb-2"
-                style={{ color: "var(--color-accent-hover)" }}
-              >
-                {label}
-              </div>
-              <div
-                className="text-sm font-medium leading-snug font-sans"
-                style={{ color: "var(--color-text-1)" }}
-              >
-                {value}
-              </div>
-            </SpotlightCard>
-          ))}
+      <section>
+        <div className="panel-views">
+          <SegmentedControl
+            ariaLabel="Architecture visualization"
+            value={viewMode}
+            onChange={setViewMode}
+            options={[
+              { value: "flow", label: "Path of a request" },
+              { value: "canvas", label: "Map" },
+            ]}
+          />
         </div>
-        <div className="architecture-layers architecture-layers--infra">
-          {infraLayers.map(({ label, value }) => (
-            <SpotlightCard
-              key={label}
-              className="p-4"
-              spotlightColor="rgba(52, 211, 153, 0.1)"
-            >
-              <div
-                className="font-mono text-2xs uppercase tracking-wider mb-2"
-                style={{ color: "#34d399" }}
-              >
-                {label}
-              </div>
-              <div
-                className="text-sm font-medium leading-snug font-sans"
-                style={{ color: "var(--color-text-1)" }}
-              >
-                {value}
-              </div>
-            </SpotlightCard>
-          ))}
-        </div>
-      </div>
-
-      {viewMode === "canvas" ? (
-        <Suspense
-          fallback={
-            <div className="panel-empty">Loading topology canvas…</div>
-          }
-        >
-          <LazyArchTopologyCanvas architecture={architecture} />
-        </Suspense>
-      ) : (
-        <Card>
-          <SectionLabel>// request flow</SectionLabel>
-
+        {viewMode === "canvas" ? (
+          <Suspense fallback={<div className="panel-empty">Loading the map…</div>}>
+            <LazyArchTopologyCanvas architecture={architecture} />
+          </Suspense>
+        ) : (
           <div className="arch-flow-track">
             <div className="arch-flow-row">
               {flowSteps.map((step, i) => (
                 <React.Fragment key={`${step}-${i}`}>
                   <div className="arch-flow-step">
-                    <div className="arch-flow-step__index">0{i + 1}</div>
                     <div className="arch-flow-step__role">
                       {flowStepRole(i, flowSteps.length)}
                     </div>
@@ -1957,8 +1477,8 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
               ))}
             </div>
           </div>
-        </Card>
-      )}
+        )}
+      </section>
     </div>
   );
 }
@@ -1967,7 +1487,6 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
 
 export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
   const effort = blueprint.effort || {};
-  const complexity = blueprint.complexity || "Not estimated";
   const complexityText = effort.complexity || blueprint.complexity || "Not estimated";
   const complexityDetail = complexityText.length > 48 ? complexityText : null;
 
@@ -1975,7 +1494,6 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
   const routesCount = blueprint.endpoints?.length || 0;
   const screensCount = blueprint.screens?.length || 0;
   const tasks = blueprint.tasks || [];
-  const totalTaskHours = tasks.reduce((sum, t) => sum + (t.estimatedHours ?? 0), 0);
   const coreWeight = Math.max(1, tablesCount * 2 + routesCount * 1.5 + screensCount * 2 + 3);
   const dataPct = Math.round(((tablesCount * 2 + 1) / coreWeight) * 86);
   const apiPct = Math.round(((routesCount * 1.5 + 1) / coreWeight) * 86);
@@ -1983,22 +1501,22 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
   const qaPct = Math.max(10, 100 - dataPct - apiPct - uiPct);
   const distribution = [
     {
-      label: "Data & Schema",
+      label: "Database",
       pct: dataPct,
       color: "#34D399",
     },
     {
-      label: "API & Auth",
+      label: "Server and sign-in",
       pct: apiPct,
       color: "#7C7CF4",
     },
     {
-      label: "UI Screens",
+      label: "Screens",
       pct: uiPct,
       color: "#38BDF8",
     },
     {
-      label: "QA & Deploy",
+      label: "Testing and launch",
       pct: qaPct,
       color: "#FBBF24",
     },
@@ -2006,28 +1524,24 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
 
   const cards = [
     {
-      label: "Timeline",
+      label: "Time",
       value: effort.time || "Not estimated",
       icon: Calendar,
-      color: "text-accent-hover",
     },
     {
       label: "Complexity",
       value: complexityDetail ? (blueprint.complexity || "See details") : complexityText,
       icon: Zap,
-      color: "text-amber-300",
     },
     {
-      label: "Est. Cost",
+      label: "Cost",
       value: sanitizeEffortCostDisplay(effort.cost),
       icon: DollarSign,
-      color: "text-emerald-400",
     },
     {
-      label: "Team Size",
+      label: "Team",
       value: effort.team || "Not estimated",
       icon: Users,
-      color: "text-zinc-200",
     },
   ];
 
@@ -2037,88 +1551,56 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
         desc:
           task.description ||
           [
-            task.phase ? `${task.phase} phase` : null,
-            task.dependencies.length ? `Depends on ${task.dependencies.join(", ")}` : null,
-            task.tableRefs?.length ? `Tables: ${task.tableRefs.join(", ")}` : null,
-            task.endpointRefs?.length ? `APIs: ${task.endpointRefs.join(", ")}` : null,
+            task.phase ? `Phase: ${task.phase}.` : null,
+            task.dependencies.length ? `Comes after ${task.dependencies.join(", ")}.` : null,
+            task.tableRefs?.length ? `Tables: ${task.tableRefs.join(", ")}.` : null,
+            task.endpointRefs?.length ? `Endpoints: ${task.endpointRefs.join(", ")}.` : null,
           ]
             .filter(Boolean)
-            .join(" · ") ||
+            .join(" ") ||
           `Implements ${task.featureRef || blueprint.appName}.`,
       }))
     : [
         {
           phase: "Define the foundations",
-          desc: `Model ${tablesCount || "core"} tables in ${blueprint.architecture?.database || "the database"} and configure environment secrets.`,
+          desc: `Create ${tablesCount || "the main"} tables in ${blueprint.architecture?.database || "the database"} and set the secret values.`,
         },
         {
           phase: "Build the core behaviour",
-          desc: `Implement ${blueprint.architecture?.auth || "auth"} and wire ${routesCount || "essential"} endpoints in ${blueprint.architecture?.backend || "the backend"}.`,
+          desc: `Set up ${blueprint.architecture?.auth || "sign-in"} and build ${routesCount || "the most important"} endpoints in ${blueprint.architecture?.backend || "the backend"}.`,
         },
         {
           phase: "Connect the interface",
-          desc: `Build ${screensCount || "key"} views in ${blueprint.architecture?.frontend || "the frontend"} tied to live API contracts.`,
+          desc: `Build ${screensCount || "the main"} screens in ${blueprint.architecture?.frontend || "the frontend"} and connect them to the endpoints.`,
         },
         {
-          phase: "Validate and release",
-          desc: `Verify critical paths, error boundaries, and deploy to ${blueprint.architecture?.hosting || "target infrastructure"}.`,
+          phase: "Test and launch",
+          desc: `Go through the most important steps, check the error messages and put it online with ${blueprint.architecture?.hosting || "a hosting service"}.`,
         },
       ];
 
   return (
     <div className="space-y-6">
-      <SectionLabel>// effort estimation & timeline planning</SectionLabel>
-
-      {/* Scope Drivers Telemetry Strip */}
-      <div className="effort-scope-strip">
-        <span
-          className={`inline-flex items-center gap-2 text-xs px-3.5 py-1.5 rounded-full border font-medium ${complexityColor(complexity)}`}
-        >
-          <span>System Complexity:</span>
-          <strong>{complexity}</strong>
-        </span>
-        <div className="effort-scope-counts">
-          <span>
-            <NumberFlow value={tablesCount} /> {tablesCount === 1 ? "table" : "tables"}
-          </span>
-          <span>
-            <NumberFlow value={routesCount} /> {routesCount === 1 ? "endpoint" : "endpoints"}
-          </span>
-          <span>
-            <NumberFlow value={screensCount} /> {screensCount === 1 ? "screen" : "screens"}
-          </span>
-          {tasks.length > 0 && (
-            <span>
-              <NumberFlow value={tasks.length} /> {tasks.length === 1 ? "task" : "tasks"}
-              {totalTaskHours > 0 ? ` (~${Math.round(totalTaskHours)}h)` : ""}
-            </span>
-          )}
-        </div>
-      </div>
 
       {/* Effort metrics grid */}
       <div className="blueprint-card-grid effort-metrics">
-        {cards.map(({ label, value, icon: Icon, color }) => (
+        {cards.map(({ label, value, icon: Icon }) => (
           <SpotlightCard
             key={label}
             className="effort-metric"
             spotlightColor="rgba(124, 124, 244, 0.10)"
           >
-            <div className="font-sans text-2xs uppercase tracking-wider mb-2.5 flex items-center gap-1.5 text-zinc-400">
-              <Icon size={14} className={color} aria-hidden />
-              <span>{label}</span>
-            </div>
-            <div
-              className={`effort-metric-value${value.length > 48 ? " effort-metric-value--long" : ""}`}
-            >
-              {value}
-            </div>
+            <h3>
+              <Icon size={16} aria-hidden />
+              {label}
+            </h3>
+            <p className={`effort-metric-value${value.length > 48 ? " effort-metric-value--long" : ""}`}>{value}</p>
           </SpotlightCard>
         ))}
       </div>
 
       <Card>
-        <SectionLabel>// estimated effort distribution</SectionLabel>
+        <PartHeading>Where the work goes</PartHeading>
         <div className="effort-bar-track" aria-label="Estimated work breakdown">
           {distribution.map((seg) => (
             <div
@@ -2145,16 +1627,13 @@ export function EffortPanel({ blueprint }: { blueprint: Blueprint }) {
       )}
 
       <Card>
-        <SectionLabel>// suggested implementation sequence</SectionLabel>
-        <p className="panel-description">
-          Tailored execution sequence scoped to {blueprint.appName}.
-        </p>
+        <PartHeading>What to build first</PartHeading>
         <ol className="effort-sequence">
           {milestones.map((item, index) => (
             <li key={item.phase}>
-              <span>{String(index + 1).padStart(2, "0")}</span>
+              <span>{index + 1}</span>
               <div>
-                <h3>{item.phase}</h3>
+                <h4>{item.phase}</h4>
                 <p>{item.desc}</p>
               </div>
             </li>

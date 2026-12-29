@@ -1,7 +1,10 @@
+import type { ListScope } from './api';
+
 export const queryKeys = {
   blueprints: {
     all: ['blueprints'] as const,
-    list: (scope: 'public' | 'mine') => ['blueprints', 'list', scope] as const,
+    list: (scope: ListScope) => ['blueprints', 'list', scope] as const,
+    covers: (scope: ListScope) => ['blueprints', 'covers', scope] as const,
     detail: (id: string) => ['blueprints', 'detail', id] as const,
   },
 };

@@ -1,4 +1,4 @@
-const {generateMonorepoFiles}=require('../dist/lib/scaffold');
+const {starterFiles}=require('../dist/lib/codegen/foundation');
 const {runSandboxCheck}=require('../dist/lib/agent/sandbox');
 const fixture=require('./fixtures/blueprint.json');
 process.env.AGENT_SANDBOX_IMAGE='buildx-checks:local';
@@ -9,7 +9,7 @@ process.env.AGENT_SANDBOX_IMAGE='buildx-checks:local';
    const bp=structuredClone(fixture);
    bp.architecture={...bp.architecture,backend:framework==='Fastify'?'Fastify':'Express',frontend:framework==='Next.js'?'Next.js':'React + Vite',database,auth};
    bp.code.backend = '';
-   const files=generateMonorepoFiles(bp);
+   const files=starterFiles(bp);
    const pkg=JSON.parse(files['backend/package.json']);
    pkg.scripts.test='tsc && node startup.cjs';
    files['backend/package.json']=JSON.stringify(pkg);

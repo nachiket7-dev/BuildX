@@ -1,9 +1,7 @@
 import React, { forwardRef } from 'react';
 import { cn } from '../../lib/utils';
 
-
-
-export interface KbdProps extends React.HTMLAttributes<HTMLElement> {}
+export type KbdProps = React.HTMLAttributes<HTMLElement>;
 
 export const Kbd = forwardRef<HTMLElement, KbdProps>(
   ({ className, children, ...props }, ref) => {

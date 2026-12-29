@@ -13,7 +13,7 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
         <Logo size="lg" />
         {sessionError ? (
           <>
-            <p role="alert">We couldn’t verify your session. Check your connection and try again.</p>
+            <p role="alert">{sessionError}</p>
             <Button variant="primary" onClick={retrySession}>
               Try again
             </Button>

@@ -1,0 +1,143 @@
+{
+  "appName": "Fernwerk",
+  "description": "A plant care diary that tells people which of their plants need water today and keeps a history for each plant.",
+  "targetUsers": "People with ten or more houseplants who forget when they last watered which one",
+  "complexity": "Medium",
+  "productArchetype": "tracker",
+  "layoutParadigm": "TOP_NAV_STOREFRONT",
+  "primaryLandingScreenId": "Today",
+  "architecture": {
+    "frontend": "React + Vite + Tailwind CSS",
+    "backend": "Node.js + Express REST API",
+    "database": "PostgreSQL",
+    "auth": "JWT email and password",
+    "hosting": "Vercel and Render",
+    "flow": "The browser calls the REST API, which reads and writes PostgreSQL."
+  },
+  "schema": [
+    {
+      "table": "users",
+      "columns": [
+        {"name": "id", "type": "UUID", "note": "PRIMARY KEY"},
+        {"name": "email", "type": "TEXT", "note": "UNIQUE NOT NULL"},
+        {"name": "password_hash", "type": "TEXT", "note": "NOT NULL"},
+        {"name": "display_name", "type": "TEXT", "note": "NOT NULL"},
+        {"name": "created_at", "type": "TIMESTAMPTZ", "note": "DEFAULT now()"}
+      ]
+    },
+    {
+      "table": "plants",
+      "columns": [
+        {"name": "id", "type": "UUID", "note": "PRIMARY KEY"},
+        {"name": "user_id", "type": "UUID", "note": "REFERENCES users(id) NOT NULL"},
+        {"name": "name", "type": "TEXT", "note": "NOT NULL"},
+        {"name": "species", "type": "TEXT"},
+        {"name": "room", "type": "TEXT", "note": "NOT NULL"},
+        {"name": "light", "type": "TEXT", "note": "NOT NULL CHECK (light IN ('low','medium','bright'))"},
+        {"name": "water_every_days", "type": "INTEGER", "note": "NOT NULL"},
+        {"name": "last_watered_on", "type": "DATE"},
+        {"name": "created_at", "type": "TIMESTAMPTZ", "note": "DEFAULT now()"}
+      ]
+    },
+    {
+      "table": "care_events",
+      "columns": [
+        {"name": "id", "type": "UUID", "note": "PRIMARY KEY"},
+        {"name": "plant_id", "type": "UUID", "note": "REFERENCES plants(id) ON DELETE CASCADE NOT NULL"},
+        {"name": "kind", "type": "TEXT", "note": "NOT NULL CHECK (kind IN ('water','fertilise','repot','note'))"},
+        {"name": "happened_on", "type": "DATE", "note": "NOT NULL"},
+        {"name": "note", "type": "TEXT"},
+        {"name": "created_at", "type": "TIMESTAMPTZ", "note": "DEFAULT now()"}
+      ]
+    }
+  ],
+  "endpoints": [
+    {"method": "POST", "path": "/api/auth/signup", "description": "Create an account", "auth": false},
+    {"method": "POST", "path": "/api/auth/login", "description": "Sign in", "auth": false},
+    {"method": "GET", "path": "/api/plants", "description": "All plants of the signed-in person, filtered by room", "auth": true},
+    {"method": "POST", "path": "/api/plants", "description": "Add a plant", "auth": true},
+    {"method": "GET", "path": "/api/plants/:id", "description": "One plant with its care history", "auth": true},
+    {"method": "PATCH", "path": "/api/plants/:id", "description": "Change a plant", "auth": true},
+    {"method": "DELETE", "path": "/api/plants/:id", "description": "Remove a plant and its history", "auth": true},
+    {
+      "method": "POST",
+      "path": "/api/plants/:id/events",
+      "description": "Record that a plant was watered, fertilised or repotted; watering updates last_watered_on",
+      "auth": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/schedule/today",
+      "description": "Plants that need water today or are overdue, most overdue first, and how many come up in the next 7 days",
+      "auth": true
+    }
+  ],
+  "screens": [
+    {
+      "name": "Today",
+      "path": "/",
+      "icon": "droplets",
+      "components": "Plants that need water now with a button to mark each as watered, overdue ones first; what comes up this week"
+    },
+    {"name": "My plants", "path": "/plants", "icon": "sprout", "components": "All plants grouped by room, filter by room and light, search by name"},
+    {"name": "Plant details", "path": "/plants/:id", "icon": "leaf", "components": "Facts about the plant, care history, record care, edit, delete"},
+    {"name": "Add plant", "path": "/plants/new", "icon": "plus", "components": "Form with name, species, room, light and how often it needs water"}
+  ],
+  "features": {
+    "authentication": ["Email and password sign-in"],
+    "core": ["Watering schedule", "Care history", "Plants by room"],
+    "admin": [],
+    "optional": ["Reminders by email"]
+  },
+  "userStories": [
+    {
+      "id": "US-1",
+      "title": "See what needs water",
+      "asA": "plant owner",
+      "iWant": "to see which plants need water today",
+      "soThat": "none of them dries out",
+      "acceptanceCriteria": [
+        "Overdue plants come first and say by how many days",
+        "One click marks a plant as watered and removes it from the list",
+        "When nothing needs water, the page says so and names the next plant"
+      ]
+    },
+    {
+      "id": "US-2",
+      "title": "Keep a history",
+      "asA": "plant owner",
+      "iWant": "to record watering, fertilising and repotting with a note",
+      "soThat": "I can see what helped a plant",
+      "acceptanceCriteria": ["Newest entry first", "The date can be in the past but not in the future"]
+    },
+    {
+      "id": "US-3",
+      "title": "Find a plant",
+      "asA": "plant owner",
+      "iWant": "to filter my plants by room",
+      "soThat": "I can water one room after the other",
+      "acceptanceCriteria": ["Rooms come from my own plants", "The filter can be cleared"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Schedule endpoint",
+      "phase": "Backend",
+      "dependencies": [],
+      "endpointRefs": ["GET /api/schedule/today"],
+      "tableRefs": ["plants"],
+      "screenRefs": ["Today"]
+    },
+    {
+      "id": "T2",
+      "title": "Plant pages",
+      "phase": "Frontend",
+      "dependencies": ["T1"],
+      "endpointRefs": ["GET /api/plants", "POST /api/plants", "GET /api/plants/:id", "POST /api/plants/:id/events"],
+      "screenRefs": ["My plants", "Plant details", "Add plant"]
+    }
+  ],
+  "code": {"frontend": "", "backend": "", "sql": ""},
+  "effort": {"time": "2 weeks", "complexity": "Medium", "cost": "0", "team": "1"}
+}

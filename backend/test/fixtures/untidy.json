@@ -1,0 +1,306 @@
+{
+  "description": "He said \"it's */ fine\" `${1}`",
+  "targetUsers": "y",
+  "complexity": "Medium",
+  "features": {
+    "authentication": [],
+    "core": [],
+    "admin": [],
+    "optional": []
+  },
+  "code": {
+    "frontend": "",
+    "backend": "",
+    "sql": ""
+  },
+  "effort": {
+    "time": "1w",
+    "complexity": "Medium",
+    "cost": "0",
+    "team": "1"
+  },
+  "appName": "It's \"Mine\" & <Co> {x} \\ end",
+  "architecture": {
+    "frontend": "React + Vite",
+    "backend": "Express",
+    "database": "PostgreSQL",
+    "auth": "JWT",
+    "hosting": "Vercel",
+    "flow": "a"
+  },
+  "schema": [
+    {
+      "table": "order details",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid"
+        },
+        {
+          "name": "first",
+          "type": "name",
+          "note": "TEXT NOT NULL"
+        },
+        {
+          "name": "user_id",
+          "type": "uuid",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "class",
+          "type": "TEXT"
+        },
+        {
+          "name": "default",
+          "type": "BOOLEAN",
+          "note": "DEFAULT true"
+        },
+        {
+          "name": "kind",
+          "type": "TEXT",
+          "note": "NOT NULL CHECK in ('a \\'b\\'','it''s','<c>')"
+        },
+        {
+          "name": "2fa",
+          "type": "TEXT"
+        },
+        {
+          "name": "tags",
+          "type": "TEXT[]"
+        },
+        {
+          "name": "scores",
+          "type": "INTEGER[]",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "geo",
+          "type": "JSONB",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "due_date",
+          "type": "DATE",
+          "note": "NOT NULL"
+        }
+      ]
+    },
+    {
+      "table": "users",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid"
+        },
+        {
+          "name": "email",
+          "type": "TEXT"
+        },
+        {
+          "name": "role",
+          "type": "TEXT",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "prefs",
+          "type": "JSONB",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "langs",
+          "type": "TEXT[]",
+          "note": "NOT NULL"
+        },
+        {
+          "name": "age",
+          "type": "INT",
+          "note": "NOT NULL"
+        }
+      ]
+    },
+    {
+      "table": "routes",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        }
+      ]
+    },
+    {
+      "table": "cards",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid"
+        },
+        {
+          "name": "name",
+          "type": "TEXT"
+        },
+        {
+          "name": "order_detail_id",
+          "type": "uuid"
+        }
+      ]
+    }
+  ],
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/api/order-details",
+      "auth": true,
+      "description": "Mine */ \"quoted\" `x`"
+    },
+    {
+      "method": "POST",
+      "path": "/api/order-details",
+      "auth": true,
+      "description": "New"
+    },
+    {
+      "method": "GET",
+      "path": "/api/order-details/:id",
+      "auth": true,
+      "description": "One"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/order-details/:id",
+      "auth": true,
+      "description": "Change"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/order-details/:id",
+      "auth": true,
+      "description": "Remove"
+    },
+    {
+      "method": "GET",
+      "path": "/api/order-details/:id/cards",
+      "auth": true,
+      "description": "Its cards"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/order-details/:id/cards/:cardId",
+      "auth": true,
+      "description": "Set card"
+    },
+    {
+      "method": "GET",
+      "path": "/api/routes",
+      "auth": false,
+      "description": "All"
+    },
+    {
+      "method": "GET",
+      "path": "/api/cards",
+      "auth": false,
+      "description": "All"
+    },
+    {
+      "method": "POST",
+      "path": "/api/cards",
+      "auth": false,
+      "description": "New"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/users/:id",
+      "auth": true,
+      "description": "Change user"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/users/:id",
+      "auth": true,
+      "description": "Remove user"
+    },
+    {
+      "method": "GET",
+      "path": "/api/users",
+      "auth": true,
+      "description": "All users"
+    },
+    {
+      "method": "GET",
+      "path": "/api/users/me",
+      "auth": true,
+      "description": "Me"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/users/me",
+      "auth": true,
+      "description": "Change me"
+    },
+    {
+      "method": "POST",
+      "path": "/api/order-details/:id/duplicate",
+      "auth": true,
+      "description": "Copy it"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/users/me",
+      "auth": true,
+      "description": "Close account"
+    },
+    {
+      "method": "GET",
+      "path": "/api/files/:folder/:name",
+      "auth": false,
+      "description": "File"
+    }
+  ],
+  "screens": [
+    {
+      "name": "My \"orders\" & <stuff> {1}",
+      "path": "/order-details",
+      "icon": "list",
+      "components": "All \"of\" them & <more> {x}"
+    },
+    {
+      "name": "Order\\path",
+      "path": "/order-details/:id",
+      "icon": "x",
+      "components": "One"
+    },
+    {
+      "name": "Change it",
+      "path": "/order-details/:id/edit",
+      "icon": "edit",
+      "components": "Form"
+    },
+    {
+      "name": "New one",
+      "path": "/order-details/new",
+      "icon": "plus",
+      "components": "Form"
+    },
+    {
+      "name": "Me",
+      "path": "/me",
+      "icon": "user",
+      "components": "Profile"
+    },
+    {
+      "name": "Cards",
+      "path": "/cards",
+      "icon": "x",
+      "components": "Cards"
+    },
+    {
+      "name": "Routes",
+      "path": "/routes",
+      "icon": "x",
+      "components": "Routes"
+    }
+  ]
+}

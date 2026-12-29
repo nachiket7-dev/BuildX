@@ -14,8 +14,17 @@ export function useLinger(open: boolean) {
       setKept(true);
       return;
     }
-    const timer = window.setTimeout(() => setKept(false), CLOSE_MS);
-    return () => window.clearTimeout(timer);
+    // A busy browser draws late, so the time counts from the first frame of the animation.
+    let timer = 0;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        timer = window.setTimeout(() => setKept(false), CLOSE_MS);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, [open]);
   return open || kept;
 }

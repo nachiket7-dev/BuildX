@@ -13,6 +13,7 @@ import "./studio.css";
 import "./agent-workspace.css";
 import "./interaction-polish.css";
 import { MotionConfig } from "framer-motion";
+import { Refusal } from "./lib/request";
 import { startRoutePreloading } from "./lib/routeChunks";
 
 startRoutePreloading();
@@ -20,7 +21,8 @@ startRoutePreloading();
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: 1,
+      // A refusal stays one.
+      retry: (failures, error) => failures < 1 && !(error instanceof Refusal && error.status < 500),
       staleTime: 1000 * 60 * 5, // 5 minutes
     },
   },

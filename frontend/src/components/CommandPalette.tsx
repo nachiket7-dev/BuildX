@@ -5,6 +5,7 @@ import { FileTypeIcon } from './ui/FileTypeIcon';
 import {
   Search,
   FileCode,
+  RefreshCw,
   Sparkles,
   Zap,
   Eye,
@@ -13,8 +14,6 @@ import {
   Cpu,
   Palette,
   CornerDownLeft,
-  ChevronUp,
-  ChevronDown,
 } from './ui/icons';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -47,6 +46,10 @@ interface CommandPaletteProps {
   isAgentBusy?: boolean;
   scope?: 'global' | 'agent';
   canExport?: boolean;
+  /** Only owners can put a project on GitHub. */
+  isOwner?: boolean;
+  /** Whether the workspace can show code. A phone cannot. */
+  hasCode?: boolean;
 }
 
 // ─── Fuzzy Match Utility ──────────────────────────────────────────────────────
@@ -80,75 +83,81 @@ function fuzzyMatch(query: string, text: string): { match: boolean; score: numbe
 // ─── File Icon Helper ─────────────────────────────────────────────────────────
 
 export function getCommandPaletteFileIcon(path: string) {
-  return <FileTypeIcon name={path} size={15} />;
+  return <FileTypeIcon name={path} size={16} />;
 }
 
 // ─── Static Action Items ──────────────────────────────────────────────────────
 
-import { AVAILABLE_MODELS, MODEL_PROVIDER_LABELS } from '../hooks/useModel';
+import { AVAILABLE_MODELS } from '../hooks/useModel';
 
 const AGENT_ACTIONS: CommandItem[] = [
   {
-    id: 'enhance-ui',
-    label: 'Enhance UI & Layout Hierarchy',
-    description: 'Refine visual hierarchy, spacing, contrast, and responsive polish',
+    id: 'improve-design',
+    label: 'Improve the design',
+    description: 'The agent works on layout, spacing and contrast. You review the result.',
     category: 'action',
-    icon: <Sparkles size={14} className="text-purple-400" />,
-    action: { type: 'action', id: 'enhance-ui' },
+    icon: <Sparkles size={16} />,
+    action: { type: 'action', id: 'improve-design' },
     keywords: ['enhance', 'ui', 'upgrade', 'layout', 'design', 'polish'],
   },
   {
-    id: 'toggle-preview',
-    label: 'Toggle Live Preview',
-    description: 'Switch between Code Editor and Live Preview',
+    id: 'rebuild-app',
+    label: 'Rebuild the app from the blueprint',
+    description: 'A connected page for every screen. You see the result before you keep it.',
     category: 'action',
-    icon: <Eye size={14} className="text-cyan-400" />,
+    icon: <RefreshCw size={16} />,
+    action: { type: 'action', id: 'rebuild-app' },
+    keywords: ['rebuild', 'starter', 'screens', 'pages', 'blueprint', 'reset'],
+  },
+  {
+    id: 'toggle-preview',
+    label: 'Switch between preview and code',
+    category: 'action',
+    icon: <Eye size={16} />,
     action: { type: 'action', id: 'toggle-preview' },
     keywords: ['preview', 'toggle', 'view', 'live'],
   },
   {
     id: 'run-autofix',
-    label: 'Run Auto-Fix QA Pipeline',
-    description: 'Launch autonomous self-healing agent on errors',
+    label: 'Fix the error in the preview',
+    description: 'The agent gets the error and looks for its cause.',
     category: 'action',
-    icon: <Zap size={14} className="text-amber-400" />,
+    icon: <Zap size={16} />,
     action: { type: 'action', id: 'run-autofix' },
     keywords: ['fix', 'auto', 'qa', 'heal', 'error', 'debug'],
   },
   {
     id: 'deploy-github',
-    label: 'Deploy to GitHub',
-    description: 'Push workspace to a GitHub repository',
+    label: 'Export to GitHub',
+    description: 'Saves the project in a GitHub repository.',
     category: 'action',
-    icon: <GitBranch size={14} className="text-green-400" />,
+    icon: <GitBranch size={16} />,
     action: { type: 'action', id: 'deploy-github' },
     keywords: ['deploy', 'github', 'push', 'export', 'repo'],
   },
   {
     id: 'export-zip',
-    label: 'Export as ZIP Archive',
-    description: 'Download the scaffold as a ZIP file',
+    label: 'Download project',
+    description: 'All files as a ZIP.',
     category: 'action',
-    icon: <Download size={14} className="text-sky-400" />,
+    icon: <Download size={16} />,
     action: { type: 'action', id: 'export-zip' },
     keywords: ['export', 'zip', 'download', 'scaffold'],
   },
 ];
 
 const GLOBAL_ACTIONS: CommandItem[] = [
-  { id: 'open-studio', label: 'Open Studio', category: 'action', icon: <Sparkles size={14} />, action: { type: 'action', id: 'open-studio' }, keywords: ['new', 'project', 'blueprint'] },
-  { id: 'open-gallery', label: 'Open Gallery', category: 'action', icon: <Palette size={14} />, action: { type: 'action', id: 'open-gallery' }, keywords: ['projects', 'browse'] },
-  { id: 'open-workspace', label: 'Open Workspace', category: 'action', icon: <FileCode size={14} />, action: { type: 'action', id: 'open-workspace' }, keywords: ['agent', 'code'] },
+  { id: 'open-studio', label: 'New project', category: 'action', icon: <Sparkles size={16} />, action: { type: 'action', id: 'open-studio' }, keywords: ['new', 'project', 'blueprint'] },
+  { id: 'open-gallery', label: 'Open gallery', category: 'action', icon: <Palette size={16} />, action: { type: 'action', id: 'open-gallery' }, keywords: ['projects', 'browse'] },
+  { id: 'open-workspace', label: 'Open workspace', category: 'action', icon: <FileCode size={16} />, action: { type: 'action', id: 'open-workspace' }, keywords: ['agent', 'code'] },
 ];
 
 export const MODEL_ITEMS: CommandItem[] = AVAILABLE_MODELS.map((m) => ({
   id: `model-${m.id}`,
   label: `Switch to ${m.label}`,
-  description: m.provider === 'auto'
-    ? 'Use the configured task-based stage route'
-    : `${MODEL_PROVIDER_LABELS[m.provider] || m.provider} (${m.badge})`,
+  description: m.badge[0].toUpperCase() + m.badge.slice(1),
   category: 'model' as const,
-  icon: <Cpu size={14} className="text-blue-400" />,
+  icon: <Cpu size={16} />,
   action: { type: 'model', modelKey: m.id } as const,
   keywords: [m.id, m.label.toLowerCase(), m.provider],
 }));
@@ -170,37 +179,33 @@ export function getCommandPaletteCatalog({
 const QUICK_PROMPTS: CommandItem[] = [
   {
     id: 'prompt-add-auth',
-    label: 'Add authentication guard',
-    description: 'Wrap routes with auth middleware and login redirect',
+    label: 'Protect pages with sign-in',
     category: 'prompt',
-    icon: <Sparkles size={14} className="text-amber-400" />,
+    icon: <Sparkles size={16} />,
     action: { type: 'prompt', prompt: 'Add authentication guard to all protected routes with login redirect' },
     keywords: ['auth', 'guard', 'login', 'protect'],
   },
   {
     id: 'prompt-dark-mode',
-    label: 'Add dark mode toggle',
-    description: 'Implement system-aware dark/light theme switcher',
+    label: 'Add a dark mode',
     category: 'prompt',
-    icon: <Sparkles size={14} className="text-purple-400" />,
+    icon: <Sparkles size={16} />,
     action: { type: 'prompt', prompt: 'Add a dark mode toggle with system preference detection and smooth transition' },
     keywords: ['dark', 'mode', 'theme', 'toggle', 'light'],
   },
   {
     id: 'prompt-responsive',
-    label: 'Make responsive for mobile',
-    description: 'Add mobile breakpoints and hamburger menu',
+    label: 'Improve it on phones',
     category: 'prompt',
-    icon: <Sparkles size={14} className="text-emerald-400" />,
+    icon: <Sparkles size={16} />,
     keywords: ['responsive', 'mobile', 'breakpoint', 'hamburger'],
     action: { type: 'prompt', prompt: 'Make the UI fully responsive with mobile breakpoints, collapsible sidebar, and hamburger menu' },
   },
   {
     id: 'prompt-loading',
-    label: 'Add loading skeletons',
-    description: 'Replace spinners with shimmer skeleton placeholders',
+    label: 'Show outlines while pages load',
     category: 'prompt',
-    icon: <Sparkles size={14} className="text-cyan-400" />,
+    icon: <Sparkles size={16} />,
     action: { type: 'prompt', prompt: 'Replace loading spinners with animated shimmer skeleton placeholders for all data-fetching components' },
     keywords: ['loading', 'skeleton', 'shimmer', 'placeholder'],
   },
@@ -209,10 +214,10 @@ const QUICK_PROMPTS: CommandItem[] = [
 // ─── Category Labels ──────────────────────────────────────────────────────────
 
 const CATEGORY_LABELS: Record<string, string> = {
-  file: 'FILES',
-  action: 'ACTIONS',
-  model: 'MODELS',
-  prompt: 'QUICK PROMPTS',
+  file: 'Files',
+  action: 'Actions',
+  model: 'AI model',
+  prompt: 'Ask the agent',
 };
 
 const CATEGORY_ORDER: string[] = ['file', 'action', 'model', 'prompt'];
@@ -228,6 +233,8 @@ export function CommandPalette({
   isAgentBusy = false,
   scope = 'agent',
   canExport = false,
+  isOwner = false,
+  hasCode = true,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -252,10 +259,10 @@ export function CommandPalette({
   );
 
   // Merge all items
-  const actions = useMemo(() => scope === 'agent' ? AGENT_ACTIONS : [
+  const actions = useMemo(() => scope === 'agent' ? AGENT_ACTIONS.filter((item) => hasCode || item.id !== 'toggle-preview') : [
     ...GLOBAL_ACTIONS,
-    ...(canExport ? AGENT_ACTIONS.filter(item => item.id === 'deploy-github' || item.id === 'export-zip') : []),
-  ], [scope, canExport]);
+    ...(canExport ? AGENT_ACTIONS.filter((item) => item.id === 'export-zip' || (isOwner && item.id === 'deploy-github')) : []),
+  ], [scope, canExport, isOwner, hasCode]);
   const allItems = useMemo(
     () => getCommandPaletteCatalog({ scope, actions, fileItems }),
     [scope, fileItems, actions],
@@ -379,7 +386,7 @@ export function CommandPalette({
   let flatIdx = 0;
 
   return (
-    <Modal instant isOpen={isOpen} onClose={onClose} title="Quick actions" description={scope === 'agent' ? 'Search files, workspace actions, and models.' : 'Navigate BuildX and export your project.'} size="lg">
+    <Modal instant isOpen={isOpen} onClose={onClose} title="Quick actions" description={scope === 'agent' ? 'Files, actions and AI models of this workspace.' : 'Pages, actions and AI models.'} size="lg">
       <div className="space-y-3" onKeyDown={handleKeyDown}>
         {/* ── Search Input ────────────────────────────────────────── */}
         <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl border border-default bg-surface-1 focus-within:border-accent/60 focus-within:ring-1 focus-within:ring-accent/25 transition-colors">
@@ -397,12 +404,12 @@ export function CommandPalette({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder={appName ? `Search ${appName} workspace…` : 'Search files, actions, models…'}
+            placeholder={appName ? `Search in ${appName}` : 'Search'}
             className="flex-1 bg-transparent text-sm text-white placeholder:text-zinc-400 outline-none focus-visible:outline-none font-sans"
             autoComplete="off"
             spellCheck={false}
           />
-          <Kbd className="hidden sm:inline-flex">ESC</Kbd>
+          <Kbd className="hidden sm:inline-flex">Esc</Kbd>
         </div>
 
         {/* ── Results List ────────────────────────────────────────── */}
@@ -415,19 +422,13 @@ export function CommandPalette({
         >
           {flatItems.length === 0 ? (
             <div className="px-4 py-8 text-center">
-              <p className="text-sm text-zinc-300 font-sans">No results found for "{query}"</p>
-              <p className="text-xs text-zinc-400 mt-1 font-sans">Try a different keyword or file name</p>
+              <p className="text-ui text-zinc-300">Nothing found for “{query}”. Try another word.</p>
             </div>
           ) : (
             groupedItems.map((group) => (
               <div key={group.category} className="mb-1.5">
                 {/* Category Header */}
-                <div className="px-3 py-1.5 flex items-center gap-2">
-                  <span className="text-2xs font-sans font-semibold text-zinc-400 uppercase tracking-wider">
-                    {group.label}
-                  </span>
-                  <div className="flex-1 h-px bg-white/[0.06]" />
-                </div>
+                <div className="px-3 pt-2 pb-1 text-xs text-zinc-400">{group.label}</div>
 
                 {/* Items */}
                 {group.items.map((item) => {
@@ -462,17 +463,12 @@ export function CommandPalette({
                           {item.label}
                         </div>
                         {item.description && (
-                          <div className="text-2xs text-zinc-400 truncate font-sans">
+                          <div className="text-xs text-zinc-400 truncate">
                             {item.description}
                           </div>
                         )}
                       </div>
-                      {isSelected && (
-                        <span className="shrink-0 flex items-center gap-1 text-2xs font-mono text-accent-hover">
-                          <CornerDownLeft size={10} />
-                          select
-                        </span>
-                      )}
+                      {isSelected && <CornerDownLeft size={16} className="shrink-0 text-accent-hover" aria-hidden />}
                     </button>
                   );
                 })}
@@ -481,29 +477,7 @@ export function CommandPalette({
           )}
         </div>
 
-        {/* ── Footer Hints ────────────────────────────────────────── */}
-        <div className="flex items-center justify-between pt-2.5 border-t border-default text-2xs font-mono text-zinc-400">
-          <div className="flex items-center gap-3">
-            <span className="flex items-center gap-1">
-              <ChevronUp size={10} />
-              <ChevronDown size={10} />
-              navigate
-            </span>
-            <span className="flex items-center gap-1">
-              <CornerDownLeft size={10} />
-              select
-            </span>
-            <span className="flex items-center gap-1">
-              esc close
-            </span>
-          </div>
-          {isAgentBusy && (
-            <span className="flex items-center gap-1.5 text-2xs font-mono text-amber-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              Agent running
-            </span>
-          )}
-        </div>
+        {isAgentBusy && <p className="pt-2.5 border-t border-default text-xs text-amber-300">The agent is still working.</p>}
       </div>
     </Modal>
   );

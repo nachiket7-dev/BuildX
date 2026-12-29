@@ -100,14 +100,6 @@ export const demoBlueprint = {
     frontend: "",
     backend: "",
     sql: "",
-    files: {
-      "src/pages/Links.tsx":
-        "export function Links() {\n  const { links, createLink } = useLinks();\n\n  return (\n    <main>\n      <LinkComposer onCreate={createLink} />\n      <LinkList links={links} />\n    </main>\n  );\n}",
-      "server/routes/links.ts":
-        "router.get('/api/links', requireAuth, async (req, res) => {\n  const links = await db.links.findMany({\n    where: { userId: req.user.id },\n  });\n  res.json(links);\n});",
-      "db/schema.sql":
-        "CREATE TABLE links (\n  id UUID PRIMARY KEY,\n  user_id UUID REFERENCES users(id),\n  slug TEXT UNIQUE NOT NULL,\n  target_url TEXT NOT NULL\n);",
-    },
   },
   effort: {
     time: "Scope dependent",
@@ -116,6 +108,17 @@ export const demoBlueprint = {
     team: "One developer",
   },
 } satisfies Blueprint;
+
+/** Files that a project like this one has. */
+export const demoFiles = {
+  "src/pages/Links.tsx":
+    "export function Links() {\n  const { links, createLink } = useLinks();\n\n  return (\n    <main>\n      <LinkComposer onCreate={createLink} />\n      <LinkList links={links} />\n    </main>\n  );\n}",
+  "server/routes/links.ts":
+    "router.get('/api/links', requireAuth, async (req, res) => {\n  const links = await db.links.findMany({\n    where: { userId: req.user.id },\n  });\n  res.json(links);\n});",
+  "db/schema.sql":
+    "CREATE TABLE links (\n  id UUID PRIMARY KEY,\n  user_id UUID REFERENCES users(id),\n  slug TEXT UNIQUE NOT NULL,\n  target_url TEXT NOT NULL\n);",
+};
+
 export const demoIdea =
   "A URL shortener with sign-in, saved links, and click analytics.";
 export const DEMO_DURATIONS = [2600, 3200, 3200, 3000, 3200, 2800, 2200, 0];

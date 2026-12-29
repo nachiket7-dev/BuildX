@@ -25,10 +25,10 @@ async function request(path,method='GET',body,token){return fetch(base+path,{met
  server=require('../dist/app').default.listen(0,'127.0.0.1');
  await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
  base='http://127.0.0.1:'+server.address().port;
- const token=jwt.sign({userId:owner,email:'test@example.test'},process.env.JWT_SECRET),other=jwt.sign({userId:randomUUID(),email:'other@example.test'},process.env.JWT_SECRET);
+ const token=jwt.sign({userId:owner,email:'test@example.test'},process.env.JWT_SECRET),other=jwt.sign({userId:await db.createUser('Other',randomUUID()+'@example.test','unused'),email:'other@example.test'},process.env.JWT_SECRET);
  const endpoint='/api/agent/'+workspace+'/spec-jobs';
  const input={key:randomUUID(),kind:'refine',prompt:'Improve the description'};
- for(const path of ['/api/blueprint/generate-stream','/api/blueprint/refine','/api/blueprint/'+workspace+'/codegen','/api/agent/'+workspace+'/chat','/api/blueprints/'+workspace+'/enhance-ui'])
+ for(const path of ['/api/blueprint/generate-stream','/api/blueprint/refine','/api/blueprint/'+workspace+'/codegen','/api/agent/'+workspace+'/chat'])
   assert.equal((await request(path,'POST',{},token)).status,409);
  assert.equal((await request('/api/agent/queue-health','GET',undefined,token)).status,503);
  await queue.workerHeartbeat(randomUUID());

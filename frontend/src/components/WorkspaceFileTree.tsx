@@ -5,12 +5,12 @@ import {
   X,
   ChevronsDownUp,
   ChevronsUpDown,
-  Layers,
-  GitCompare,
   AlertCircle,
 } from './ui/icons';
+import { ChangeMark, type ChangeKind } from './ui/ChangeMark';
 import { FileTypeIcon } from './ui/FileTypeIcon';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
+import { fileLabel } from '../lib/filePaths';
 import { timed } from '../lib/motion';
 import type { VFSFile } from '../context/VFSContext';
 
@@ -20,7 +20,7 @@ interface WorkspaceFileTreeProps {
   onSelectFile: (path: string) => void;
   isLoading?: boolean;
   dirtyPaths?: Record<string, boolean>;
-  stagedPaths?: Record<string, boolean>;
+  stagedPaths?: Record<string, ChangeKind>;
   errorPath?: string | null;
 }
 
@@ -91,7 +91,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
 
   const stagedList = useMemo(() => {
     if (!stagedPaths) return [];
-    return Object.keys(stagedPaths).filter((p) => stagedPaths[p] && p !== 'preview.html');
+    return Object.keys(stagedPaths).filter((p) => p !== 'preview.html');
   }, [stagedPaths]);
 
   const matchesError = useCallback(
@@ -162,51 +162,22 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
     setCollapsedFolders(allCollapsed);
   }, [tree]);
 
-  // STATE 1: Loading Skeleton
   if (isLoading) {
     return (
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5 font-mono text-xs">
-        <div className="flex items-center justify-between pb-2.5 border-b border-white/[0.06]">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping" />
-            <span className="text-xs font-mono text-indigo-300 font-semibold tracking-wide">
-              INITIALIZING VFS...
-            </span>
-          </div>
-        </div>
-        <div className="space-y-1.5 pt-1">
-          {Array.from({ length: 9 }).map((_, i) => (
-            <div
-              key={i}
-              className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg bg-white/[0.02] border border-white/[0.03] animate-pulse"
-            >
-              <div className="w-3.5 h-3.5 rounded bg-white/10 shrink-0" />
-              <div
-                className="h-2.5 rounded bg-white/10"
-                style={{ width: `${Math.floor(35 + ((i * 19) % 50))}%` }}
-              />
-            </div>
-          ))}
-        </div>
+      <div className="flex-1 overflow-hidden p-4 space-y-4" role="status" aria-label="Loading your files">
+        {[60, 35, 70, 45, 55, 40, 65, 50].map((width, index) => (
+          <div key={index} className="skeleton h-3" style={{ width: `${width}%` }} />
+        ))}
       </div>
     );
   }
 
-  // STATE 2: Empty State
   if (filePaths.length === 0) {
-    return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-zinc-500 text-xs font-mono">
-        <Layers size={20} className="text-zinc-600 mb-2 stroke-[1.5]" />
-        <span>No workspace files</span>
-      </div>
-    );
+    return <p className="p-6 text-center text-ui text-zinc-400">No files yet</p>;
   }
 
-  // Render tree node recursively with high-precision indentation lines
-  const renderTreeNodes = (nodes: TreeNode[], depth = 0) => {
+  const renderTreeNodes = (nodes: TreeNode[]) => {
     return nodes.map((node) => {
-      const indent = depth * 12;
-
       if (node.isFolder) {
         const isCollapsed = Boolean(collapsedFolders[node.path]);
         return (
@@ -215,23 +186,20 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
               type="button"
               aria-expanded={!isCollapsed}
               onClick={() => toggleFolder(node.path)}
-              style={{ paddingLeft: `${indent + 6}px` }}
-              className="w-full flex items-center gap-1.5 py-1.5 pr-2 rounded-lg text-left text-zinc-300 hover:text-white hover:bg-white/[0.04] transition-colors group text-xs font-sans font-medium"
+              className="w-full flex items-center gap-1.5 py-1.5 px-1.5 rounded-lg text-left text-zinc-300 hover:text-white hover:bg-white/[0.04] transition-colors group text-xs"
             >
               <span className={`text-zinc-400 group-hover:text-zinc-200 transition-transform duration-150 shrink-0 ${isCollapsed ? '' : 'rotate-90'}`}>
-                <ChevronRight size={11} />
+                <ChevronRight size={14} />
               </span>
               <span className="shrink-0 inline-flex items-center">
-                <FileTypeIcon name={node.name} isFolder isOpen={!isCollapsed} size={15} />
+                <FileTypeIcon name={node.name} isFolder isOpen={!isCollapsed} size={16} />
               </span>
-              <span className="truncate tracking-tight text-zinc-200 group-hover:text-white text-xs font-medium">
-                {node.name}
-              </span>
+              <span className="truncate">{node.name}</span>
             </button>
 
             {!isCollapsed && node.children && (
-              <div className="relative flex flex-col border-l border-white/[0.06] ml-3 my-0.5">
-                {renderTreeNodes(node.children, depth + 1)}
+              <div className="flex flex-col border-l border-white/[0.06] ml-3">
+                {renderTreeNodes(node.children)}
               </div>
             )}
           </div>
@@ -239,7 +207,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
       }
 
       const isSelected = activeFilePath === node.path;
-      const isStaged = Boolean(stagedPaths?.[node.path]);
+      const staged = stagedPaths?.[node.path];
       const isDirty = Boolean(dirtyPaths?.[node.path]);
       const hasError = matchesError(node.path);
 
@@ -248,56 +216,33 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
           key={node.path}
           type="button"
           onClick={() => onSelectFile(node.path)}
-          style={{ paddingLeft: `${indent + 6}px` }}
-          className={`w-full flex items-center gap-2 py-1.5 pr-2.5 rounded-lg text-left transition-colors text-xs font-mono group relative border-l-2 ${
-            isSelected
-              ? 'bg-accent-muted text-white font-semibold border-accent'
-              : 'border-transparent text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.03]'
+          aria-current={isSelected || undefined}
+          className={`w-full flex items-center gap-1.5 py-1.5 px-1.5 rounded-lg text-left transition-colors text-xs ${
+            isSelected ? 'bg-accent-muted text-white' : 'text-zinc-300 hover:text-white hover:bg-white/[0.04]'
           }`}
           title={node.path}
         >
-          <FileTypeIcon name={node.name} size={15} />
-          <span
-            className={`truncate flex-1 text-2xs tracking-tight ${
-              hasError
-                ? 'text-red-300 font-medium'
-                : isStaged
-                  ? 'text-indigo-200 font-medium'
-                  : isSelected
-                    ? 'text-white font-semibold'
-                    : 'text-zinc-300 group-hover:text-white'
-            }`}
-          >
-            {node.name}
-          </span>
+          {/* Folders have an arrow here. */}
+          <span className="w-3.5 shrink-0" aria-hidden />
+          <FileTypeIcon name={node.name} size={16} />
+          <span className={`truncate flex-1 ${hasError ? 'text-red-300' : staged ? 'text-accent-text' : ''}`}>{node.name}</span>
           <span className="flex items-center gap-1 shrink-0">
             {hasError && (
               <span
-                className="inline-flex items-center justify-center w-4 h-4 rounded bg-red-500/20 text-red-400 text-2xs font-bold"
-                title="Runtime error in file"
+                className="inline-flex items-center justify-center w-4 h-4 rounded bg-red-500/20 text-red-300 text-2xs font-bold"
+                title="The preview stops with an error in this file"
                 aria-label="Runtime error"
               >
                 !
               </span>
             )}
-            {isStaged && (
-              <span
-                className="inline-flex items-center justify-center px-1 rounded bg-indigo-500/20 border border-indigo-400/35 text-indigo-300 text-2xs font-semibold"
-                title="Staged AI diff ready for review"
-                aria-label="Staged diff"
-              >
-                D
-              </span>
-            )}
+            {staged && <ChangeMark kind={staged} />}
             {isDirty && (
               <span
                 className="w-1.5 h-1.5 rounded-full bg-amber-400"
-                title="Unsaved local edits"
+                title="Not saved yet"
                 aria-label="Unsaved changes"
               />
-            )}
-            {isSelected && !hasError && !isDirty && !isStaged && (
-              <span className="w-1.5 h-1.5 rounded-full bg-accent shadow-[0_0_8px_rgba(124,124,244,0.8)]" aria-hidden />
             )}
           </span>
         </button>
@@ -306,56 +251,30 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-surface-0 select-none">
-      {/* ── Sleek Glassmorphic Explorer Header ── */}
-      <div className="workspace-explorer-heading px-3 py-2.5 border-b border-white/[0.08] bg-white/[0.01] shrink-0 flex flex-col gap-2">
+    <div className="flex-1 flex flex-col min-h-0 select-none">
+      <div className="workspace-explorer-heading border-b border-default shrink-0 flex flex-col">
         <div className="flex items-center justify-between">
-          <span className="workspace-explorer-label">Files</span>
-
-          {/* Action Icons: File count, Search, Collapse/Expand */}
+          <span className="workspace-explorer-label">Files <small>{filePaths.length}</small></span>
           <div className="flex items-center gap-1">
-            <span className="text-2xs font-mono text-zinc-400 bg-white/[0.04] border border-white/[0.06] px-1.5 py-0.5 rounded-md">
-              {filePaths.length}
-            </span>
-
             <button
               type="button"
               onClick={() => setIsSearchOpen((prev) => !prev)}
               aria-label="Search files in workspace"
               aria-expanded={isSearchOpen || Boolean(searchQuery)}
-              className={`p-1 rounded-md transition-colors ${
-                isSearchOpen || searchQuery
-                  ? 'bg-accent-muted text-accent-hover'
-                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04]'
-              }`}
-              title="Search files in workspace"
+              className={`workspace-explorer-tool ${isSearchOpen || searchQuery ? 'is-on' : ''}`}
+              title="Search the files"
             >
-              <Search size={12} />
+              <Search size={16} />
             </button>
-
-            <button
-              type="button"
-              onClick={expandAll}
-              aria-label="Expand all folders"
-              className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04] rounded-md transition-colors"
-              title="Expand all folders"
-            >
-              <ChevronsUpDown size={12} />
+            <button type="button" onClick={expandAll} aria-label="Expand all folders" className="workspace-explorer-tool" title="Open all folders">
+              <ChevronsUpDown size={16} />
             </button>
-
-            <button
-              type="button"
-              onClick={collapseAll}
-              aria-label="Collapse all folders"
-              className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04] rounded-md transition-colors"
-              title="Collapse all folders"
-            >
-              <ChevronsDownUp size={12} />
+            <button type="button" onClick={collapseAll} aria-label="Collapse all folders" className="workspace-explorer-tool" title="Close all folders">
+              <ChevronsDownUp size={16} />
             </button>
           </div>
         </div>
 
-        {/* Expandable Search Input */}
         <AnimatePresence>
           {(isSearchOpen || searchQuery) && (
             <motion.div
@@ -363,17 +282,16 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}
               transition={timed(reducedMotion, 'fast')}
-              className="relative overflow-hidden pt-0.5"
+              className="relative overflow-hidden"
             >
-              <Search size={11} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 pointer-events-none" aria-hidden />
               <input
                 type="text"
                 autoFocus
                 aria-label="Filter files"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter files..."
-                className="w-full pl-7 pr-7 py-1.5 bg-surface-1 border border-default hover:border-strong focus:border-accent/60 focus:ring-1 focus:ring-accent/25 rounded-lg text-2xs font-mono text-zinc-200 placeholder-zinc-400 focus:outline-none transition"
+                placeholder="Name of a file or folder"
+                className="w-full pl-3 pr-8 py-2 bg-surface-1 border border-default hover:border-strong focus:border-accent/60 focus:ring-1 focus:ring-accent/25 rounded-lg text-xs text-zinc-200 placeholder-zinc-400 focus:outline-none transition"
               />
               {searchQuery && (
                 <button
@@ -382,7 +300,7 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
                   onClick={() => setSearchQuery('')}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 p-0.5 rounded"
                 >
-                  <X size={11} />
+                  <X size={16} />
                 </button>
               )}
             </motion.div>
@@ -390,25 +308,20 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
         </AnimatePresence>
       </div>
 
-      {/* Pinned Staged Changes Drawer when AI diffs await review */}
       {stagedList.length > 0 && (
         <div className="workspace-tree-staged">
-          <div className="workspace-tree-staged__head">
-            <GitCompare size={11} aria-hidden />
-            <span>Staged Changes</span>
-            <b>{stagedList.length}</b>
-          </div>
+          <div className="workspace-tree-staged__head">Changes to review <b>{stagedList.length}</b></div>
           {stagedList.map((p) => (
             <button
               key={p}
               type="button"
               onClick={() => onSelectFile(p)}
               className={`workspace-tree-staged__item ${activeFilePath === p ? 'is-active' : ''}`}
-              title={`Review staged changes in ${p}`}
+              title={p}
             >
-              <FileTypeIcon name={p} size={13} />
-              <span className="truncate flex-1 text-left">{p.split('/').pop()}</span>
-              <span className="bx-diff-dot">D</span>
+              <FileTypeIcon name={p} size={16} />
+              <span className="truncate flex-1 text-left">{fileLabel(p)}</span>
+              <ChangeMark kind={stagedPaths![p]} />
             </button>
           ))}
         </div>
@@ -416,17 +329,14 @@ export const WorkspaceFileTree: React.FC<WorkspaceFileTreeProps> = ({
 
       {errorPath && (
         <div className="workspace-tree-error" role="status">
-          <AlertCircle size={12} aria-hidden />
-          <span className="truncate">Error: {errorPath.split('/').pop()}</span>
+          <AlertCircle size={16} aria-hidden />
+          <span className="truncate">Error in {fileLabel(errorPath)}</span>
         </div>
       )}
 
-      {/* ── Hierarchical Tree View Content ── */}
       <div className="flex-1 overflow-y-auto custom-scrollbar p-1.5 space-y-0.5">
         {filteredPaths.length === 0 ? (
-          <div className="text-center py-8 text-zinc-600 text-xs font-mono">
-            No matching files
-          </div>
+          <p className="p-6 text-center text-ui text-zinc-400">No file has this name</p>
         ) : (
           renderTreeNodes(tree)
         )}

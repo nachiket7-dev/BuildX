@@ -1,28 +1,18 @@
 import { Router, Request, Response } from 'express';
-import rateLimit from 'express-rate-limit';
-import { generateVFSFromBlueprint, getLanguageFromPath } from '../services/vfsService';
-import { enhanceVfsUi } from '../services/uiEnhancerService';
-
+import { starterFiles } from '../lib/codegen/foundation';
+import { getLanguageFromPath } from '../services/vfsService';
 import {
   getBlueprintForUser,
   getBlueprintOwnedByUser,
   getBlueprintFiles,
-
   saveBlueprintFilesAtomically,
 } from '../lib/db';
-import { acquireWorkspace } from '../lib/agent/store';
-import { isWorkspacePath } from '../lib/agent/validation';
+import { stagedChanges, type StagedChange } from '../lib/agent/changes';
+import { isSettingsFile, isWorkspacePath } from '../lib/agent/validation';
 import { optionalAuth, requireAuth } from '../lib/auth';
+import { readFiles } from '../lib/requestBody';
 
 const router = Router();
-
-const enhanceLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'UI enhancement rate limit hit. Please wait a minute before trying again.' },
-});
 
 function isValidBlueprintId(id?: string): id is string {
   return Boolean(id && id.length >= 6 && id.length <= 16);
@@ -49,9 +39,7 @@ router.post('/:id/vfs/init', requireAuth, async (req: Request, res: Response) =>
     if (existing.length) {
       return res.json({ success: true, data: { id, files: existing, fileTree: Object.fromEntries(existing.map(f => [f.path, f.content])) } });
     }
-    const spec = (blueprint as any).parsedBlueprint || blueprint;
-    const vfsMap = generateVFSFromBlueprint(spec);
-    const savedFiles = Object.entries(vfsMap).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) }));
+    const savedFiles = Object.entries(starterFiles(blueprint.parsedBlueprint)).map(([path, content]) => ({ path, content, language: getLanguageFromPath(path) }));
     await saveBlueprintFilesAtomically(id, savedFiles, { onlyIfEmpty: true });
     const authoritative = await getBlueprintFiles(id);
 
@@ -65,7 +53,7 @@ router.post('/:id/vfs/init', requireAuth, async (req: Request, res: Response) =>
     });
   } catch (err: any) {
     console.error('[VFS Init Error]', err);
-    return res.status(500).json({ error: 'Failed to initialize VFS workspace' });
+    return res.status(500).json({ error: 'The project files could not be prepared. Please try again.' });
   }
 });
 
@@ -80,7 +68,7 @@ router.get('/:id/vfs', optionalAuth, async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Blueprint ID is required' });
     }
 
-    const blueprint = await getBlueprintForUser(id, req.user?.userId || '', { incrementViews: false });
+    const blueprint = await getBlueprintForUser(id, req.user?.userId || '');
     if (!blueprint) {
       return res.status(404).json({ error: 'Blueprint not found or access denied' });
     }
@@ -90,7 +78,7 @@ router.get('/:id/vfs', optionalAuth, async (req: Request, res: Response) => {
     const rawFiles = await getBlueprintFiles(id);
     const files = isOwner
       ? rawFiles
-      : rawFiles.filter(f => !/(^|\/)\.env($|\.)/.test(f.path) && !f.path.startsWith('backend/'));
+      : rawFiles.filter(f => !isSettingsFile(f.path) && !f.path.startsWith('backend/'));
     const fileTree = Object.fromEntries(files.map(file => [file.path, file.content]));
 
     return res.json({
@@ -110,23 +98,18 @@ router.get('/:id/vfs', optionalAuth, async (req: Request, res: Response) => {
 /**
  * PUT & PATCH /api/blueprints/:id/vfs/file
  * Update or create a single file in the VFS
+ *
+ * DELETE /api/blueprints/:id/vfs/file
+ * Remove a single file. Repeating it is harmless.
  */
 const handleVfsFileUpdate = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
     const { path, content, expectedContent } = req.body ?? {};
+    const removing = req.method === 'DELETE';
 
-    if (
-      !id ||
-      !isWorkspacePath(path) ||
-      path.length > 512 ||
-      path.startsWith('/') ||
-      path.split('/').includes('..') ||
-      path.includes('\0') ||
-      typeof content !== 'string' ||
-      content.length > 2_000_000
-    ) {
-      return res.status(400).json({ error: 'Blueprint ID, path, and content are required' });
+    if (!id || !isWorkspacePath(path) || (!removing && (typeof content !== 'string' || content.length > 2_000_000))) {
+      return res.status(400).json({ error: removing ? 'Blueprint ID and path are required' : 'Blueprint ID, path, and content are required' });
     }
 
     const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
@@ -134,78 +117,71 @@ const handleVfsFileUpdate = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Blueprint not found or not owned by you' });
     }
 
-    const language = getLanguageFromPath(path);
     if (expectedContent !== undefined && typeof expectedContent !== 'string') return res.status(400).json({ error: 'expectedContent must be a string' });
-    await saveBlueprintFilesAtomically(id, [{ path, content, language }], expectedContent !== undefined ? { expected: { [path]: expectedContent } } : undefined);
-
-    return res.json({
-      success: true,
-      data: {
-        file: {
-          path,
-          content,
-          language,
-        },
-      },
+    const file = removing ? null : { path, content, language: getLanguageFromPath(path) };
+    await saveBlueprintFilesAtomically(id, file ? [file] : [], {
+      ...(expectedContent !== undefined ? { expected: { [path]: expectedContent } } : {}),
+      ...(removing ? { remove: [path] } : {}),
     });
+
+    return res.json({ success: true, data: { file } });
   } catch (err: any) {
     if (err.code === 'WORKSPACE_CONFLICT') return res.status(409).json({ error: err.message });
     console.error('[VFS File Update Error]', err);
-    return res.status(500).json({ error: 'Failed to update VFS file' });
+    return res.status(500).json({ error: 'The file could not be saved. Please try again.' });
   }
 };
 
-router.put('/:id/vfs/file', requireAuth, handleVfsFileUpdate);
-router.patch('/:id/vfs/file', requireAuth, handleVfsFileUpdate);
+/** Many changes that a person accepted at once. */
+const MAX_CHANGES = 500;
+
+const isChange = ([path, change]: [string, StagedChange | null]) =>
+  isWorkspacePath(path) && typeof change?.original === 'string' && typeof change.modified === 'string' && change.modified.length <= 2_000_000;
 
 /**
- * POST /api/blueprints/:id/enhance-ui
- * Upgrade existing VFS App.tsx to a high-fidelity dark glassmorphic React interface.
- * The LLM rewrites the primary app component with KPI cards, charts, tables, and realistic mock data.
+ * POST /api/blueprints/:id/vfs/changes
+ * Saves accepted changes in one step: all of them, or none if a file is no longer what it was
  */
-router.post('/:id/enhance-ui', requireAuth, enhanceLimiter, async (req: Request, res: Response) => {
-  if (process.env.AGENT_QUEUE_ENABLED === 'true') return res.status(409).json({error:'Use a queued agent request to stage UI changes for review.'});
-  let release: (() => Promise<void>) | undefined;
+router.post('/:id/vfs/changes', requireAuth, readFiles, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    if (!isValidBlueprintId(id)) {
-      return res.status(400).json({ error: 'Valid Blueprint ID is required' });
-    }
+    const changes = Object.entries((req.body?.changes ?? {}) as Record<string, StagedChange>);
+    if (!changes.length || changes.length > MAX_CHANGES || !changes.every(isChange)) return res.status(400).json({ error: 'These changes cannot be saved.' });
+    if (!(await getBlueprintOwnedByUser(id, req.user!.userId))) return res.status(404).json({ error: 'Blueprint not found or not owned by you' });
 
-    const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
-    if (!blueprint) {
-      return res.status(404).json({ error: 'Blueprint not found or not owned by you' });
-    }
-
-    release = await acquireWorkspace(id);
-    const result = await enhanceVfsUi(id, req.user!.userId);
-
-    // Build structured file list for frontend VFSContext sync
-    const files = Object.entries(result.updatedFiles).map(([path, content]) => ({
-      path,
-      content,
-      language: getLanguageFromPath(path),
-    }));
-
-    return res.json({
-      success: true,
-      data: {
-        id,
-        files,
-        fileTree: result.updatedFiles,
-        modelUsed: result.modelUsed,
-        usedFallback: result.usedFallback,
-      },
+    const kept = changes.filter(([, change]) => !change.deleted);
+    await saveBlueprintFilesAtomically(id, kept.map(([path, { modified }]) => ({ path, content: modified, language: getLanguageFromPath(path) })), {
+      expected: Object.fromEntries(changes.map(([path, { original }]) => [path, original])),
+      remove: changes.filter(([, change]) => change.deleted).map(([path]) => path),
     });
+    return res.json({ success: true });
   } catch (err: any) {
-    if (err?.status === 409 || err?.code === 'WORKSPACE_CONFLICT') {
-      return res.status(409).json({ error: err.message });
-    }
-    console.error('[VFS Enhance UI Error]', err);
-    return res.status(500).json({ error: 'Failed to enhance UI' });
-  } finally {
-    await release?.();
+    if (err.code === 'WORKSPACE_CONFLICT') return res.status(409).json({ error: err.message });
+    console.error('[VFS Changes Error]', err);
+    return res.status(500).json({ error: 'The changes could not be saved. Please try again.' });
   }
 });
+
+/**
+ * POST /api/blueprints/:id/vfs/starter
+ * What would change if the app was built again from its blueprint. Saves nothing.
+ */
+router.post('/:id/vfs/starter', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const blueprint = await getBlueprintOwnedByUser(id, req.user!.userId);
+    if (!blueprint) return res.status(404).json({ error: 'Blueprint not found or not owned by you' });
+    const saved = Object.fromEntries((await getBlueprintFiles(id)).map((file) => [file.path, file.content]));
+    const settings = Object.entries(saved).filter(([path]) => isSettingsFile(path));
+    return res.json({ success: true, data: { stagedDiffs: stagedChanges(saved, { ...Object.fromEntries(settings), ...starterFiles(blueprint.parsedBlueprint) }) } });
+  } catch (err: any) {
+    console.error('[VFS Starter Error]', err);
+    return res.status(500).json({ error: 'The app could not be built. Please try again.' });
+  }
+});
+
+router.put('/:id/vfs/file', requireAuth, readFiles, handleVfsFileUpdate);
+router.patch('/:id/vfs/file', requireAuth, readFiles, handleVfsFileUpdate);
+router.delete('/:id/vfs/file', requireAuth, readFiles, handleVfsFileUpdate);
 
 export default router;
