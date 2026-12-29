@@ -3,9 +3,12 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { requireAuth } from '../lib/auth';
 import { getBlueprintOwnedByUser, getBlueprintFiles, saveChatMessage, getChatMessages, reserveDailyUsageSlot, releaseDailyUsageSlot } from '../lib/db';
-import { runEngineeringAgent } from '../lib/agent/engine';
-import { newRun, saveRun, readRun, touchRun, acquireWorkspace, listRuns, requestCancellation } from '../lib/agent/store';
+import { runEngineeringAgent, whyEngineGaveUp, withNewBudget } from '../lib/agent/engine';
+import { wishesIn } from '../lib/agent/wishes';
+import { newRun, saveRun, readRun, recordEvent, acquireWorkspace, listRuns, requestCancellation } from '../lib/agent/store';
+import { activeRun, activeRunController, CANCELLED_BY_USER, RUN_TIME_LIMIT, superviseRun } from '../lib/agent/activeRuns';
 import { isWorkspacePath, revision } from '../lib/agent/validation';
+import { isTransientProviderFailure, providerStatus } from '../lib/llm/providerFailure';
 import { resolveModelKey, resolveModelId, isPremiumModel } from '../lib/llm/router';
 import { trimBlueprintForAgent } from '../lib/normalizeBlueprint';
 
@@ -28,6 +31,23 @@ const autoHealBodySchema = z.object({
   model: z.string().max(200).optional(),
 });
 
+/** Why a request ended without a result, for the person who sent it. */
+function whyEnded(error: unknown, signal: AbortSignal): string {
+  const unchanged = 'Your files were not changed.';
+  if (signal.aborted) {
+    const reason = signal.reason instanceof Error ? signal.reason.message : '';
+    if (reason === CANCELLED_BY_USER) return `You stopped this request. ${unchanged}`;
+    if (reason === RUN_TIME_LIMIT) return `This request took longer than 8 minutes and was stopped. ${unchanged}`;
+    return `The server was interrupted. ${unchanged}`;
+  }
+  console.error('[Agent] Run failed:', (error as Error)?.message || error);
+  const gaveUp = whyEngineGaveUp(error, unchanged);
+  if (gaveUp) return gaveUp;
+  if (isTransientProviderFailure(error)) return `The AI models are busy at the moment. ${unchanged} Continue in a minute, or choose another model.`;
+  if ([401, 403].includes(providerStatus(error)) || /not configured/i.test((error as Error)?.message)) return `This AI model cannot be used on this server. ${unchanged} Choose another model.`;
+  return `Something went wrong. ${unchanged} Try again, or choose another model.`;
+}
+
 function validateWorkspaceId(id?: string): id is string {
   return Boolean(id && id.length >= 6 && id.length <= 16);
 }
@@ -40,12 +60,6 @@ router.use((req, res, next) => {
   }
   next();
 });
-const controllers = new Map<string, AbortController>();
-export function abortAllActiveAgentRuns(): void {
-  for (const controller of controllers.values()) {
-    try { controller.abort(new Error('Server shutting down')); } catch {}
-  }
-}
 router.use(rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false }));
 function write(res: Response, event: string, data: unknown, sequence?: number) {
   if (res.destroyed || res.writableEnded) return;
@@ -66,7 +80,7 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
     validatedPreviewErrors = parsedErrors.data;
   }
   let release: (() => Promise<void>) | undefined;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let endSupervision: (() => void) | undefined;
   let reservedUsage: { modelId: string; date: string } | null = null;
   try {
     if (model && model !== 'pipeline') {
@@ -105,8 +119,6 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
     const run = newRun(req.user!.userId, id, previous?.prompt || prompt);
     if (requestId) run.id = requestId;
     await saveRun(run);
-    controllers.set(run.id, controller);
-    const deadline = setTimeout(() => controller.abort(new Error('Run deadline exceeded')), 8 * 60_000);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('X-Accel-Buffering', 'no');
@@ -116,33 +128,13 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
     const startedAt = Date.now();
     let activeStage = 'PLANNING';
     let activeModel = model && model !== 'pipeline' ? model : 'auto';
-    let polling = false;
-    let consecutiveHeartbeatFailures = 0;
-    heartbeat = setInterval(async () => {
-      if (polling || run.status !== 'running') return;
-      polling = true;
-      try {
-        if (await touchRun(run.id)) controller.abort(new Error('Run cancelled by user'));
-        consecutiveHeartbeatFailures = 0;
-        run.updatedAt = new Date().toISOString();
-        write(res, 'pipeline_heartbeat', {
-          runId: run.id,
-          status: run.status,
-          activeStage,
-          elapsedMs: Date.now() - startedAt,
-          activeModel,
-        });
-      } catch (hbErr: any) {
-        consecutiveHeartbeatFailures += 1;
-        console.warn(`[Agent] Run heartbeat persistence failed (${consecutiveHeartbeatFailures}/5):`, hbErr?.message || hbErr);
-        if (consecutiveHeartbeatFailures >= 5) {
-          controller.abort(new Error('Run persistence unavailable'));
-        }
-      }
-      finally { polling = false; }
-    }, 1000);
-    // A browser disconnect detaches the transport. Explicit cancel stops the run.
-    // Transport detachment does not stop durable heartbeat/cancellation polling.
+    endSupervision = superviseRun(run, controller, () => write(res, 'pipeline_heartbeat', {
+      runId: run.id,
+      status: run.status,
+      activeStage,
+      elapsedMs: Date.now() - startedAt,
+      activeModel,
+    }));
     const thinkingSteps: string[] = [];
     let latestTelemetry: Record<string, unknown> | undefined;
     const emit = (event: string, data: unknown) => {
@@ -161,17 +153,16 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
       } else if (event === 'agent_telemetry' && data && typeof data === 'object') {
         latestTelemetry = data as Record<string, unknown>;
       }
-      const sequence = (run.events.at(-1)?.sequence ?? 0) + 1;
-      run.events.push({ sequence, event, data });
-      if (run.events.length > 500) run.events.splice(0, run.events.length - 500);
-      write(res, event, data, sequence);
+      write(res, event, data, recordEvent(run, event, data));
     };
     try {
       const history = await getChatMessages(id, req.user!.userId);
       const result = await runEngineeringAgent(run.prompt, files, {
         model, signal: controller.signal, history: history.slice(-6), schema: trimBlueprintForAgent(blueprint.parsedBlueprint),
         previewErrors: validatedPreviewErrors, activeFilePath,
-        resume: previous?.state,
+        resume: previous?.state && withNewBudget(previous.state),
+        answers: true,
+        wishes: () => wishesIn(run.prompt, controller.signal),
         checkpoint: async state => { run.state = state; await saveRun(run); },
       }, emit);
       controller.signal.throwIfAborted();
@@ -197,20 +188,9 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
         reservedUsage = null;
       }
       run.status = controller.signal.aborted ? 'cancelled' : 'failed';
-      const abortReason = controller.signal.reason instanceof Error
-        ? controller.signal.reason.message
-        : typeof controller.signal.reason === 'string'
-          ? controller.signal.reason
-          : '';
-      run.error = controller.signal.aborted
-        ? (abortReason
-            ? `${abortReason}. Saved workspace was not modified.`
-            : 'Run cancelled or timed out. Saved workspace was not modified.')
-        : error.message;
-      emit('error', { error: run.error, message: run.error, runId: run.id });
+      run.error = whyEnded(error, controller.signal);
+      emit('error', { error: run.error, message: run.error, runId: run.id, resumable: Boolean(run.state) });
     } finally {
-      clearTimeout(deadline);
-      controllers.delete(run.id);
       await saveRun(run);
       if (!res.destroyed && !res.writableEnded) res.end();
     }
@@ -223,7 +203,7 @@ const chatHandler = async (req: Request, res: Response): Promise<void> => {
     if (!res.headersSent) res.status(error?.status || 500).json({ error: msg });
     else { write(res, 'error', { error: msg, message: msg }); res.end(); }
   } finally {
-    if (heartbeat) clearInterval(heartbeat);
+    endSupervision?.();
     await release?.();
   }
 };
@@ -243,27 +223,33 @@ router.get('/:id/runs', requireAuth, async (req, res, next) => {
     const runs = await listRuns(req.user!.userId, req.params.id);
     res.json({ runs: runs.map(run => ({ id: run.id, prompt: run.prompt, updatedAt: run.updatedAt,
       status: run.status === 'running' && Date.now() - Date.parse(run.updatedAt) > 30000 ? 'interrupted' : run.status,
-      resumable: Boolean(run.state && run.status !== 'completed'), error: run.error })) });
+      resumable: run.resumable, reviewable: run.reviewable, error: run.error })) });
   } catch (error) { next(error); }
 });
 
 router.get('/:id/runs/:runId', requireAuth, async (req, res, next) => {
   try {
-    const run = await readRun(req.params.runId);
+    const run = activeRun(req.params.runId) ?? await readRun(req.params.runId);
     if (!run || run.userId !== req.user!.userId || run.blueprintId !== req.params.id) { res.status(404).json({ error: 'Run not found' }); return; }
     const after = Number(req.query.after || 0);
-    res.json({ id: run.id, status: run.status === 'running' && Date.now() - Date.parse(run.updatedAt) > 30000 ? 'interrupted' : run.status, result: run.result, error: run.error, events: run.events.filter(e => e.sequence > after), updatedAt: run.updatedAt });
+    res.json({
+      id: run.id,
+      status: run.status === 'running' && Date.now() - Date.parse(run.updatedAt) > 30000 ? 'interrupted' : run.status,
+      // The clock of the browser may be off, so it gets a duration.
+      elapsedMs: run.startedAt ? Date.now() - Date.parse(run.startedAt) : undefined,
+      result: run.result, error: run.error, events: run.events.filter(e => e.sequence > after), updatedAt: run.updatedAt,
+    });
   } catch (error) { next(error); }
 });
 router.post('/:id/runs/:runId/cancel', requireAuth, async (req, res, next) => {
   try {
     const run = await readRun(req.params.runId);
     if (!run || run.userId !== req.user!.userId || run.blueprintId !== req.params.id) { res.status(404).json({ error: 'Run not found' }); return; }
-    const controller = controllers.get(run.id);
+    const controller = activeRunController(run.id);
     if (run.status !== 'running') { res.status(409).json({ error: 'Run is not active' }); return; }
     await requestCancellation(run.id);
     if (controller) {
-      controller.abort();
+      controller.abort(new Error(CANCELLED_BY_USER));
     } else if (Date.now() - Date.parse(run.updatedAt) > 30000) {
       run.cancelRequested = true;
       run.status = 'cancelled';

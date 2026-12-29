@@ -1,65 +1,20 @@
-import axios, { AxiosError } from 'axios';
 import type {
   Blueprint,
   SavedBlueprint,
+  AppCover,
   BlueprintListItem,
   ApiResponse,
-  ApiError,
   StackSpec,
   IntakeAnswers,
 } from './types';
+import { ask, readOn, refusalOf, Refusal, request } from './request';
+import type { StagedChange } from './stagedChanges';
 
-// In dev, Vite proxies /api → localhost:3001
-// In prod, set VITE_API_URL to your deployed backend URL
-const BASE_URL = import.meta.env.VITE_API_URL ?? '';
+/** Asks for something that comes wrapped in `data`. */
+const askData = async <T>(path: string, question?: Parameters<typeof ask>[1]): Promise<T> =>
+  (await ask<ApiResponse<T>>(path, question)).data;
 
-const apiClient = axios.create({
-  baseURL: BASE_URL,
-  timeout: 120_000, // 2 minutes — AI generation can be slow
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-function extractErrorMessage(err: unknown): string {
-  if (err instanceof AxiosError) {
-    const data = err.response?.data as ApiError | undefined;
-    if (data?.error) {
-      if (data.details?.length) {
-        const detailText = data.details.map((d) => d.message).join(' ');
-        return `${data.error}: ${detailText}`;
-      }
-      return data.error;
-    }
-    if (err.code === 'ECONNABORTED') return 'Request timed out. The AI took too long. Please try again.';
-    if (!err.response) return 'Cannot reach the server. Make sure the backend is running.';
-    if (err.response.status === 429) return 'Rate limit hit. Please wait a moment before generating another blueprint.';
-    if (err.response.status === 400) return data?.error ?? 'Invalid request. Please try again.';
-    if (err.response.status === 502) return data?.error ?? 'AI returned an invalid response. Please try again.';
-    if (err.response.status === 500) return data?.error ?? 'Server error. Please try again.';
-  }
-  if (err instanceof Error) return err.message;
-  return 'An unexpected error occurred.';
-}
-
-// ─── Auth token helper ────────────────────────────────────
-
-export function getAuthHeaders(): Record<string, string> {
-  const token = localStorage.getItem('buildx_token');
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  return headers;
-}
-
-apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('buildx_token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
-
-// ─── Streaming generation (SSE via fetch) ─────────────────
+// ─── Answers that come bit by bit ─────────────────────────
 
 export interface SSEEvent {
   event: string;
@@ -94,7 +49,7 @@ export async function* readSSEStream(
 
   while (true) {
     if (signal?.aborted) break;
-    const { done, value } = await reader.read();
+    const { done, value } = await readOn(reader);
     if (done) {
       buffer += decoder.decode();
     } else {
@@ -126,38 +81,20 @@ export async function* readSSEStream(
   }
 }
 
-export async function* generateBlueprintStream(
+/** What the server sends while it works on something. */
+async function* stream(path: string, body: unknown, signal?: AbortSignal): AsyncGenerator<SSEEvent> {
+  const response = await request(path, { method: 'POST', body: JSON.stringify(body), signal });
+  if (!response.ok) throw await refusalOf(response);
+  yield* readSSEStream(response, signal);
+}
+
+export const generateBlueprintStream = (
   idea: string,
   model: string,
   stack?: StackSpec,
   signal?: AbortSignal,
   intake?: IntakeAnswers,
-): AsyncGenerator<SSEEvent> {
-  const url = `${BASE_URL}/api/blueprint/generate-stream`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ idea, model, stack, ...(intake ? { intake } : {}) }),
-    signal,
-  });
-
-  if (!response.ok) {
-    let errorMsg = 'Server error';
-    try {
-      const errorData = await response.json();
-      errorMsg = errorData.error || errorMsg;
-    } catch {
-      // ignore parse error
-    }
-    if (response.status === 401) {
-      throw new Error('Please sign in to generate blueprints.');
-    }
-    throw new Error(errorMsg);
-  }
-
-  yield* readSSEStream(response, signal);
-}
+) => stream('/api/blueprint/generate-stream', { idea, model, stack, ...(intake ? { intake } : {}) }, signal);
 
 export async function* regenerateBlueprintStream(
   blueprintId: string,
@@ -217,133 +154,40 @@ export async function* regenerateBlueprintStream(
     }
     return;
   }
-  const url = `${BASE_URL}/api/blueprint/regenerate-stream`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify({ id: blueprintId, model }),
-    signal,
-  });
-
-  if (!response.ok) {
-    let errorMsg = 'Regeneration failed';
-    try {
-      const errorData = await response.json();
-      errorMsg = errorData.error || errorMsg;
-    } catch {
-      // ignore parse error
-    }
-    if (response.status === 401) {
-      throw new Error('Please sign in to regenerate blueprints.');
-    }
-    throw new Error(errorMsg);
-  }
-
-  yield* readSSEStream(response, signal);
+  yield* stream('/api/blueprint/regenerate-stream', { id: blueprintId, model }, signal);
 }
 
 // ─── Fetch saved blueprint ────────────────────────────────
 
-export async function fetchBlueprint(id: string): Promise<SavedBlueprint> {
-  try {
-    const response = await apiClient.get<ApiResponse<SavedBlueprint>>(`/api/blueprint/${id}`, {
-      headers: getAuthHeaders(),
-    });
-    return response.data.data;
-  } catch (err) {
-    if (err instanceof AxiosError && err.response?.status === 401) {
-      throw new Error('Please sign in to view this blueprint.');
-    }
-    if (err instanceof AxiosError && err.response?.status === 404) {
-      throw new Error('Blueprint not found. It may have been deleted or the link is invalid.');
-    }
-    throw new Error(extractErrorMessage(err));
-  }
-}
+export const fetchBlueprint = (id: string) =>
+  askData<SavedBlueprint>(`/api/blueprint/${id}`).catch((error) => {
+    if (error instanceof Refusal && error.status === 404) throw new Error('This project was deleted, is private, or the link is not complete.');
+    throw error;
+  });
 
 // ─── Blueprint lists ──────────────────────────────────────
 
-export async function fetchPublicBlueprints(): Promise<BlueprintListItem[]> {
-  const response = await apiClient.get<ApiResponse<BlueprintListItem[]>>('/api/blueprint/list', {
-    headers: getAuthHeaders(),
-  });
-  return response.data.data;
-}
+/** Whose projects: those that everybody can see, or one's own. */
+export type ListScope = 'public' | 'mine';
 
-export async function fetchMyBlueprints(): Promise<BlueprintListItem[]> {
-  const response = await apiClient.get<ApiResponse<BlueprintListItem[]>>('/api/auth/my-blueprints', {
-    headers: getAuthHeaders(),
-  });
-  return response.data.data;
-}
-
-export async function setBlueprintVisibility(
-  blueprintId: string,
-  isPublic: boolean
-): Promise<void> {
-  await apiClient.patch(
-    `/api/blueprint/${blueprintId}/visibility`,
-    { is_public: isPublic },
-    { headers: getAuthHeaders() }
+/** A page of a list, starting with the newest projects. */
+export async function fetchProjects(scope: ListScope, page: number): Promise<{ items: BlueprintListItem[]; more: boolean }> {
+  const { data, more = false } = await ask<ApiResponse<BlueprintListItem[]> & { more?: boolean }>(
+    `${scope === 'mine' ? '/api/auth/my-blueprints' : '/api/blueprint/list'}?page=${page}`,
   );
+  return { items: data, more };
 }
 
-export async function refineBlueprint(
-  blueprint: Blueprint,
-  message: string,
-  model?: string,
-  blueprintId?: string | null,
-  signal?: AbortSignal,
-  onProgress?: (status: string) => void
-): Promise<Blueprint> {
-  try {
-    if (import.meta.env.VITE_AGENT_QUEUE_ENABLED === 'true') {
-      if (!blueprintId) throw new Error('Save the blueprint before refining it');
-      const { runSpecJob } = await import('./specJobs');
-      return await runSpecJob(blueprintId,'refine',message,model,signal,onProgress);
-    }
-    const response = await apiClient.post<ApiResponse<Blueprint>>(
-      '/api/blueprint/refine',
-      { blueprint, message, model, id: blueprintId ?? undefined },
-      { headers: getAuthHeaders(), signal }
-    );
-    return response.data.data;
-  } catch (err) {
-    throw new Error(extractErrorMessage(err));
-  }
-}
+/** What the cards of such a page are drawn from, by the ids of the projects. */
+export const fetchCovers = (scope: ListScope, page: number) =>
+  askData<Record<string, AppCover>>(`/api/blueprint/covers?scope=${scope}&page=${page}`);
 
-/**
- * Export blueprint scaffold to GitHub repository via backend API
- */
-export async function exportBlueprintToGithub(
-  blueprint: Blueprint,
-  blueprintId?: string
-): Promise<{ success: boolean; repoUrl: string; message: string }> {
-  try {
-    const response = await apiClient.post<{
-      success: boolean;
-      repoUrl: string;
-      message: string;
-    }>(
-      '/api/blueprint/export-github',
-      { blueprint, id: blueprintId },
-      { headers: getAuthHeaders() }
-    );
-    return response.data;
-  } catch (err) {
-    if (err instanceof AxiosError && err.response?.data) {
-      const data = err.response.data as { error?: string; require_github_auth?: boolean };
-      if (data.require_github_auth) {
-        const error: any = new Error(data.error || 'GitHub authentication required');
-        error.require_github_auth = true;
-        throw error;
-      }
-    }
-    throw new Error(extractErrorMessage(err));
-  }
-}
+export const setBlueprintVisibility = (blueprintId: string, isPublic: boolean) =>
+  ask(`/api/blueprint/${blueprintId}/visibility`, { method: 'PATCH', body: { is_public: isPublic } });
+
+/** Creates a repository for a saved project, or updates the one that it has. */
+export const exportBlueprintToGithub = (id: string) =>
+  ask<{ success: boolean; repoUrl: string; message: string }>('/api/blueprint/export-github', { method: 'POST', body: { id } });
 
 /**
  * Trigger backend zip scaffold generation and trigger browser download
@@ -356,31 +200,11 @@ export async function downloadBlueprintZip(
   const params = new URLSearchParams();
   if (blueprintId) params.set('id', blueprintId);
   if (mode === 'agent') params.set('mode', 'agent');
-  const query = params.toString();
-  const url = query ? `${BASE_URL}/api/blueprint/export?${query}` : `${BASE_URL}/api/blueprint/export`;
-
-  const headers: Record<string, string> = { ...getAuthHeaders() };
-  const options: RequestInit = {
+  const response = await request(`/api/blueprint/export?${params}`, {
     method: 'POST',
-    headers,
-  };
-
-  if (!blueprintId && blueprint) {
-    headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(blueprint);
-  }
-
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    let errorMsg = 'Failed to generate ZIP download';
-    try {
-      const data = await response.json();
-      errorMsg = data.error || errorMsg;
-    } catch {
-      // ignore
-    }
-    throw new Error(errorMsg);
-  }
+    ...(!blueprintId && blueprint && { body: JSON.stringify(blueprint) }),
+  });
+  if (!response.ok) throw await refusalOf(response);
 
   const blob = await response.blob();
   const downloadUrl = window.URL.createObjectURL(blob);
@@ -405,10 +229,8 @@ export interface LlmProviderHealth {
   message?: string;
 }
 
-export async function fetchLlmProviderHealth(): Promise<LlmProviderHealth> {
-  const response = await apiClient.get<LlmProviderHealth>('/api/blueprint/health', { timeout: 5000 });
-  return response.data;
-}
+export const fetchLlmProviderHealth = () =>
+  ask<LlmProviderHealth>('/api/blueprint/health', { signal: AbortSignal.timeout(5000) });
 
 // ─── Code Generation & Files API ──────────────────────────
 
@@ -419,72 +241,49 @@ export interface VirtualFileFull {
 }
 
 /** Fetches all generated files with contents in a single request */
-export async function fetchBlueprintFilesWithContent(blueprintId: string): Promise<VirtualFileFull[]> {
-  const response = await apiClient.get<ApiResponse<{ files: VirtualFileFull[] }>>(
-    `/api/blueprint/${blueprintId}/files/contents`,
-    { headers: getAuthHeaders() }
-  );
-  return response.data.data.files;
-}
-
-/** Saves or updates content for a single virtual file */
-export async function saveBlueprintFile(
-  blueprintId: string,
-  path: string,
-  content: string,
-  language: string
-): Promise<void> {
-  await apiClient.put(
-    `/api/blueprints/${blueprintId}/vfs/file`,
-    { path, content, language },
-    { headers: getAuthHeaders() }
-  );
-}
+export const fetchBlueprintFilesWithContent = async (blueprintId: string) =>
+  (await askData<{ files: VirtualFileFull[] }>(`/api/blueprint/${blueprintId}/files/contents`)).files;
 
 /** Streams code generation SSE events */
-export async function* generateCodeStream(
-  blueprintId: string,
-  model?: string,
-  signal?: AbortSignal
-): AsyncGenerator<SSEEvent> {
-  const url = `${BASE_URL}/api/blueprint/${blueprintId}/codegen`;
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: getAuthHeaders(),
-    body: JSON.stringify(model ? { model } : {}),
-    signal,
-  });
-
-  if (!response.ok) {
-    let errorMsg = 'Server error';
-    try {
-      const errorData = await response.json();
-      errorMsg = errorData.error || errorMsg;
-    } catch {
-      // ignore parse error
-    }
-    if (response.status === 401) {
-      throw new Error('Please sign in to generate code.');
-    }
-    throw new Error(errorMsg);
-  }
-
-  yield* readSSEStream(response, signal);
-}
+export const generateCodeStream = (blueprintId: string, options: { model?: string; restart?: boolean }, signal?: AbortSignal) =>
+  stream(`/api/blueprint/${blueprintId}/codegen`, options, signal);
 
 // ─── Live Preview API ──────────────────────────────────────
 
-/** Creates a short-lived signed preview URL for a private blueprint. */
+/** An address that opens the preview of a private project for an hour. */
 export async function createBlueprintPreviewLink(blueprintId: string): Promise<string> {
-  const response = await apiClient.post<ApiResponse<{ path: string }>>(
-    `/api/blueprint/${blueprintId}/preview/link`,
-    {},
-    { headers: getAuthHeaders() }
-  );
-  const base = import.meta.env.VITE_API_URL ?? '';
-  return `${base}${response.data.data.path}`;
+  const { path } = await askData<{ path: string }>(`/api/blueprint/${blueprintId}/preview/link`, { method: 'POST' });
+  return `${import.meta.env.VITE_API_URL ?? ''}${path}`;
 }
+
+export interface PreviewSource {
+  appName: string;
+  /** The files of the website, and those of the server that answers it in the preview. */
+  files: Record<string, string>;
+  server: Record<string, string>;
+  revision: string;
+}
+
+/** The app as it is saved. A token from a shared link opens private projects. */
+export const fetchPreviewSource = (blueprintId: string, token: string) =>
+  ask<PreviewSource>(`/api/blueprint/${blueprintId}/preview/source${token ? `?token=${encodeURIComponent(token)}` : ''}`);
+
+export interface PreviewScreens extends Omit<PreviewSource, 'revision'> {
+  /** The addresses of the screens that the app has, by their names in the blueprint. */
+  screens: Record<string, string>;
+  /** False if it is not the code of the project, but what is made from its blueprint now. */
+  isSaved: boolean;
+}
+
+export const fetchPreviewScreens = (blueprintId: string) => ask<PreviewScreens>(`/api/blueprint/${blueprintId}/preview/screens`);
+
+/** The server half for the preview of a project that has none of its own. */
+export const fetchPreviewServer = async (blueprintId: string) =>
+  (await ask<{ files: Record<string, string> }>(`/api/blueprint/${blueprintId}/preview/server`)).files;
+
+/** What would change if the app was built again from its blueprint. */
+export const fetchRebuiltApp = async (blueprintId: string) =>
+  (await askData<{ stagedDiffs: Record<string, StagedChange> }>(`/api/blueprints/${blueprintId}/vfs/starter`, { method: 'POST' })).stagedDiffs;
 
 export interface PreviewRuntimeStatus {
   available: boolean;
@@ -497,31 +296,18 @@ export interface PreviewRuntimeStatus {
   reason?: string;
 }
 
-export async function getPreviewRuntimeStatus(blueprintId: string): Promise<PreviewRuntimeStatus> {
-  const response = await apiClient.get<ApiResponse<PreviewRuntimeStatus>>(
-    `/api/blueprint/${blueprintId}/runtime`,
-    { headers: getAuthHeaders() }
-  );
-  return response.data.data;
-}
+export const getPreviewRuntimeStatus = (blueprintId: string) =>
+  askData<PreviewRuntimeStatus>(`/api/blueprint/${blueprintId}/runtime`);
 
-export async function startPreviewRuntime(blueprintId: string): Promise<PreviewRuntimeStatus> {
-  const response = await apiClient.post<ApiResponse<PreviewRuntimeStatus>>(
-    `/api/blueprint/${blueprintId}/runtime/start`,
-    {},
-    { headers: getAuthHeaders(), validateStatus: (s) => s === 200 || s === 503 }
-  );
-  return response.data.data;
-}
+export const startPreviewRuntime = (blueprintId: string) =>
+  askData<PreviewRuntimeStatus>(`/api/blueprint/${blueprintId}/runtime/start`, { method: 'POST' }).catch((error) => {
+    // It comes with the reason why it cannot run.
+    if (error instanceof Refusal && error.status === 503 && error.data.data) return error.data.data as PreviewRuntimeStatus;
+    throw error;
+  });
 
-export async function stopPreviewRuntime(blueprintId: string): Promise<PreviewRuntimeStatus> {
-  const response = await apiClient.post<ApiResponse<PreviewRuntimeStatus>>(
-    `/api/blueprint/${blueprintId}/runtime/stop`,
-    {},
-    { headers: getAuthHeaders() }
-  );
-  return response.data.data;
-}
+export const stopPreviewRuntime = (blueprintId: string) =>
+  askData<PreviewRuntimeStatus>(`/api/blueprint/${blueprintId}/runtime/stop`, { method: 'POST' });
 
 // ─── Blueprint Version History API ──────────────────────────
 
@@ -539,44 +325,14 @@ export interface BlueprintVersionDetail extends BlueprintVersionMeta {
   rawBlueprint: string;
 }
 
-export async function fetchBlueprintVersions(blueprintId: string): Promise<BlueprintVersionMeta[]> {
-  const response = await apiClient.get<ApiResponse<BlueprintVersionMeta[]>>(
-    `/api/blueprint/${blueprintId}/versions`,
-    { headers: getAuthHeaders() },
-  );
-  return response.data.data;
-}
+export const fetchBlueprintVersions = (blueprintId: string) =>
+  askData<BlueprintVersionMeta[]>(`/api/blueprint/${blueprintId}/versions`);
 
-export async function fetchBlueprintVersionDetail(
-  blueprintId: string,
-  versionId: string,
-): Promise<BlueprintVersionDetail> {
-  const response = await apiClient.get<ApiResponse<BlueprintVersionDetail>>(
-    `/api/blueprint/${blueprintId}/versions/${versionId}`,
-    { headers: getAuthHeaders() },
-  );
-  return response.data.data;
-}
+export const fetchBlueprintVersionDetail = (blueprintId: string, versionId: string) =>
+  askData<BlueprintVersionDetail>(`/api/blueprint/${blueprintId}/versions/${versionId}`);
 
-export async function restoreBlueprintVersion(
-  blueprintId: string,
-  versionId: string,
-): Promise<Blueprint> {
-  const response = await apiClient.post<ApiResponse<Blueprint>>(
-    `/api/blueprint/${blueprintId}/versions/${versionId}/restore`,
-    {},
-    { headers: getAuthHeaders() },
-  );
-  return response.data.data;
-}
+export const restoreBlueprintVersion = (blueprintId: string, versionId: string) =>
+  askData<Blueprint>(`/api/blueprint/${blueprintId}/versions/${versionId}/restore`, { method: 'POST' });
 
-export async function forkBlueprint(
-  blueprintId: string,
-): Promise<{ id: string; blueprint: Blueprint }> {
-  const response = await apiClient.post<ApiResponse<{ id: string; blueprint: Blueprint }>>(
-    `/api/blueprint/${blueprintId}/fork`,
-    {},
-    { headers: getAuthHeaders() },
-  );
-  return response.data.data;
-}
+export const forkBlueprint = (blueprintId: string) =>
+  askData<{ id: string; blueprint: Blueprint }>(`/api/blueprint/${blueprintId}/fork`, { method: 'POST' });

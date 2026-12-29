@@ -169,7 +169,7 @@ export default function ComponentPreview() {
           ))}
         </div>
         <StreamingView
-          progress={((stage + 1) / 6) * 100}
+          progress={((stage + 1) / GENERATION_STAGES.length) * 100}
           partialBlueprint={{
             appName: demoBlueprint.appName,
             schema: stage >= 1 ? demoBlueprint.schema : undefined,

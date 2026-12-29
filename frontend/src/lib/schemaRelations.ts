@@ -27,6 +27,34 @@ export function classifyColumnRole(col: SchemaColumn): {
   return { isPk, isFk, isUnique };
 }
 
+// A badge or a link next to the column says these things already.
+const SAID_ELSEWHERE =
+  /\b(?:PRIMARY\s+KEY|FOREIGN\s+KEY|PK|FK|UNIQUE|NOT\s+NULL|NULL)\b|\bREFERENCES\s+[\w."]+(?:\s*\([^)]*\))?(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION))*/gi;
+const DEFAULT_VALUE = /\bDEFAULT\s*:?\s*('[^']*'|"[^"]*"|[\w.-]+(?:\([^)]*\))?)/i;
+
+/** A column in words: its plain type, and what else is worth knowing about it. */
+export function describeColumn(col: SchemaColumn): { type: string; facts: string[] } {
+  const full = (col.type || "").trim();
+  const type =
+    full.match(/^[a-z_]\w*(?:\s+(?:precision|varying))?(?:\s*\([^)]*\))?(?:\s+with(?:out)?\s+time\s+zone)?(?:\[\])?/i)?.[0] || full;
+  const rest = `${full.slice(type.length)}; ${col.note || ""}`;
+  const byDefault = rest.match(DEFAULT_VALUE)?.[1];
+  const note = rest
+    .replace(DEFAULT_VALUE, "")
+    .replace(SAID_ELSEWHERE, "")
+    .split(";")
+    .map((part) => part.replace(/^[\s,:.→>-]+|[\s,:→>-]+$/g, ""))
+    .filter((part) => /\w/.test(part));
+  return {
+    type,
+    facts: [
+      ...(/\bNOT\s+NULL\b/i.test(rest) && !classifyColumnRole(col).isPk ? ["required"] : []),
+      ...(byDefault ? [`default ${byDefault}`] : []),
+      ...note,
+    ],
+  };
+}
+
 export function findTargetTableName(
   rawName: string,
   tableNames: string[],

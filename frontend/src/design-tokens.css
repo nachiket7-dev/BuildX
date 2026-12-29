@@ -97,25 +97,30 @@
   --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
 
   /* Type sizes. Names match Tailwind's; 2xs and ui are the two extra steps.
+     Sentences use ui (14px) or more, facts and code next to them xs, badges and counts 2xs.
      Art is only for the drawn mini-screens in illustrations, never for reading. */
-  --text-art: 0.5625rem;
-  --text-2xs: 0.6875rem;
-  --text-xs: 0.75rem;
-  --text-ui: 0.8125rem;
-  --text-sm: 0.875rem;
+  --text-art: 0.625rem;
+  --text-2xs: 0.75rem;
+  --text-xs: 0.8125rem;
+  --text-ui: 0.875rem;
+  --text-sm: 0.9375rem;
   --text-base: 1rem;
   --text-lg: 1.125rem;
   --text-xl: 1.25rem;
   --text-2xl: 1.5rem;
+  --text-title: clamp(1.5rem, 2.4vw, 1.75rem);
   --text-page: clamp(1.75rem, 3vw, 2.25rem);
   --text-3xl: clamp(2rem, 3.6vw, 2.75rem);
-  --text-display: clamp(2.75rem, 5.6vw, 4.5rem);
+  /* On the smallest phones it follows the width, so a short line stays one line. */
+  --text-display: clamp(min(2.75rem, 11.8vw), 5.6vw, 4.5rem);
 
   /* Letter spacing */
   --tracking-tight: -0.035em;
   --tracking-snug: -0.015em;
   --tracking-wide: 0.02em;
   --tracking-label: 0.08em;
+  /* The heading typeface has narrow spaces of its own, so its words would run together. */
+  --word-gap-display: 0.07em;
 
   /* Corners. Names match Tailwind's. */
   --radius: 0.5rem;

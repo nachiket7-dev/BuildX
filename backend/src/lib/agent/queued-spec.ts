@@ -31,7 +31,7 @@ export const queuedSpecHandler:JobHandler=async(job,context)=>{
   const blueprint=checkpoint?.blueprint?BlueprintSchema.parse(checkpoint.blueprint):await buildBlueprint(
    job.kind==='regenerate' ? `Regenerate this application specification from its original idea: ${saved.idea}. Preserve the selected stack and existing scope unless improving consistency.` : payload.prompt,
    payload.model,original.stack,sink,signal,original,undefined,
-   {resume:checkpoint?.state,checkpoint:state=>context.checkpoint({sourceRevision,state})});
+   {requirePlan:job.kind==='regenerate',resume:checkpoint?.state,checkpoint:state=>context.checkpoint({sourceRevision,state})});
   signal.throwIfAborted();
   await context.checkpoint({sourceRevision,blueprint});
   return {result:{id:job.workspace_id,data:blueprint},commit:async client=>{

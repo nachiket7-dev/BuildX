@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { Fragment, type ReactElement, type ReactNode } from "react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 export interface DropdownItem {
   label: string;
@@ -6,6 +6,8 @@ export interface DropdownItem {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  /** Draws a line above, to set a group of actions apart. */
+  separated?: boolean;
 }
 export interface DropdownProps {
   trigger: ReactElement;
@@ -36,15 +38,17 @@ export function Dropdown({
             </>
           )}
           {items.map((item) => (
-            <Menu.Item
-              className={`ui-menu-item ${item.danger ? "text-red-300" : ""}`}
-              key={item.label}
-              disabled={item.disabled}
-              onSelect={item.onClick}
-            >
-              {item.icon}
-              {item.label}
-            </Menu.Item>
+            <Fragment key={item.label}>
+              {item.separated && <Menu.Separator className="ui-menu-separator" />}
+              <Menu.Item
+                className={`ui-menu-item ${item.danger ? "text-red-300" : ""}`}
+                disabled={item.disabled}
+                onSelect={item.onClick}
+              >
+                {item.icon}
+                {item.label}
+              </Menu.Item>
+            </Fragment>
           ))}
         </Menu.Content>
       </Menu.Portal>

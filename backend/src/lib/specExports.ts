@@ -1,3 +1,4 @@
+import { databaseSql } from './codegen/schemaSql';
 import type { ApiEndpoint, Blueprint, SchemaColumn, SchemaTable } from './types';
 
 function toSafeIdentifier(raw: string): string {
@@ -171,56 +172,9 @@ export function generateOpenApiSpec(bp: Blueprint): string {
   return JSON.stringify(doc, null, 2) + '\n';
 }
 
-/** Generate an idempotent SQL initial migration from blueprint SQL or table schema definitions. */
+/** The first migration of the database. */
 export function generateSqlMigration(bp: Blueprint): string {
-  const rawSql = (bp.code?.sql || '').trim();
-  if (/\bCREATE\s+TABLE\b/i.test(rawSql)) {
-    const header = `-- BuildX Initial SQL Migration for ${bp.appName || 'Application'}\n-- Source: blueprint schema & SQL specification\n\n`;
-    return `${header}${rawSql.replace(/\s*$/, '\n')}`;
-  }
-
-  const tables = bp.schema || [];
-  if (tables.length === 0) {
-    return `-- BuildX Initial SQL Migration for ${bp.appName || 'Application'}\n-- No relational tables defined in this blueprint.\n`;
-  }
-
-  const statements: string[] = [
-    `-- BuildX Initial SQL Migration for ${bp.appName || 'Application'}`,
-    '-- Generated deterministically from blueprint table definitions',
-    '',
-    'BEGIN;',
-    '',
-  ];
-
-  const indexes: string[] = [];
-
-  for (const table of tables) {
-    const tableName = toSafeIdentifier(table.table);
-    const colLines: string[] = [];
-    const hasId = (table.columns || []).some((c) => c.name.trim().toLowerCase() === 'id');
-    if (!hasId) {
-      colLines.push('  id UUID PRIMARY KEY DEFAULT gen_random_uuid()');
-    }
-
-    for (const col of table.columns || []) {
-      const colName = toSafeIdentifier(col.name);
-      const colType = (col.type || 'TEXT').trim();
-      colLines.push(`  ${colName} ${colType}`);
-      if (colName !== 'id' && colName.endsWith('_id')) {
-        indexes.push(`CREATE INDEX IF NOT EXISTS idx_${tableName}_${colName} ON ${tableName} (${colName});`);
-      }
-    }
-
-    statements.push(`CREATE TABLE IF NOT EXISTS ${tableName} (\n${colLines.join(',\n')}\n);`);
-    statements.push('');
-  }
-
-  if (indexes.length > 0) {
-    statements.push(...indexes, '');
-  }
-
-  statements.push('COMMIT;', '');
-  return statements.join('\n');
+  return `-- The first version of the database of ${bp.appName.replace(/\s+/g, ' ') || 'the app'}.\n\n${databaseSql(bp)}`;
 }
 
 /** Bundle OpenAPI, SQL migration, Prisma schema, and Postman collection artifacts included in exports. */

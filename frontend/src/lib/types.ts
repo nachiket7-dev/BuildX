@@ -45,7 +45,6 @@ export interface StarterCode {
   frontend: string;
   backend: string;
   sql: string;
-  files?: Record<string, string>;
 }
 
 export interface Effort {
@@ -128,9 +127,6 @@ export interface Blueprint {
   stack?: StackSpec;
   githubUrl?: string;
   modelUsed?: string;
-  title?: string;
-  category?: string;
-  suggestedRefinements?: string[];
 }
 
 // ─── Multi-Model Execution Pipeline Types ─────────────────────
@@ -150,23 +146,8 @@ export interface PipelineStageEvent {
   detail?: string;
 }
 
-export interface PipelineErrorEvent {
-  stage: PipelineStage;
-  model?: string;
-  message: string;
-  partial: boolean;
-  retryable: boolean;
-  failedPath?: string;
-}
-
-export interface PatchApplyEvent {
-  path: string;
-  applied: number;
-  failedCount: number;
-}
-
 export interface AgentEvent {
-  agent: 'pm' | 'architect' | 'api_dev' | 'designer' | 'coder' | 'qa';
+  agent: 'pm' | 'architect' | 'api_dev' | 'designer' | 'qa';
   status: 'idle' | 'thinking' | 'writing' | 'correcting' | 'completed';
   log?: string;
   message?: string;
@@ -205,15 +186,26 @@ export interface BlueprintListItem {
   isPublic?: boolean;
 }
 
+/** What the start page of an app shows, in short, as the server works it out. Colors are red, green and blue values, such as "250 250 249". */
+export interface AppCover {
+  colours: Record<'canvas' | 'surface' | 'line' | 'ink' | 'muted' | 'accent' | 'onAccent', string>;
+  corners: string;
+  heading: 'sans' | 'serif' | 'mono';
+  menu: string[];
+  side: boolean;
+  title: string;
+  action?: string;
+  entryAction?: string;
+  /** "parts" is what a page is planned to have, as long as nobody has written it. */
+  kind: 'tiles' | 'rows' | 'overview' | 'fields' | 'parts';
+  figures?: { label: string; count: number }[];
+  lists: { title?: string; entries: { name: string; note?: string; sign?: string }[] }[];
+}
+
 export interface ApiResponse<T> {
   success: boolean;
   data: T;
   id?: string;
-}
-
-export interface ApiError {
-  error: string;
-  details?: Array<{ field: string; message: string }>;
 }
 
 export type TabId =

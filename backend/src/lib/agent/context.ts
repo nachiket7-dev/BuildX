@@ -1,8 +1,12 @@
 import type { LLMMessage } from '../llm/types';
+
+/** Bytes of a conversation, about 30,000 tokens: the files that a usual change touches fit without being read twice. */
+const CONVERSATION_BYTES = 120_000;
+
 /** Preserve provider-owned assistant envelopes and call IDs. Only old, rereadable
  * repository tool results, stale check logs, and oversized edit payloads may be
  * compacted; decisions/checks stay in durable state. */
-export function compactRepositoryContext(messages: LLMMessage[], threshold = 60000) {
+export function compactRepositoryContext(messages: LLMMessage[], threshold = CONVERSATION_BYTES) {
   const size = () => Buffer.byteLength(JSON.stringify(messages), 'utf8');
   const before = size();
   if (before <= threshold) return { messages, compacted: 0, before, after: before };
@@ -26,7 +30,7 @@ export function compactRepositoryContext(messages: LLMMessage[], threshold = 600
       let mutatedCalls = false;
       const nextCalls = message.tool_calls.map((tool) => {
         if (
-          ['apply_patch', 'replace_file'].includes(tool.function.name) &&
+          ['apply_patch', 'apply_patches', 'replace_file'].includes(tool.function.name) &&
           tool.function.arguments.length >= 4000
         ) {
           mutatedCalls = true;
@@ -84,7 +88,7 @@ export function compactRepositoryContext(messages: LLMMessage[], threshold = 600
     }
 
     if (
-      !['read_file', 'search_code', 'get_project_context', 'find_relevant_files'].includes(name || '') ||
+      !['read_file', 'read_files', 'search_code', 'get_project_context', 'find_relevant_files'].includes(name || '') ||
       message.content.length < 1500
     ) {
       continue;

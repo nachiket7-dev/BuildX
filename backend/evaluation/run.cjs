@@ -77,7 +77,7 @@ function summarizeModelAttempts(results){
     if(event==='progress_guidance')trace.push({event,calls:data.calls,tokens:data.tokens});
    });
    const finalFiles={...task.files};
-   for(const file of result.modifiedFiles)finalFiles[file.path]=file.content;
+   for(const file of result.modifiedFiles){if(file.deleted)delete finalFiles[file.path];else finalFiles[file.path]=file.content;}
    const acceptance=await runSandboxCheck({...finalFiles,'acceptance.test.mjs':task.acceptance},'test','.',signal);
    results.push({id:task.id,attempt,passed:result.checksPassed && acceptance.status==='passed',acceptance,trace,checks:result.checks,review:result.review,calls,tokens,usageReports,ms:Date.now()-began});
   }catch(error){results.push({id:task.id,attempt,trace,passed:false,error:error.message,calls,tokens,usageReports,ms:Date.now()-began});}

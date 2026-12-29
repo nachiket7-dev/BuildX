@@ -69,13 +69,3 @@ export const UI_GENERATOR_SYSTEM_PROMPT = `${UI_DESIGN_RULES}
    RULES:
    - primaryLandingScreenId MUST exactly match one of the screen "name" values you generate.
    - NEVER set primaryLandingScreenId to a Login, Sign Up, Register, or Onboarding screen.`;
-
-export function getUiGeneratorPrompt(taskDescription: string, contextInfo?: string): string {
-  return `${UI_GENERATOR_SYSTEM_PROMPT}
-
-TASK SPECIFICATION:
-${taskDescription}
-
-${contextInfo ? `ADDITIONAL CONTEXT:\n${contextInfo}` : ''}
-`;
-}

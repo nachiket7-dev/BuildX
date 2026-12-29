@@ -27,7 +27,6 @@ export function FAQSection() {
     <section className="landing-section faq-section" id="faq">
       <div className="landing-container faq-layout">
         <div className="section-intro">
-          <p className="eyebrow">04 / A FEW GOOD QUESTIONS</p>
           <h2>
             Before you
             <br />

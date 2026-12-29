@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runEngineeringAgent } from '../lib/agent/engine';
-import { isWorkspacePath, revision, validateFile } from '../lib/agent/validation';
+import fs from 'node:fs';
+import path from 'node:path';
+import { MAX_CALLS, runEngineeringAgent } from '../lib/agent/engine';
+import { isWorkspacePath, revision, validateFile, validateWorkspaceSemantics } from '../lib/agent/validation';
+import { starterFiles } from '../lib/codegen/foundation';
 import { ModelTurn } from '../lib/llm/types';
 import { DEFAULT_MODEL_KEY, MODEL_MAP, PIPELINE_ROUTES, resolveModelKey } from '../lib/llm/router';
 import { ChatProvider } from '../lib/llm/chatProvider';
@@ -21,6 +24,80 @@ test('source validator rejects invalid TSX/JSON and path traversal', () => {
   assert.ok(validateFile('package.json', 'export const invalid = 1').length);
   assert.deepEqual(validateFile('main.ts', source), []);
   for (const path of ['', '/a', '../a', 'a/../b', '..\\a', 'C:/file', 'a\0b']) assert.equal(isWorkspacePath(path), false);
+});
+
+test('import check accepts stylesheets and assets, and still finds broken imports', () => {
+  const files = {
+    'src/main.tsx': "import './index.css';\nimport logo from './logo.svg?url';\nimport data from './data.json';\nimport { App } from './App';\nexport default [logo, data, App];\n",
+    'src/index.css': 'body { margin: 0; }',
+    'src/logo.svg': '<svg />',
+    'src/data.json': '{}',
+    'src/App.tsx': 'export const App = () => null;\n',
+  };
+  assert.deepEqual(validateWorkspaceSemantics(files), []);
+  const broken = "import './gone.css';\nimport { Missing } from './App';\nexport default Missing;\n";
+  const problems = validateWorkspaceSemantics({ ...files, 'src/main.tsx': broken }, ['src/main.tsx']);
+  assert.equal(problems.length, 2);
+  assert.match(problems.join('\n'), /'\.\/gone\.css'[\s\S]*Missing/);
+});
+
+test('a deleted file that an unchanged file still imports is reported', async () => {
+  const files: Record<string, string> = {
+    'src/main.ts': "import './index.css';\nimport { count } from './count';\nexport default count;\n",
+    'src/count.ts': source,
+    'src/index.css': 'body { margin: 0; }',
+    'src/other.ts': "import './was-never-there';\n",
+  };
+  const fileRevision = (file: string) => ({ path: file, expectedRevision: revision({ [file]: files[file] }) });
+  const queue = [
+    tool('read_file', { path: 'src/count.ts' }),
+    tool('replace_file', { ...fileRevision('src/count.ts'), content: `// Changed\n${source}` }),
+    tool('read_file', { path: 'src/index.css' }),
+    tool('delete_file', fileRevision('src/index.css')),
+    tool('validate_workspace', {}),
+  ];
+  const controller = new AbortController();
+  const results: any[] = [];
+  await assert.rejects(runEngineeringAgent('Remove the styles', Object.entries(files).map(([file, content]) => ({ path: file, content })), {
+    signal: controller.signal,
+    call: async () => queue.shift()!,
+    checkpoint: async () => { if (!queue.length) controller.abort(); },
+  }, (event, data) => { if (event === 'tool_result') results.push(data.result); }));
+  assert.equal(results[3].deleted, true);
+  assert.deepEqual(results[4].errors, ["src/main.ts:1: Cannot find relative module './index.css' in workspace"]);
+});
+
+test('a run can finish on every generated starter project, and tells deleted files apart', async () => {
+  const blueprint = JSON.parse(fs.readFileSync(path.join(__dirname, '../../test/fixtures/blueprint.json'), 'utf8'));
+  for (const framework of ['express', 'fastify', 'next'] as const) {
+    const target = framework === 'next' ? 'frontend/src/app/page.tsx' : 'frontend/src/App.tsx';
+    const obsolete = 'frontend/src/unused.ts';
+    const files: Record<string, string> = {
+      ...starterFiles({
+        ...blueprint,
+        architecture: { ...blueprint.architecture, frontend: framework === 'next' ? 'Next.js' : 'React + Vite' },
+        stack: { framework, db: 'postgres', auth: 'jwt' },
+      }),
+      [obsolete]: 'export const unused = true;\n',
+    };
+    const queue = [
+      tool('define_acceptance', { criteria: [{ id: 'types', description: 'Types are valid', project: 'frontend', kind: 'typecheck' }] }),
+      tool('read_file', { path: target }),
+      tool('replace_file', { path: target, expectedRevision: revision({ [target]: files[target] }), content: `// Changed\n${files[target]}` }),
+      tool('read_file', { path: obsolete }),
+      tool('delete_file', { path: obsolete, expectedRevision: revision({ [obsolete]: files[obsolete] }) }),
+      tool('run_check', { kind: 'typecheck', project: 'frontend' }),
+      tool('finish', { summary: 'Changed one file and removed another' }),
+    ];
+    const result = await runEngineeringAgent('Change a file and remove another', Object.entries(files).map(([file, content]) => ({ path: file, content })), {
+      signal: new AbortController().signal,
+      check: async (current, kind, project) => ({ kind, project, revision: revision(current), status: 'passed', output: 'ok' }),
+      call: async model => model === 'gemma-4-31b-it' ? text('{"findings":[],"limitations":[]}') : queue.shift()!,
+    }, () => {});
+    assert.deepEqual(Object.keys(result.stagedDiffs).sort(), [target, obsolete].sort(), framework);
+    assert.equal(result.stagedDiffs[target].deleted, undefined);
+    assert.deepEqual(result.stagedDiffs[obsolete], { original: files[obsolete], modified: '', deleted: true });
+  }
 });
 
 test('excluded models cannot be selected or reached through routing', () => {
@@ -156,10 +233,10 @@ test('agent does not bounce repeatedly between rate-limited free models', async 
 test('reviewer outage switches to an independent fresh review context', async () => {
   const queue=actions();let failed=false;
   const result=await runEngineeringAgent('Change count to 2',[{path:'main.ts',content:source}],{
-    model:'north-mini-code-free',signal:new AbortController().signal,
+    model:'flint-v1-free',signal:new AbortController().signal,
     check:async(files,kind)=>({kind,revision:revision(files),status:'passed',output:'build passed'}),
     call:async(model,messages)=>{
-      if(model==='north-mini-code-free')return queue.shift()!;
+      if(model==='flint-v1-free')return queue.shift()!;
       if(model==='gemini-4-hydrogen'){failed=true;throw Object.assign(new Error('Unavailable'),{status:503});}
       assert.equal(model,'gemma-4-31b-it');assert.equal(messages.length,2);
       assert.ok(!messages.some(message=>message.role==='tool'));
@@ -173,14 +250,14 @@ test('reviewer outage switches to an independent fresh review context', async ()
 test('resumed specialist budget prevents dispatch and is persisted before a failed call', async () => {
   let calls=0;let snapshot:any;
   const resume={original:{'main.ts':source},files:{'main.ts':source},messages:[{role:'user' as const,content:'Inspect'}],
-    plan:[],checks:[],calls:5,tokens:0,repairs:0,model:'north-mini-code-free',readPaths:[],specialistCalls:5};
+    plan:[],checks:[],calls:5,tokens:0,repairs:0,model:'flint-v1-free',readPaths:[],specialistCalls:5};
   await assert.rejects(runEngineeringAgent('Inspect',[{path:'main.ts',content:source}],{
-    model:'north-mini-code-free',fallbackModel:null,resume,signal:new AbortController().signal,
+    model:'flint-v1-free',fallbackModel:null,resume,signal:new AbortController().signal,
     checkpoint:async state=>{snapshot=structuredClone(state);},
     call:async()=>{calls++;assert.equal(snapshot.specialistCalls,6);throw new Error('Request timed out');},
   },()=>{}),/timed out/);
   await assert.rejects(runEngineeringAgent('Inspect',[{path:'main.ts',content:source}],{
-    model:'north-mini-code-free',fallbackModel:null,resume:snapshot,signal:new AbortController().signal,
+    model:'flint-v1-free',fallbackModel:null,resume:snapshot,signal:new AbortController().signal,
     call:async()=>{calls++;return text('Unexpected');},
   },()=>{}),/specialist request budget/);
   assert.equal(calls,1);
@@ -194,14 +271,14 @@ test('failed model attempts consume the call budget before fallback', async () =
     resume: {
       original: { 'main.ts': source }, files: { 'main.ts': source },
       messages: [{ role: 'user', content: 'Change count to 2' }],
-      plan: [], checks: [], calls: 23, tokens: 0, repairs: 0,
+      plan: [], checks: [], calls: MAX_CALLS - 1, tokens: 0, repairs: 0,
       model: 'glm-5.2', readPaths: [],
     },
     checkpoint: async state => { checkpointCalls = state.calls; },
     call: async () => { providerCalls++; throw new Error('Request timed out'); },
   }, () => {}), /Agent call budget exhausted/);
   assert.equal(providerCalls, 1);
-  assert.equal(checkpointCalls, 24);
+  assert.equal(checkpointCalls, MAX_CALLS);
 });
 
 test('authentication and invalid-request failures do not trigger another provider', async () => {
@@ -272,7 +349,7 @@ test('patch mismatch reports match count and asks for a fresh exact read', async
     call:async () => queue.shift()!,
   }, (event,data) => { if (event === 'tool_result' && data.tool === 'apply_patch') failure = data.result.error; }));
   assert.match(failure,/matched 0 occurrences; exactly one is required/);
-  assert.match(failure,/Re-read main\.ts/);
+  assert.match(failure,/Re-read the file/);
 });
 
 test('small-file replacement requires a fresh file revision and still validates the candidate', async () => {
@@ -312,10 +389,12 @@ test('small-file replacement refuses stale revisions and protected files', async
   }
 });
 
-test('staged unverified edits trigger one budget reminder before another model call', async () => {
+test('staged unverified edits trigger one reminder when half of the calls are used', async () => {
   const controller=new AbortController();let calls=0;let reminders=0;
   await assert.rejects(runEngineeringAgent('Change count',[{path:'main.ts',content:source}],{
     signal:controller.signal,
+    resume:{original:{'main.ts':source},files:{'main.ts':source},messages:[{role:'user',content:'Change count'}],
+      plan:[],checks:[],calls:MAX_CALLS/2-2,tokens:0,repairs:0,model:'gemini-4-hydrogen',readPaths:[],progressGuidance:true},
     call:async(_model,messages)=>{
       calls++;
       if(calls===3){
@@ -323,9 +402,7 @@ test('staged unverified edits trigger one budget reminder before another model c
         controller.abort();
         throw new Error('Test stopped after reminder');
       }
-      const turn=calls===1?tool('read_file',{path:'main.ts'}):tool('apply_patch',{path:'main.ts',before:'count = 1',after:'count = 2'});
-      if(calls===2)turn.usage={total_tokens:37000};
-      return turn;
+      return calls===1?tool('read_file',{path:'main.ts'}):tool('apply_patch',{path:'main.ts',before:'count = 1',after:'count = 2'});
     },
   },event=>{if(event==='budget_guidance')reminders++;}));
   assert.equal(reminders,1);
@@ -395,9 +472,9 @@ test('architect consultation is bounded and never grants write authority', async
   assert.match(results[1].error, /already used/);
 });
 
-test('review blockers stop after bounded repair cycles instead of consuming the full budget', async () => {
+test('objections that remain after bounded repair cycles are handed over with the changes', async () => {
   const queue = actions(); let reviews = 0;
-  await assert.rejects(runEngineeringAgent('Change count', [{ path: 'main.ts', content: source }], {
+  const result = await runEngineeringAgent('Change count', [{ path: 'main.ts', content: source }], {
     signal: new AbortController().signal,
     check: async (files, kind) => ({ kind, revision: revision(files), status: 'passed', output: 'passed' }),
     call: async model => {
@@ -407,8 +484,10 @@ test('review blockers stop after bounded repair cycles instead of consuming the 
       }
       return queue.shift() || tool('finish', { summary: 'Done' });
     },
-  }, () => {}), /two repair cycles/);
-  assert.equal(reviews, 3);
+  }, () => {});
+  assert.equal(reviews, 2, 'the same code is not reviewed again before the rounds are used up');
+  assert.deepEqual(result.modifiedFiles.map(({ path }) => path), ['main.ts']);
+  assert.match(result.message, /still has objections:\n- main\.ts:1: Unresolved invariant$/);
 });
 
 test('durable workspace lock rejects overlap and recovers a confirmed dead local worker', async () => {
@@ -483,6 +562,75 @@ test('blueprint refinement uses checked specification edits and independent revi
   assert.equal(reviewed,true);
 });
 
+test('a plan has no code of the AI, and its tables as SQL', async () => {
+  const { buildBlueprint } = await import('../lib/agent/blueprint');
+  const { schemaSql } = await import('../lib/codegen/schemaSql');
+  const fixture = require('../../test/fixtures/blueprint.json');
+  const seen: string[] = [];
+  const before = { ...fixture, code: { frontend: 'old page', backend: 'old server', sql: 'CREATE TABLE old (id UUID);' } };
+  const queue = [
+    tool('define_acceptance', { criteria: [{ id: 'spec', description: 'Blueprint contract is valid', project: '.', kind: 'typecheck' }] }),
+    tool('read_file', { path: 'blueprint.json' }),
+    tool('apply_patch', { path: 'blueprint.json', before: JSON.stringify(fixture.appName), after: '"Renamed"' }),
+    tool('run_check', { kind: 'typecheck', project: '.' }),
+    tool('finish', { summary: 'Renamed it' }),
+  ];
+  const result = await buildBlueprint('Rename it', undefined, fixture.stack, {}, undefined, before, async (model, messages) => {
+    seen.push(JSON.stringify(messages));
+    return model === 'gemma-4-31b-it' ? text('{"findings":[],"limitations":[]}') : queue.shift()!;
+  });
+  assert.doesNotMatch(seen.join(), /old page|old server|CREATE TABLE/, 'the AI neither sees nor writes code here');
+  assert.deepEqual([result.code.frontend, result.code.backend], ['', '']);
+  assert.equal(result.code.sql, schemaSql(result));
+  assert.match(result.code.sql, /CREATE TABLE IF NOT EXISTS/);
+});
+
+test('a new blueprint is asked for its plan, and is kept without one if the model never writes it', async () => {
+  const { buildBlueprint } = await import('../lib/agent/blueprint');
+  const { PLAN_EXAMPLES } = await import('../lib/normalizeBlueprint');
+  const fixture = { ...require('../../test/fixtures/blueprint.json'), stack: { framework: 'express', db: 'postgres', auth: 'jwt' } };
+  const plan = {
+    userStories: [{ id: 'US-1', asA: 'Manager', iWant: 'see stock levels', acceptanceCriteria: ['WHEN stock changes THEN system SHALL update the total'] }],
+    tasks: [{ id: 'T-1', title: 'Create the stock table', dependencies: [], estimatedHours: 3 }],
+  };
+  const check = () => tool('run_check', { kind: 'typecheck', project: '.' });
+  const run = async (first: object, repaired?: object) => {
+    let fileRevision = '';
+    let reminders = 0;
+    const write = (content: object) => {
+      const args = { path: 'blueprint.json', content: JSON.stringify(content), expectedRevision: fileRevision };
+      fileRevision = revision({ 'blueprint.json': args.content });
+      return tool('replace_file', args);
+    };
+    const steps = [
+      () => tool('define_acceptance', { criteria: [{ id: 'spec', description: 'Blueprint contract is valid', project: '.', kind: 'typecheck' }] }),
+      () => tool('read_file', { path: 'blueprint.json' }),
+      () => write(first),
+      check,
+      ...(repaired ? [() => write(repaired), check] : [check, check]),
+      () => tool('finish', { summary: 'Blueprint written' }),
+    ];
+    const sink = { status: (message: string) => { if (/userStories and tasks/.test(message)) reminders++; } };
+    const result = await buildBlueprint('Track stock', undefined, fixture.stack, sink, undefined, undefined, async (model, messages) => {
+      if (model === 'gemma-4-31b-it') return text('{"findings":[],"limitations":[]}');
+      fileRevision ||= /"fileRevision":"([^"]+)"/.exec(String(messages.at(-1)?.content))?.[1] ?? '';
+      return steps.shift()!();
+    });
+    return { result, reminders };
+  };
+
+  const repaired = await run({ ...fixture }, { ...fixture, ...plan });
+  assert.equal(repaired.reminders, 1);
+  assert.equal(repaired.result.userStories?.[0].iWant, 'see stock levels');
+  assert.equal(repaired.result.tasks?.[0].title, 'Create the stock table');
+
+  // The format guide's example rows are not a plan and never reach the user.
+  const never = await run({ ...fixture, ...PLAN_EXAMPLES });
+  assert.equal(never.reminders, 2);
+  assert.equal(never.result.appName, fixture.appName);
+  assert.deepEqual([never.result.userStories, never.result.tasks], [[], []]);
+});
+
 test('allowNoChanges supports no-op finish, reviewer retries invalid JSON once, and blueprint.json permits >12KB replace_file', async () => {
   const queue = [tool('read_file', { path: 'main.ts' }), tool('finish', { summary: 'Already satisfies acceptance' })];
   let reviewCalls = 0;
@@ -520,7 +668,6 @@ test('allowNoChanges supports no-op finish, reviewer retries invalid JSON once, 
 });
 
 test('Phase 1 tools: ranged read_file, get_file_outline, regex search_code, parallel read batch, delete_file, and semantic import check', async () => {
-  const { validateWorkspaceSemantics } = await import('../lib/agent/validation');
   const workspace = [
     { path: 'src/lib.ts', content: 'export const keep = 1;\nexport function greet(name: string) {\n  return `hi ${name}`;\n}\n' },
     { path: 'src/app.ts', content: "import { greet } from './lib';\nimport { missing } from './nope';\nexport const msg = greet('world');\n" },

@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Drawer } from "vaul";
 import { useReducedMotion } from "framer-motion";
-import { ArrowUpRight, Download, X } from "./ui/icons";
+import { Download, X } from "./ui/icons";
+import { AccountLink } from "./AccountLink";
 import { DesktopDownloadModal } from "./DesktopDownloadModal";
 import { Button } from "./ui/Button";
 import { isDesktopApp } from "../lib/platform";
@@ -57,38 +58,36 @@ export function NavOverlay({
                 {isHome ? (
                   <>
                     <a href="#features" onClick={() => handleHashNav("features")}>
-                      Product <ArrowUpRight size={18} />
+                      Product
                     </a>
                     <a href="#how-it-works" onClick={() => handleHashNav("how-it-works")}>
-                      How it works <ArrowUpRight size={18} />
+                      How it works
                     </a>
                   </>
                 ) : (
                   <>
                     <Link to="/#features" onClick={onClose}>
-                      Product <ArrowUpRight size={18} />
+                      Product
                     </Link>
                     <Link to="/#how-it-works" onClick={onClose}>
-                      How it works <ArrowUpRight size={18} />
+                      How it works
                     </Link>
                   </>
                 )}
                 <Link to="/gallery" onClick={onClose}>
-                  Gallery <ArrowUpRight size={18} />
+                  Gallery
                 </Link>
                 <Link to="/create" onClick={onClose}>
-                  Launch Studio <ArrowUpRight size={18} />
+                  Launch Studio
                 </Link>
-                <Link to="/login" onClick={onClose}>
-                  Sign in <ArrowUpRight size={18} />
-                </Link>
+                <AccountLink onClick={onClose} />
                 <a
                   href="https://github.com/nachiket7-dev/BuildX#readme"
                   target="_blank"
                   rel="noreferrer"
                   onClick={onClose}
                 >
-                  Documentation <ArrowUpRight size={18} />
+                  Documentation
                 </a>
                 {!isDesktopApp() && (
                   <div className="pt-3 mt-2 border-t border-default">

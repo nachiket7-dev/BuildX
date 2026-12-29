@@ -3,7 +3,6 @@ import {
   Link,
   useParams,
   useNavigate,
-  useOutletContext,
   useSearchParams,
 } from "react-router-dom";
 import { Button } from "./ui/Button";
@@ -21,9 +20,7 @@ import { useModel } from "../hooks/useModel";
 import { useToast } from "../hooks/useToast";
 import { invalidateBlueprintQueries } from "../hooks/useBlueprints";
 import type { Blueprint } from "../lib/types";
-import type { AppShellOutletContext } from "./AppShell";
 export function BlueprintPage() {
-  const { sidebarOpen } = useOutletContext<AppShellOutletContext>();
   const { id: routeId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -343,6 +340,7 @@ export function BlueprintPage() {
                 blueprint={activeBlueprint}
                 blueprintId={effectiveId}
                 blueprintContentKey={blueprintContentKey}
+                idea={savedMeta?.idea}
                 isPublic={savedMeta?.isPublic ?? false}
                 isOwner={
                   savedMeta?.isOwner ?? (!routeId && Boolean(blueprintId))
@@ -359,7 +357,6 @@ export function BlueprintPage() {
                   onSend: (msg) => refine(msg, selectedModel),
                   onStop: stop,
                   onClear: clearHistory,
-                  sidebarOpen,
                 }}
               />
             </>

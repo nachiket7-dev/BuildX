@@ -1,9 +1,9 @@
 import React, { createContext, useContext, useState, useCallback } from 'react';
-import axios from 'axios';
 import { useAuth } from '../hooks/useAuth';
 import { jobClient, queuedJobsEnabled } from '../lib/jobClient';
 import { jobProgressLabel, type PendingJob } from '../lib/durableJobs';
-import { getAuthHeaders } from '../lib/api';
+import { ask, messageOf, readOn, refusalOf, request } from '../lib/request';
+import { isDeletion, type StagedChange } from '../lib/stagedChanges';
 
 export interface VFSFile {
   path: string;
@@ -11,23 +11,12 @@ export interface VFSFile {
   language: string;
 }
 
-export interface PendingDiff {
-  filePath: string;
-  originalCode: string;
-  incomingCode: string;
-  original?: string;
-  modified?: string;
-  incoming?: string;
-  summary?: string;
-}
-
 export interface StagedDiff {
   filePath: string;
   originalCode: string;
   incomingCode: string;
-  original?: string;
-  incoming?: string;
-  summary?: string;
+  /** Accepting it removes the file. */
+  deleted: boolean;
 }
 
 export interface RuntimeErrorPayload {
@@ -36,36 +25,38 @@ export interface RuntimeErrorPayload {
   line?: number;
   column?: number;
   path?: string;
+  /** The preview itself could not start, so this says nothing about the code. */
+  notStarted?: boolean;
 }
 
 interface VFSContextType {
   files: Record<string, string>;
-  committedFiles: Record<string, string>;
   previewFiles: Record<string, string>;
-  pendingDiff: PendingDiff | null;
-  pendingDiffs: Record<string, PendingDiff>;
+  /** The staged change that is open for review. */
+  pendingDiff: StagedDiff | null;
   stagedDiffs: Record<string, StagedDiff>;
   fileList: VFSFile[];
   activeFile: VFSFile | null;
   activeFilePath: string | null;
   activeFileLine: number | null;
   runtimeError: RuntimeErrorPayload | null;
+  /** The preview has run the code as it is now. */
+  previewRan: boolean;
+  /** What the preview says after it ran: its error, or null when the app is showing. */
   setRuntimeError: (err: RuntimeErrorPayload | null) => void;
+  /** The code changed: what the preview said about it no longer counts. */
   clearRuntimeError: () => void;
   setActiveFile: (file: VFSFile | string | null) => void;
   setActiveFileAndLine: (filePath: string, lineNumber?: number | null) => void;
   updateFile: (blueprintId: string, path: string, content: string) => Promise<void>;
-  stageDiff: (filePath: string, incomingCode: string | PendingDiff) => void;
-  stageFileDiff: (path: string, incomingCode: string, originalCode?: string) => void;
-  acceptDiff: (blueprintIdOrPath?: string, path?: string) => Promise<void>;
-  acceptAllDiffs: (blueprintId?: string) => Promise<void>;
-  rejectDiff: (path?: string) => void;
+  stageChanges: (changes: Record<string, StagedChange>) => void;
+  acceptDiff: (blueprintId: string, path: string) => Promise<void>;
+  acceptAllDiffs: (blueprintId: string) => Promise<void>;
+  rejectDiff: (path: string) => void;
   clearAllDiffs: () => void;
   initVFS: (blueprintId: string) => Promise<Record<string, string>>;
   loadVFS: (blueprintId: string) => Promise<Record<string, string>>;
-  enhanceUi: (blueprintId: string) => Promise<Record<string, string>>;
   isLoadingVFS: boolean;
-  isEnhancingUi: boolean;
   streamAgentPrompt: (
     blueprintId: string,
     prompt: string,
@@ -81,17 +72,14 @@ export interface AgentStreamCallbacks {
   onThinking?: (step: string) => void;
   onTelemetry?: (telemetry: any) => void;
   onPlan?: (plan: string[]) => void;
-  onPatch?: (patch: any) => void;
-  onStagedDiff?: (diff: { path: string; original: string; modified: string }) => void;
   onPipelineHeartbeat?: (heartbeat: { elapsedMs?: number; activeStage?: string; activeModel?: string }) => void;
   onPipelineStage?: (stagePayload: { stage: string; state: string; detail?: string }) => void;
   onDone?: (payload: any) => void;
-  onError?: (error: string) => void;
+  /** With the id of the run if it can be continued. */
+  onError?: (error: string, resumeRunId?: string) => void;
 }
 
 const VFSContext = createContext<VFSContextType | undefined>(undefined);
-
-const BASE_URL = import.meta.env.VITE_API_URL ?? '';
 
 export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
@@ -101,27 +89,24 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [files, setFiles] = useState<Record<string, string>>({});
   const latestFiles = React.useRef(files);
   latestFiles.current = files;
-  const [pendingDiff, setPendingDiff] = useState<PendingDiff | null>(null);
-  const [pendingDiffs, setPendingDiffs] = useState<Record<string, PendingDiff>>({});
+  const [pendingDiff, setPendingDiff] = useState<StagedDiff | null>(null);
   const [stagedDiffs, setStagedDiffs] = useState<Record<string, StagedDiff>>({});
-  const latestPendingDiff = React.useRef(pendingDiff);
-  latestPendingDiff.current = pendingDiff;
-  const latestPendingDiffs = React.useRef(pendingDiffs);
-  latestPendingDiffs.current = pendingDiffs;
   const latestStagedDiffs = React.useRef(stagedDiffs);
   latestStagedDiffs.current = stagedDiffs;
   const [fileList, setFileList] = useState<VFSFile[]>([]);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const [activeFileLine, setActiveFileLine] = useState<number | null>(null);
   const [runtimeError, setRuntimeError] = useState<RuntimeErrorPayload | null>(null);
+  const [previewRan, setPreviewRan] = useState(false);
   const [isLoadingVFS, setIsLoadingVFS] = useState<boolean>(false);
-  const [isEnhancingUi, setIsEnhancingUi] = useState<boolean>(false);
 
   const clearRuntimeError = useCallback(() => {
     setRuntimeError((prev) => (prev ? null : prev));
+    setPreviewRan(false);
   }, []);
 
   const setRuntimeErrorSafe = useCallback((err: RuntimeErrorPayload | null) => {
+    setPreviewRan(true);
     setRuntimeError((prev) => {
       if (!prev && !err) return prev;
       if (
@@ -174,13 +159,19 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
+  /** Counts the files that were saved from here. */
+  const saves = React.useRef(0);
+
   const loadVFS = useCallback(async (blueprintId: string): Promise<Record<string, string>> => {
     setIsLoadingVFS(true);
     try {
-      const res = await axios.get(`${BASE_URL}/api/blueprints/${blueprintId}/vfs`, {
-        headers: getAuthHeaders(),
-      });
-      const data = res.data?.data;
+      let data;
+      let before;
+      do {
+        // An answer that was on its way during a save may still have the old content of that file.
+        before = saves.current;
+        ({ data } = await ask<any>(`/api/blueprints/${blueprintId}/vfs`));
+      } while (before !== saves.current);
       if (data && Array.isArray(data.files)) {
         syncFilesState(data.files);
         return data.fileTree || {};
@@ -197,12 +188,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const initVFS = useCallback(async (blueprintId: string): Promise<Record<string, string>> => {
     setIsLoadingVFS(true);
     try {
-      const res = await axios.post(
-        `${BASE_URL}/api/blueprints/${blueprintId}/vfs/init`,
-        {},
-        { headers: getAuthHeaders() }
-      );
-      const data = res.data?.data;
+      const { data } = await ask<any>(`/api/blueprints/${blueprintId}/vfs/init`, { method: 'POST' });
       if (data && data.files) {
         syncFilesState(data.files);
         return data.fileTree || {};
@@ -216,191 +202,104 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [syncFilesState]);
 
+  const rememberFile = useCallback((path: string, content: string) => {
+    saves.current++;
+    const file = { path, content, language: getLanguageFromPath(path) };
+    setFiles((prev) => ({ ...prev, [path]: content }));
+    setFileList((prev) => prev.some((item) => item.path === path)
+      ? prev.map((item) => (item.path === path ? file : item))
+      : [...prev, file]);
+  }, []);
+
   const updateFile = useCallback(
     async (blueprintId: string, path: string, content: string): Promise<void> => {
       try {
-        await axios.put(
-          `${BASE_URL}/api/blueprints/${blueprintId}/vfs/file`,
-          { path, content },
-          { headers: getAuthHeaders() }
-        );
-
-        setFiles(prev => ({ ...prev, [path]: content }));
-        setFileList(prev => {
-          const lang = getLanguageFromPath(path);
-          const idx = prev.findIndex(f => f.path === path);
-          if (idx > -1) {
-            const copy = [...prev];
-            copy[idx] = { path, content, language: lang };
-            return copy;
-          }
-          return [...prev, { path, content, language: lang }];
-        });
+        await ask(`/api/blueprints/${blueprintId}/vfs/file`, { method: 'PUT', body: { path, content } });
+        rememberFile(path, content);
       } catch (err) {
         console.error('[VFSContext] Failed to update file', err);
         throw err;
       }
     },
-    []
+    [rememberFile]
   );
 
-  const stageFileDiff = useCallback((path: string, incomingCode: string, originalCode?: string) => {
-    const orig = originalCode !== undefined ? originalCode : (latestFiles.current[path] || '');
-    const diffObj: PendingDiff = {
-      filePath: path,
-      originalCode: orig,
-      incomingCode,
-      original: orig,
-      modified: incomingCode,
-      incoming: incomingCode,
-    };
-    setPendingDiff(diffObj);
-    setStagedDiffs(prev => ({ ...prev, [path]: diffObj as any }));
-    setPendingDiffs(prev => ({ ...prev, [path]: diffObj }));
-    setActiveFilePath(path);
-  }, []);
-
-  const stageDiff = useCallback((filePath: string, incoming: string | PendingDiff) => {
-    const orig = latestFiles.current[filePath] || '';
-    const incomingCode = typeof incoming === 'string'
-      ? incoming
-      : (incoming.incomingCode || (incoming as any).modified || '');
-    const originalCode = typeof incoming === 'object' && (incoming.originalCode || incoming.original) !== undefined
-      ? (incoming.originalCode || incoming.original || '')
-      : orig;
-
-    const diffObj: PendingDiff = {
+  /** Puts changes up for review. The one that is open already stays open. */
+  const stageChanges = useCallback((changes: Record<string, StagedChange>) => {
+    const diffs = Object.entries(changes).map(([filePath, change]): StagedDiff => ({
       filePath,
-      originalCode,
-      incomingCode,
-      original: originalCode,
-      modified: incomingCode,
-      incoming: incomingCode,
-    };
-    setPendingDiff(diffObj);
-    setPendingDiffs(prev => ({ ...prev, [filePath]: diffObj }));
-    setStagedDiffs(prev => ({ ...prev, [filePath]: diffObj as any }));
-    setActiveFilePath(filePath);
+      originalCode: change.original,
+      incomingCode: change.modified,
+      deleted: isDeletion(change),
+    }));
+    if (!diffs.length) return;
+    setStagedDiffs((prev) => ({ ...prev, ...Object.fromEntries(diffs.map((diff) => [diff.filePath, diff])) }));
+    setPendingDiff((open) => diffs.find(({ filePath }) => filePath === open?.filePath) ?? open ?? diffs[0]);
   }, []);
 
-  const promoteNextDiff = useCallback((removedPath: string) => {
-    const remainingEntries = Object.entries(latestStagedDiffs.current).filter(([p]) => p !== removedPath);
-    const nextEntry = remainingEntries[0];
-    if (nextEntry) {
-      const [nextPath, nextStaged] = nextEntry;
-      const nextPending: PendingDiff = {
-        filePath: nextPath,
-        originalCode: nextStaged.originalCode,
-        incomingCode: nextStaged.incomingCode,
-        original: nextStaged.originalCode,
-        modified: nextStaged.incomingCode,
-        incoming: nextStaged.incomingCode,
-      };
-      setPendingDiff(nextPending);
-      setActiveFilePath(nextPath);
-    } else {
-      setPendingDiff(null);
-    }
+  /** Ends the review of one change and opens the next. A file that does not exist cannot stay open. */
+  const closeDiff = useCallback((path: string, fileExists: boolean) => {
+    const next = Object.values(latestStagedDiffs.current).find((diff) => diff.filePath !== path) ?? null;
+    setStagedDiffs(({ [path]: _reviewed, ...rest }) => rest);
+    setPendingDiff(next);
+    setActiveFilePath((current) => next?.filePath ?? (current === path && !fileExists ? null : current));
   }, []);
 
-  const acceptDiff = useCallback(async (blueprintIdOrPath?: string, pathParam?: string): Promise<void> => {
-    const curFiles = latestFiles.current;
-    const curStaged = latestStagedDiffs.current;
-    const curPendingMap = latestPendingDiffs.current;
-    const curPending = latestPendingDiff.current;
-
-    let path = pathParam;
-    let blueprintId: string | undefined;
-
-    if (pathParam && blueprintIdOrPath) {
-      blueprintId = blueprintIdOrPath;
-      path = pathParam;
-    } else if (blueprintIdOrPath) {
-      if (curFiles[blueprintIdOrPath] !== undefined || curStaged[blueprintIdOrPath] || curPendingMap[blueprintIdOrPath]) {
-        path = blueprintIdOrPath;
-      } else {
-        blueprintId = blueprintIdOrPath;
-        path = curPending?.filePath;
-      }
-    } else {
-      path = curPending?.filePath;
-    }
-
-    if (!path) return;
-
-    const staged = curStaged[path] || curPendingMap[path] || (curPending?.filePath === path ? curPending : undefined);
-    const codeToCommit = staged?.incomingCode || staged?.incoming || (staged as any)?.modified;
-    if (codeToCommit === undefined) return;
-
+  const acceptDiff = useCallback(async (blueprintId: string, path: string): Promise<void> => {
+    const staged = latestStagedDiffs.current[path];
+    if (!staged) return;
+    const url = `/api/blueprints/${blueprintId}/vfs/file`;
+    // The server refuses when the file is no longer what this change was made for.
+    const expectedContent = staged.originalCode;
     try {
-      if (blueprintId) {
-        await axios.put(
-          `${BASE_URL}/api/blueprints/${blueprintId}/vfs/file`,
-          { path, content: codeToCommit, expectedContent: staged?.originalCode ?? curFiles[path] ?? '' },
-          { headers: getAuthHeaders() }
-        );
+      if (staged.deleted) {
+        await ask(url, { method: 'DELETE', body: { path, expectedContent } });
+        saves.current++;
+        setFiles(({ [path]: _removed, ...rest }) => rest);
+        setFileList((prev) => prev.filter((file) => file.path !== path));
+      } else {
+        await ask(url, { method: 'PUT', body: { path, content: staged.incomingCode, expectedContent } });
+        rememberFile(path, staged.incomingCode);
       }
-
-      setFiles(prev => ({ ...prev, [path!]: codeToCommit }));
-      setFileList(prev => {
-        const lang = getLanguageFromPath(path!);
-        const idx = prev.findIndex(f => f.path === path);
-        if (idx > -1) {
-          const copy = [...prev];
-          copy[idx] = { path: path!, content: codeToCommit, language: lang };
-          return copy;
-        }
-        return [...prev, { path: path!, content: codeToCommit, language: lang }];
-      });
-
-      setStagedDiffs(prev => {
-        const copy = { ...prev };
-        delete copy[path!];
-        return copy;
-      });
-      setPendingDiffs(prev => {
-        const copy = { ...prev };
-        delete copy[path!];
-        return copy;
-      });
-      promoteNextDiff(path);
-      setRuntimeError(null);
+      closeDiff(path, !staged.deleted);
     } catch (err) {
       console.error('[VFSContext] Failed to accept and persist diff', err);
       throw err;
     }
-  }, [promoteNextDiff]);
+  }, [closeDiff, rememberFile]);
 
-  const acceptAllDiffs = useCallback(async (blueprintId?: string): Promise<void> => {
-    const entries = Object.entries(latestStagedDiffs.current);
-    for (const [path] of entries) {
-      await acceptDiff(blueprintId, path);
+  /** Saves all of them, or none if a file is no longer what its change was made for. */
+  const acceptAllDiffs = useCallback(async (blueprintId: string): Promise<void> => {
+    const staged = Object.values(latestStagedDiffs.current);
+    const changes = Object.fromEntries(staged.map(({ filePath, originalCode, incomingCode, deleted }): [string, StagedChange] =>
+      [filePath, { original: originalCode, modified: incomingCode, deleted }]));
+    try {
+      await ask(`/api/blueprints/${blueprintId}/vfs/changes`, { method: 'POST', body: { changes } });
+    } catch (err) {
+      console.error('[VFSContext] Failed to accept and persist diffs', err);
+      throw err;
     }
-  }, [acceptDiff]);
+    saves.current++;
+    const kept = staged.filter((diff) => !diff.deleted);
+    setFiles((prev) => ({
+      ...Object.fromEntries(Object.entries(prev).filter(([path]) => !changes[path])),
+      ...Object.fromEntries(kept.map(({ filePath, incomingCode }) => [filePath, incomingCode])),
+    }));
+    setFileList((prev) => [
+      ...prev.filter((file) => !changes[file.path]),
+      ...kept.map(({ filePath, incomingCode }) => ({ path: filePath, content: incomingCode, language: getLanguageFromPath(filePath) })),
+    ]);
+    setStagedDiffs({});
+    setPendingDiff(null);
+    setActiveFilePath((current) => (current && changes[current]?.deleted ? null : current));
+  }, []);
 
-  const rejectDiff = useCallback((pathParam?: string) => {
-    const path = pathParam || latestPendingDiff.current?.filePath;
-    if (path) {
-      setStagedDiffs(prev => {
-        const copy = { ...prev };
-        delete copy[path];
-        return copy;
-      });
-      setPendingDiffs(prev => {
-        const copy = { ...prev };
-        delete copy[path];
-        return copy;
-      });
-      promoteNextDiff(path);
-    } else {
-      setPendingDiff(null);
-    }
-  }, [promoteNextDiff]);
+  const rejectDiff = useCallback((path: string) => closeDiff(path, path in latestFiles.current), [closeDiff]);
 
   const clearAllDiffs = useCallback(() => {
     setStagedDiffs({});
-    setPendingDiffs({});
     setPendingDiff(null);
+    setActiveFilePath((current) => (current && current in latestFiles.current ? current : null));
   }, []);
 
   const handleSetActiveFile = useCallback((file: VFSFile | string | null) => {
@@ -427,32 +326,15 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     : null;
 
-  // Unified previewFiles map: base files overlaid with any actively staged incoming diffs.
-  // Deletion tombstone: when incoming === '' (file deleted), remove key instead of setting empty string.
+  /** The files as they would be with every staged change accepted. */
   const previewFiles = React.useMemo(() => {
     const overlaid = { ...files };
-    for (const [p, staged] of Object.entries(stagedDiffs)) {
-      const incoming = staged.incomingCode ?? staged.incoming ?? (staged as any).modified;
-      if (incoming !== undefined) {
-        if (incoming === '') {
-          delete overlaid[p];
-        } else {
-          overlaid[p] = incoming;
-        }
-      }
-    }
-    if (pendingDiff?.filePath) {
-      const incoming = pendingDiff.incomingCode ?? pendingDiff.incoming ?? (pendingDiff as any).modified;
-      if (incoming !== undefined) {
-        if (incoming === '') {
-          delete overlaid[pendingDiff.filePath];
-        } else {
-          overlaid[pendingDiff.filePath] = incoming;
-        }
-      }
+    for (const { filePath, incomingCode, deleted } of Object.values(stagedDiffs)) {
+      if (deleted) delete overlaid[filePath];
+      else overlaid[filePath] = incomingCode;
     }
     return overlaid;
-  }, [files, stagedDiffs, pendingDiff]);
+  }, [files, stagedDiffs]);
 
   const agentAbortRef = React.useRef<AbortController | null>(null);
   const [isAgentExecuting, setIsAgentExecuting] = useState(false);
@@ -469,7 +351,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const run = activeRunRef.current;
     // Keep the connection until acknowledgement so Stop cannot leave a hidden run.
-    if (run) void axios.post(`${BASE_URL}/api/agent/${run.blueprintId}/runs/${run.runId}/cancel`, {}, { headers: getAuthHeaders() })
+    if (run) void ask(`/api/agent/${run.blueprintId}/runs/${run.runId}/cancel`, { method: 'POST' })
       .catch(error => console.error('[VFSContext] Cancellation failed', error));
   }, [jobs]);
 
@@ -488,7 +370,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       if (Object.keys(latestStagedDiffs.current).length) {
-        callbacks?.onError?.('Review or discard the staged changes before starting another run.');
+        callbacks?.onError?.('Accept or discard the open changes first.');
         return;
       }
       agentLockRef.current = true;
@@ -498,7 +380,6 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const controller = new AbortController();
       agentAbortRef.current = controller;
 
-      const token = localStorage.getItem('buildx_token');
       let gotDone = false;
 
       let sequence = 0;
@@ -546,22 +427,20 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   if (payload.filePath) {
                     callbacks?.onPipelineStage?.({ stage: 'DIFF_GENERATION', state: 'active', detail: payload.filePath });
                   }
-                  callbacks?.onPatch?.(payload);
                   if (payload.filePath && payload.content) {
                     const orig = latestFiles.current[payload.filePath] || '';
                     if (orig.length > 200 && payload.content.length < 100) {
                       console.warn(`[VFSContext] Refusing to stage corrupt patch (<100 chars) for ${payload.filePath}`);
                     } else {
-                      stageFileDiff(payload.filePath, payload.content, orig);
+                      stageChanges({ [payload.filePath]: { original: orig, modified: payload.content } });
                     }
                   }
                 } else if (event === 'staged_diff') {
                   if (payload.path) {
                     callbacks?.onPipelineStage?.({ stage: 'DIFF_GENERATION', state: 'active', detail: payload.path });
                   }
-                  callbacks?.onStagedDiff?.(payload);
                   if (payload.path && typeof payload.modified === 'string') {
-                    stageFileDiff(payload.path, payload.modified, payload.original ?? latestFiles.current[payload.path] ?? '');
+                    stageChanges({ [payload.path]: { ...payload, original: payload.original ?? latestFiles.current[payload.path] ?? '' } });
                   }
                 } else if (event === 'done' || event === 'agent_complete') {
                   if (!gotDone) {
@@ -570,7 +449,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   }
                 } else if (event === 'error') {
                   gotDone = true;
-                  callbacks?.onError?.(payload.error || 'Agent encountered an error');
+                  callbacks?.onError?.(payload.error || 'Agent encountered an error', payload.resumable ? payload.runId : undefined);
                 }
       };
       const recover = async () => {
@@ -579,7 +458,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         callbacks?.onThinking?.('Reconnecting to the saved run');
         const deadline = Date.now() + 9 * 60_000;
         while (!controller.signal.aborted && Date.now() < deadline) {
-          const response = await fetch(`${BASE_URL}/api/agent/${blueprintId}/runs/${run.runId}?after=${sequence}`, { headers: getAuthHeaders(), signal: controller.signal });
+          const response = await request(`/api/agent/${blueprintId}/runs/${run.runId}?after=${sequence}`, { signal: controller.signal });
           if (!response.ok) throw new Error('Could not retrieve saved run');
           const saved = await response.json();
           for (const item of saved.events || []) {
@@ -608,7 +487,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           queuedRef.current = { scope, record };
           onCancelError.current = callbacks?.onError;
           if (cancelRequestedRef.current) cancelAgentStream();
-          const result = await jobs.watch<{message: string; stagedDiffs: Record<string, {original: string; modified: string}>}>(scope, record, controller.signal, job => {
+          const result = await jobs.watch<{message: string; stagedDiffs: Record<string, StagedChange>}>(scope, record, controller.signal, job => {
             callbacks?.onThinking?.(jobProgressLabel(job));
             if (job.progress?.stage || job.progress?.activeModel) {
               callbacks?.onPipelineHeartbeat?.({
@@ -620,46 +499,30 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // The completed result remains available in server history, even when
           // current edits prevent staging it. Release the local submission slot.
           jobs.forget(scope, record);
-          const currentResponse = await fetch(`${BASE_URL}/api/blueprints/${blueprintId}/vfs`, { headers: getAuthHeaders(), signal: controller.signal });
-          if (!currentResponse.ok) throw new Error('Cannot verify current files before staging');
+          const currentResponse = await request(`/api/blueprints/${blueprintId}/vfs`, { signal: controller.signal });
+          if (!currentResponse.ok) throw new Error('Your files could not be loaded, so the changes are not shown. They are in the run history.');
           const current = (await currentResponse.json()).data.fileTree;
           for (const [path, diff] of Object.entries(result.stagedDiffs)) {
             if ((latestFiles.current[path] ?? '') !== diff.original || (current[path] ?? '') !== diff.original)
-              throw new Error('Workspace changed. Review saved changes from history after resolving local edits.');
+              throw new Error('Your files changed in the meantime, so the changes no longer fit. Ask for them again.');
           }
           for (const [path, diff] of Object.entries(result.stagedDiffs)) dispatch('staged_diff', { path, ...diff });
           dispatch('done', result);
           return;
         }
-        const response = await fetch(`${BASE_URL}/api/agent/${blueprintId}/chat`, {
+        const response = await request(`/api/agent/${blueprintId}/chat`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
           body: JSON.stringify({
             prompt,
             model,
             resumeRunId,
-            activeFilePath,
+            activeFilePath: activeFilePath ?? undefined,
             previewErrors: runtimeError ? [runtimeError] : undefined,
           }),
           signal: controller.signal,
         });
 
-        if (!response.ok || !response.body) {
-          const rawErr = await response.text().catch(() => '');
-          let parsedMessage: string | undefined;
-          if (rawErr) {
-            try {
-              const parsed = JSON.parse(rawErr) as { error?: string; message?: string };
-              parsedMessage = parsed.error || parsed.message;
-            } catch {
-              // Plain-text error response
-            }
-          }
-          throw new Error(parsedMessage || rawErr || `Agent request failed (${response.status})`);
-        }
+        if (!response.ok || !response.body) throw await refusalOf(response);
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -675,7 +538,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (controller.signal.aborted) {
             break;
           }
-          const { done, value } = await reader.read();
+          const { done, value } = await readOn(reader);
           if (done) {
             break;
           }
@@ -712,7 +575,7 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (err: any) {
         if (!controller.signal.aborted) {
           try { if (!gotDone && activeRunRef.current) await recover(); else throw err; }
-          catch (recoveryError) { callbacks?.onError?.(recoveryError instanceof Error ? recoveryError.message : 'Failed to recover run'); }
+          catch (recoveryError) { callbacks?.onError?.(messageOf(recoveryError)); }
         }
       } finally {
         activeRunRef.current = null;
@@ -727,68 +590,35 @@ export const VFSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!jobs || (resumeRunId && !resumeRunId.startsWith('job:'))) loadVFS(blueprintId).catch(() => {});
       }
     },
-    [stageFileDiff, isAgentExecuting, activeFilePath, runtimeError, loadVFS, cancelAgentStream, jobs]
+    [stageChanges, isAgentExecuting, activeFilePath, runtimeError, loadVFS, cancelAgentStream, jobs]
   );
-
-  const enhanceUi = useCallback(async (blueprintId: string): Promise<Record<string, string>> => {
-    if (agentLockRef.current || isAgentExecuting) throw new Error('Another agent request is already running');
-    setIsEnhancingUi(true);
-    try {
-      if (jobs) {
-        let failure: string | undefined;
-        await streamAgentPrompt(blueprintId, 'Improve the interface hierarchy, spacing, accessibility and responsive behavior. Preserve the application identity and working features. Inspect the actual files, validate the changes, and stage them for review.', 'pipeline', {onError:message=>{failure=message;}});
-        if (failure) throw new Error(failure);
-        return {};
-      }
-      const res = await axios.post(
-        `${BASE_URL}/api/blueprints/${blueprintId}/enhance-ui`,
-        {},
-        { headers: getAuthHeaders() }
-      );
-      const data = res.data?.data;
-      if (data && data.files) {
-        syncFilesState(data.files);
-        return data.fileTree || {};
-      }
-      return {};
-    } catch (err) {
-      console.error('[VFSContext] Failed to enhance UI', err);
-      throw err;
-    } finally {
-      setIsEnhancingUi(false);
-    }
-  }, [syncFilesState, jobs, streamAgentPrompt, isAgentExecuting]);
 
   return (
     <VFSContext.Provider
       value={{
         files,
-        committedFiles: files,
         previewFiles,
         pendingDiff,
-        pendingDiffs,
         stagedDiffs,
         fileList,
         activeFile,
         activeFilePath,
         activeFileLine,
         runtimeError,
+        previewRan,
         setRuntimeError: setRuntimeErrorSafe,
         clearRuntimeError,
         setActiveFile: handleSetActiveFile,
         setActiveFileAndLine,
         updateFile,
-        stageDiff,
-        stageFileDiff,
+        stageChanges,
         acceptDiff,
         acceptAllDiffs,
         rejectDiff,
         clearAllDiffs,
         initVFS,
         loadVFS,
-        enhanceUi,
         isLoadingVFS,
-        isEnhancingUi,
         streamAgentPrompt,
         cancelAgentStream,
         isAgentExecuting,

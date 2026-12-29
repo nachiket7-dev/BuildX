@@ -1,9 +1,23 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+/**
+ * The app preview runs in a frame without an origin of its own, and may only load these files with
+ * this header. Vercel sends it for every file.
+ */
+const previewRuntimeAccess = (): Plugin => {
+  const allow = ({ middlewares }: { middlewares: Connect.Server }) => {
+    middlewares.use('/preview-runtime', (_req, res, next) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      next();
+    });
+  };
+  return { name: 'preview-runtime-access', configureServer: allow, configurePreviewServer: allow };
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), previewRuntimeAccess()],
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),

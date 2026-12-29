@@ -5,10 +5,12 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import blueprintRouter from './routes/blueprint';
 import authRouter from './routes/auth';
+import accountRouter from './routes/account';
 import agentRouter from './routes/agent';
 import jobsRouter from './routes/jobs';
 import vfsRouter from './routes/vfs';
 import { checkDatabaseHealth } from './lib/db';
+import { readBody } from './lib/requestBody';
 
 const app = express();
 
@@ -47,7 +49,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (req.path !== '/health') {
     const startedAt = Date.now();
     res.on('finish', () => {
-      console.log(`[HTTP] ${requestId} ${req.method} ${req.originalUrl} ${res.statusCode} ${Date.now() - startedAt}ms`);
+      // Without the query: that of a preview link is a key.
+      console.log(`[HTTP] ${requestId} ${req.method} ${req.originalUrl.split('?')[0]} ${res.statusCode} ${Date.now() - startedAt}ms`);
     });
   }
   next();
@@ -74,12 +77,17 @@ const limiter = rateLimit({
 app.use(limiter);
 
 // ─── Body parsing ─────────────────────────────────────────
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// The files of a project can be large. Their routes read them once they know who is asking.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (/^\/api\/blueprints?\/[^/]+\/vfs\//.test(req.path)) next();
+  else readBody(req, res, next);
+});
 
 // ─── Health check ─────────────────────────────────────────
 app.get('/health', async (_req: Request, res: Response) => {
   const db = await checkDatabaseHealth();
+  // Everybody can open this page, and the reason can name the address of the database.
+  if (!db.ok) console.error('[Health] The database does not answer:', db.error);
   res.status(db.ok ? 200 : 503).json({
     status: !db.ok ? (db.mode === 'unconfigured' ? 'misconfigured' : 'degraded') : db.mode === 'postgresql' ? 'ok' : 'degraded',
     timestamp: new Date().toISOString(),
@@ -87,7 +95,7 @@ app.get('/health', async (_req: Request, res: Response) => {
     database: {
       mode: db.mode,
       ok: db.ok && db.mode === 'postgresql',
-      error: db.error,
+      error: process.env.NODE_ENV === 'production' ? null : db.error,
       fallbackAllowed: db.fallbackAllowed,
     },
   });
@@ -95,6 +103,7 @@ app.get('/health', async (_req: Request, res: Response) => {
 
 // ─── Routes ───────────────────────────────────────────────
 app.use('/api/auth', authRouter);
+app.use('/api/account', accountRouter);
 app.use('/api/agent', agentRouter);
 app.use('/api/agent', jobsRouter);
 app.use('/api/blueprints', vfsRouter);
@@ -108,15 +117,15 @@ app.use((_req: Request, res: Response) => {
 
 // ─── Global error handler ─────────────────────────────────
 // Must have 4 params to be treated as error handler by Express
-app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
   console.error('[Error]', err.message);
-  const status = (err as NodeJS.ErrnoException & { status?: number }).status ?? 500;
-  res.status(status).json({
-    error:
-      process.env.NODE_ENV === 'production'
-        ? 'Internal server error'
-        : err.message,
-  });
+  const status = err.status ?? 500;
+  const error = status === 413
+    ? 'This is more than the server can take at once.'
+    : status < 500
+      ? 'The server could not read this request.'
+      : 'Something went wrong on the server. Try again in a moment.';
+  res.status(status).json({ error });
 });
 
 export default app;

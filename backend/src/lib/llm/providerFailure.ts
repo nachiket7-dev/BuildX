@@ -1,14 +1,25 @@
 /** Provider outages may be retried; invalid requests and configuration errors may not. */
 export function providerStatus(error: unknown): number {
- const value=error as {status?:unknown;statusCode?:unknown};
- return Number(value?.status ?? value?.statusCode ?? 0);
+ const value=error as {status?:unknown;statusCode?:unknown;code?:unknown};
+ // An answer that breaks off while it comes in only has the code.
+ return Number(value?.status ?? value?.statusCode ?? (typeof value?.code==='number' ? value.code : 0));
+}
+
+const UNITS:Record<string,number>={h:3_600_000,m:60_000,s:1_000,ms:1};
+
+/** Times as Google and Groq write them in their messages: "retry in 13h44m5.6s", "try again in 930ms". */
+function retryTimeIn(message:string): number | null {
+ const time=/(?:try again|retry) (?:in|after)\s+((?:\d+(?:\.\d+)?(?:ms|h|m|s))+|\d+(?:\.\d+)?)/i.exec(message)?.[1];
+ if(!time)return null;
+ const parts=[...time.matchAll(/(\d+(?:\.\d+)?)(ms|h|m|s)?/gi)];
+ return Math.ceil(parts.reduce((sum,[,amount,unit])=>sum+Number(amount)*UNITS[(unit||'s').toLowerCase()],0));
 }
 
 export function retryAfterMs(error: unknown): number | null {
- const value=error as {headers?:Headers|Record<string,string>;response?:{headers?:Headers|Record<string,string>}};
+ const value=error as {message?:string;headers?:Headers|Record<string,string>;response?:{headers?:Headers|Record<string,string>}};
  const headers=value?.headers ?? value?.response?.headers;
  const raw=headers instanceof Headers ? headers.get('retry-after') : headers?.['retry-after'];
- if(!raw)return null;
+ if(!raw)return retryTimeIn(String(value?.message??''));
  const seconds=Number(raw);
  if(Number.isFinite(seconds)&&seconds>=0)return Math.ceil(seconds*1000);
  const date=Date.parse(raw);

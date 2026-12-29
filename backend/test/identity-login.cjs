@@ -1,50 +1,84 @@
-// Real NextAuth HTTP login/cookie/session flow with a synthetic Credentials provider.
-// This does not verify an external OAuth or Clerk tenant.
-const assert=require('node:assert/strict');
-const Module=require('node:module');
-const ts=require('typescript');
-const express=require('express');
-const NextAuth=require('../sandbox/node_modules/next-auth').default;
-const Credentials=require('../sandbox/node_modules/next-auth/providers/credentials').default;
-const jwt=require('../sandbox/node_modules/next-auth/jwt');
-const fixture=structuredClone(require('./fixtures/blueprint.json'));
-fixture.architecture.auth='NextAuth';
-const source=require('../dist/lib/scaffoldRuntime').generatedAuth(fixture);
-const mod=new Module(__filename,module);mod.filename=__filename;mod.paths=module.paths;
-const original=mod.require.bind(mod);mod.require=key=>key==='next-auth/jwt'?jwt:original(key);
-mod._compile(ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText,__filename);
-process.env.NEXTAUTH_SECRET='local-login-rehearsal-secret-not-a-real-account';
-let authorized=0,server,base;
-const app=express();app.use(express.urlencoded({extended:false}));app.use(express.json());
-app.use('/api/auth',(req,res,next)=>{
- req.query={...req.query,nextauth:req.path.split('/').filter(Boolean)};
- req.cookies=Object.fromEntries((req.headers.cookie||'').split(';').filter(Boolean).map(part=>{const at=part.indexOf('=');return [part.slice(0,at).trim(),decodeURIComponent(part.slice(at+1))];}));
- const handler=NextAuth({secret:process.env.NEXTAUTH_SECRET,session:{strategy:'jwt'},providers:[Credentials({credentials:{email:{type:'email'},password:{type:'password'}},authorize:async credentials=>{
-  authorized++;return credentials?.email==='qa@example.test'&&credentials?.password==='Synthetic-login-123'?{id:'synthetic-user',name:'QA',email:'qa@example.test'}:null;
- }})]});
- Promise.resolve(handler(req,res)).catch(next);
-});
-app.get('/protected',async(req,res)=>{try{res.json({user:await mod.exports.authenticate(req.headers.authorization)});}catch{res.status(401).json({error:'Unauthorized'});}});
-(async()=>{
- server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));base='http://127.0.0.1:'+server.address().port;process.env.NEXTAUTH_URL=base;
- const jar=new Map();
- const request=async(path,body)=>{
-  const response=await fetch(base+path,{method:body?'POST':'GET',redirect:'manual',headers:{Cookie:[...jar].map(([k,v])=>k+'='+v).join('; '),...(body?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:body?new URLSearchParams(body):undefined});
-  for(const value of response.headers.getSetCookie()){const pair=value.split(';')[0],at=pair.indexOf('=');if(pair.slice(at+1))jar.set(pair.slice(0,at),pair.slice(at+1));else jar.delete(pair.slice(0,at));}
-  return response;
- };
- assert.deepEqual(await(await request('/api/auth/session')).json(),{});
- const csrf=await(await request('/api/auth/csrf')).json();assert.ok(csrf.csrfToken);
- await request('/api/auth/callback/credentials',{csrfToken:'wrong',email:'qa@example.test',password:'Synthetic-login-123',json:'true'});
- assert.equal(authorized,0,'Bad CSRF must not invoke authorize');
- const failed=await(await request('/api/auth/callback/credentials',{csrfToken:csrf.csrfToken,email:'qa@example.test',password:'wrong',json:'true'})).json();assert.match(failed.url,/CredentialsSignin/);
- assert.deepEqual(await(await request('/api/auth/session')).json(),{});
- const success=await request('/api/auth/callback/credentials',{csrfToken:csrf.csrfToken,email:'qa@example.test',password:'Synthetic-login-123',json:'true'});assert.equal(success.status,200);
- const session=await(await request('/api/auth/session')).json();assert.equal(session.user.email,'qa@example.test');
- const token=decodeURIComponent(jar.get('next-auth.session-token'));assert.ok(token && token!=='undefined');
- assert.equal((await fetch(base+'/protected')).status,401);
- const protectedResponse=await fetch(base+'/protected',{headers:{Authorization:'Bearer '+token}});assert.equal(protectedResponse.status,200);assert.equal((await protectedResponse.json()).user,'synthetic-user');
- const signoutCsrf=await(await request('/api/auth/csrf')).json();await request('/api/auth/signout',{csrfToken:signoutCsrf.csrfToken,json:'true'});
- assert.deepEqual(await(await request('/api/auth/session')).json(),{});assert.equal(jar.has('next-auth.session-token'),false);
- console.log('PASS: real NextAuth HTTP CSRF rejection, bad credentials, successful login, encrypted cookie/session, generated API bearer verifier and logout');
-})().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}});
+// Signs in to a generated NextAuth app over HTTP: its own route file, its own server and the real NextAuth.
+// This does not verify an external OAuth provider or a Clerk tenant.
+const assert = require('node:assert/strict');
+const express = require('express');
+const {starterFiles} = require('../dist/lib/codegen/foundation');
+const {coerceBlueprintInput} = require('../dist/lib/normalizeBlueprint');
+const {appLoader, sandbox} = require('./generated-files.cjs');
+
+const fixture = structuredClone(require('./fixtures/blueprint.json'));
+Object.assign(fixture.architecture, {frontend: 'Next.js', auth: 'NextAuth'});
+const files = starterFiles(coerceBlueprintInput(fixture));
+const NextAuth = sandbox('next-auth').default;
+process.env.NEXTAUTH_SECRET = 'local-login-rehearsal-secret-not-a-real-account';
+
+(async () => {
+  const website = express();
+  const server = website.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  process.env.NEXTAUTH_URL = base;
+  const load = appLoader(files, {'next-auth': {__esModule: true, default: options => options}});
+  const api = load('backend/src/app').default.listen(0, '127.0.0.1');
+  await new Promise(resolve => api.once('listening', resolve));
+  process.env.API_URL = 'http://127.0.0.1:' + api.address().port;
+  const {GET: options} = load('frontend/src/app/api/auth/[...nextauth]/route');
+
+  website.use(express.urlencoded({extended: false}));
+  website.use('/api/auth', (req, res, next) => {
+    req.query = {...req.query, nextauth: req.path.split('/').filter(Boolean)};
+    req.cookies = Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(part => {
+      const at = part.indexOf('=');
+      return [part.slice(0, at).trim(), decodeURIComponent(part.slice(at + 1))];
+    }));
+    Promise.resolve(NextAuth(options)(req, res)).catch(next);
+  });
+
+  const jar = new Map();
+  const request = async (path, body) => {
+    const response = await fetch(base + path, {
+      method: body ? 'POST' : 'GET', redirect: 'manual',
+      headers: {Cookie: [...jar].map(pair => pair.join('=')).join('; '), ...(body ? {'Content-Type': 'application/x-www-form-urlencoded'} : {})},
+      body: body && new URLSearchParams(body),
+    });
+    for (const value of response.headers.getSetCookie()) {
+      const [name, ...text] = value.split(';')[0].split('=');
+      if (text.join('=')) jar.set(name, text.join('=')); else jar.delete(name);
+    }
+    return response.json().catch(() => null);
+  };
+  const enter = async (account, csrfToken) => {
+    const answer = await request('/api/auth/callback/credentials', {csrfToken: csrfToken ?? (await request('/api/auth/csrf')).csrfToken, json: 'true', ...account});
+    return new URL(answer.url).searchParams.get('error');
+  };
+  const signedIn = async () => (await request('/api/auth/session')).user?.email ?? null;
+  const add = authorization => fetch(process.env.API_URL + '/api/items', {
+    method: 'POST', headers: {'Content-Type': 'application/json', ...(authorization ? {Authorization: authorization} : {})}, body: JSON.stringify({title: 'Water the plants'}),
+  });
+
+  try {
+    const ada = {email: 'ada@example.test', password: 'Synthetic-login-123'};
+    await enter({...ada, isNew: 'true'}, 'wrong');
+    assert.equal(await enter(ada), 'This email and password do not fit together.', 'A request without a valid CSRF token must not create an account');
+    assert.equal(await signedIn(), null);
+    assert.equal(await enter({...ada, isNew: 'true'}), null);
+    assert.equal(await signedIn(), 'ada@example.test');
+
+    const token = decodeURIComponent(jar.get('next-auth.session-token'));
+    assert.equal((await add()).status, 401);
+    assert.equal((await add('Bearer ' + token.slice(0, -5) + 'wrong')).status, 401);
+    const made = await add('Bearer ' + token);
+    assert.deepEqual([made.status, (await made.json()).title], [201, 'Water the plants']);
+
+    await request('/api/auth/signout', {csrfToken: (await request('/api/auth/csrf')).csrfToken, json: 'true'});
+    assert.deepEqual([await signedIn(), jar.has('next-auth.session-token')], [null, false]);
+    assert.equal(await enter({...ada, password: 'Another-login-123'}), 'This email and password do not fit together.');
+    assert.equal(await enter({...ada, isNew: 'true'}), 'There is already an account with this email.');
+    assert.equal(await enter(ada), null);
+    assert.equal(await signedIn(), 'ada@example.test');
+    console.log('PASS: CSRF rejection, new account, wrong password, login, encrypted session accepted by the generated server, and logout');
+  } finally {
+    for (const running of [server, api]) running.closeAllConnections();
+    await Promise.all([server, api].map(running => new Promise(resolve => running.close(resolve))));
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

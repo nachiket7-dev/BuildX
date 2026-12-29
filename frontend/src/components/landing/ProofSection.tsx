@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 import { useReducedMotion } from "framer-motion";
-import { ArrowUpRight, Database, GitBranch, Layers } from "../ui/icons";
+import { Database, GitBranch, Layers } from "../ui/icons";
 import { Link } from "react-router-dom";
 import { Constellation } from "../constellation/Constellation";
 
@@ -85,9 +85,6 @@ export function ProofSection() {
       <div className="landing-container">
         <div className="section-intro section-intro--row">
           <div>
-            <p className="eyebrow">
-              03 / DIFFERENT IDEAS. CONNECTED FOUNDATIONS.
-            </p>
             <h2>
               See the architecture
               <br />
@@ -95,7 +92,7 @@ export function ProofSection() {
             </h2>
           </div>
           <Link className="landing-text-link" to="/gallery">
-            Explore the gallery <ArrowUpRight size={16} />
+            Explore the gallery
           </Link>
         </div>
         <div className="example-grid">
@@ -130,14 +127,14 @@ export function ProofSection() {
                 </div>
               </div>
               <div className="example-copy">
-                <small>ILLUSTRATIVE BLUEPRINT</small>
+                <small>Example</small>
                 <h3>{example.title}</h3>
                 <p>{example.text}</p>
                 <Link
                   to={`/create?idea=${encodeURIComponent(example.idea)}`}
                   className="example-use-link"
                 >
-                  Use as Studio template <ArrowUpRight size={13} />
+                  Use as Studio template
                 </Link>
               </div>
             </article>

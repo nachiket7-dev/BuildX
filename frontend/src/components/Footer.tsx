@@ -1,3 +1,4 @@
+import { AccountLink } from "./AccountLink";
 import { Logo } from "./Logo";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Github } from "./ui/icons";
@@ -7,7 +8,6 @@ export function Footer() {
     <footer className="landing-footer">
       <div className="landing-container">
         <div className="footer-cta">
-          <p className="eyebrow">FROM YOUR FIRST IDEA TO YOUR NEXT BUILD</p>
           <h2>
             Your next idea.
             <br />
@@ -17,7 +17,7 @@ export function Footer() {
             to="/create"
             className="ui-button ui-button--primary ui-button--lg"
           >
-            Launch Studio <ArrowUpRight size={18} />
+            Launch Studio
           </Link>
         </div>
         <div className="footer-bottom">
@@ -26,8 +26,7 @@ export function Footer() {
               <Logo />
             </Link>
             <p>
-              From initial product intent to relational schema, APIs, interactive
-              wireframes, and live code in Cortex IDE.
+              From an idea to a plan, a database, an API and a working app.
             </p>
             <span>© {new Date().getFullYear()} BuildX</span>
           </div>
@@ -37,15 +36,15 @@ export function Footer() {
               <nav aria-label="Footer platform navigation">
                 <a href="#features">Product capabilities</a>
                 <a href="#how-it-works">Workflow</a>
-                <Link to="/gallery">Community Gallery</Link>
+                <Link to="/gallery">Gallery</Link>
               </nav>
             </div>
             <div>
               <strong>Build</strong>
               <nav aria-label="Footer studio navigation">
-                <Link to="/create">Architecture Studio</Link>
-                <Link to="/agent">Cortex Workspace</Link>
-                <Link to="/login">Sign in</Link>
+                <Link to="/create">Studio</Link>
+                <Link to="/agent">Workspace</Link>
+                <AccountLink />
               </nav>
             </div>
             <div>
@@ -65,6 +64,7 @@ export function Footer() {
                 >
                   <Github size={14} /> GitHub
                 </a>
+                <Link to="/privacy">Privacy</Link>
               </nav>
             </div>
           </div>

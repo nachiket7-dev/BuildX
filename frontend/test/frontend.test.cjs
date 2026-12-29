@@ -1,25 +1,9 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const ts = require("typescript");
 const React = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-// Compile the small units under test; no bundler, browser, or provider service required.
-for (const extension of [".ts", ".tsx"])
-  require.extensions[extension] = (module, filename) => {
-    const output = ts.transpileModule(
-      fs.readFileSync(filename, "utf8").replaceAll("import.meta.env", "({})"),
-      {
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          jsx: ts.JsxEmit.ReactJSX,
-          target: ts.ScriptTarget.ES2022,
-          esModuleInterop: true,
-        },
-      },
-    ).outputText;
-    module._compile(output, filename);
-  };
+require("./compile.cjs");
 const { FileSaveQueue } = require("../src/lib/fileSaveQueue.ts");
 const { ProductDemo } = require("../src/components/landing/ProductDemo.tsx");
 const { Input } = require("../src/components/ui/Input.tsx");
@@ -72,7 +56,7 @@ test("guided demo exposes playback and inspection without a live composer", () =
   const markup = renderToStaticMarkup(React.createElement(ProductDemo));
   assert.match(markup, /<figure[^>]+aria-label=/);
   assert.match(markup, /Linkspace/);
-  assert.match(markup, /Simulated outputs/);
+  assert.match(markup, /The results and the timing are made up/);
   assert.match(markup, /Replay product demo/);
   assert.match(markup, /Demo generation stages/);
   assert.doesNotMatch(markup, /<(?:input|textarea|iframe|form)\b/);
@@ -131,7 +115,7 @@ test("rapid edits coalesce to the latest content", async () => {
   queue.schedule("App.tsx", "latest");
   await queue.flushAll();
   assert.deepEqual(writes, [["App.tsx", "latest"]]);
-  assert.equal(queue.hasUnsaved(), false);
+  assert.deepEqual(queue.unsaved(), {});
 });
 test("writes to a file remain ordered while the first request is delayed", async () => {
   const writes = [];
@@ -156,7 +140,7 @@ test("writes to a file remain ordered while the first request is delayed", async
   release();
   await pending;
   assert.deepEqual(writes, ["first", "latest"]);
-  assert.equal(queue.hasUnsaved(), false);
+  assert.deepEqual(queue.unsaved(), {});
 });
 test("failed saves stay dirty and retry preserves the latest edit", async () => {
   let fail = true;
@@ -172,7 +156,7 @@ test("failed saves stay dirty and retry preserves the latest edit", async () => 
   );
   queue.schedule("App.tsx", "keep me");
   await queue.flushAll();
-  assert.equal(queue.hasUnsaved(), true);
+  assert.deepEqual(queue.unsaved(), { "App.tsx": "keep me" });
   assert.equal(states.at(-1), "error");
   fail = false;
   await queue.flushAll();
@@ -359,29 +343,6 @@ test('owned terminal history acknowledges an interrupted POST by request key, wi
  client.acknowledge('workspace:test','00000000-0000-4000-8000-000000000001',pending.key);
  assert.equal(client.pending('workspace:test'),null);
 });
-test('live preview engine resolves Next.js entries, themes, aliases, JSON imports and CSS', () => {
-  const {
-    normalizePreviewFiles,
-    resolveEntryFile,
-    detectPreviewLightTheme,
-    buildLivePreviewSrcDoc,
-  } = require('../src/components/preview/BuildXLiveEngine.tsx');
-  const darkFiles = normalizePreviewFiles({
-    'frontend/src/app/page.tsx': "import '../app/globals.css';\nimport meta from '@/data/meta.json';\nexport default function Home() { return <div className='bg-slate-900 text-white'>{meta.title}</div>; }",
-    'frontend/src/app/globals.css': 'body { color: #f8fafc; }',
-    'frontend/src/data/meta.json': '{"title":"BuildX Live"}',
-  });
-  assert.equal(resolveEntryFile(darkFiles), 'src/app/page.tsx');
-  assert.equal(detectPreviewLightTheme(darkFiles), false);
-  const lightFiles = normalizePreviewFiles({
-    'frontend/src/App.tsx': "export default function App() { return <div className='bg-white text-slate-900'>Hi</div>; }",
-  });
-  assert.equal(detectPreviewLightTheme(lightFiles), true);
-
-  const srcDoc = buildLivePreviewSrcDoc(darkFiles, 'Test App', false, false);
-  assert.match(srcDoc, /body \{ color: #f8fafc; \}/);
-  assert.match(srcDoc, /BuildX Live/);
-});
 test('readSSEStream preserves event names, CRLF framing and multi-line data across chunks', async () => {
   const { readSSEStream } = require('../src/lib/api.ts');
   const chunks = [
@@ -420,9 +381,7 @@ test('ModelSelectorPill renders active model, configured indicator, and compact 
     );
     assert.match(fullMarkup, /model-selector-pill/);
     assert.match(fullMarkup, /aria-label="Select AI model \(current: Auto\)"/);
-    assert.match(fullMarkup, /Auto/);
-    assert.match(fullMarkup, /Task routing/);
-    assert.match(fullMarkup, /data-configured="pending"/);
+    assert.match(fullMarkup, /AI model<\/span><span[^>]*>Auto</);
 
     globalThis.localStorage.setItem('buildx_selected_model', 'gemma-4-31b-it');
     const compactMarkup = renderToStaticMarkup(
@@ -491,23 +450,16 @@ test('Sidebar separates menu trigger from row button and GalleryPage uses Dropdo
     screensCount: 2,
     isPublic: true,
   };
-  queryClient.setQueryData(['blueprints', 'list', 'mine', 'user-1'], [sampleProject]);
-  queryClient.setQueryData(['blueprints', 'list', 'public', 'public'], [sampleProject]);
+  const list = { pages: [{ items: [sampleProject], more: false }], pageParams: [0] };
+  queryClient.setQueryData(['blueprints', 'list', 'mine', 'user-1'], list);
+  queryClient.setQueryData(['blueprints', 'list', 'public', 'public'], list);
 
   const fakeAuth = {
     user: { id: 'user-1', name: 'Test User', email: 'test@example.com' },
     token: 'tok',
-    isLoading: false,
+    authReady: true,
     sessionError: null,
     retrySession: () => {},
-    authReady: true,
-    login: async () => {},
-    signup: async () => {},
-    loginWithGithub: async () => {},
-    linkGithub: async () => {},
-    logout: () => {},
-    error: null,
-    clearError: () => {},
   };
 
   const prevWindow = globalThis.window;
@@ -571,17 +523,16 @@ test('Sidebar separates menu trigger from row button and GalleryPage uses Dropdo
 
   const tokensCss = fs.readFileSync(path.resolve(__dirname, '../src/design-tokens.css'), 'utf8');
   const studioCss = fs.readFileSync(path.resolve(__dirname, '../src/studio.css'), 'utf8');
-  const productCss = fs.readFileSync(path.resolve(__dirname, '../src/product.css'), 'utf8');
+  const workspaceCss = fs.readFileSync(path.resolve(__dirname, '../src/agent-workspace.css'), 'utf8');
   assert.match(tokensCss, /--color-text-3:\s*#9494A3/i);
   assert.doesNotMatch(studioCss, /width:\s*108%/);
-  assert.match(productCss, /\.workspace-diff-actions kbd[\s\S]*display:\s*inline-block/);
+  assert.match(workspaceCss, /\.workspace-diff-actions kbd\s*\{/);
 });
 
-test('UI audit fixes: primitives, error states, routes, synthesizer, and CSS tokens stay intact', () => {
+test('UI audit fixes: primitives, error states, routes, and CSS tokens stay intact', () => {
   const path = require('node:path');
   const { Avatar, AvatarGroup } = require('../src/components/ui/Avatar.tsx');
   const { ErrorBanner } = require('../src/components/ErrorBanner.tsx');
-  const { SchemaUISynthesizer } = require('../src/components/preview/SchemaUISynthesizer.tsx');
 
   const textareaMarkup = renderToStaticMarkup(
     React.createElement(Textarea, { 'aria-label': 'Project notes' }),
@@ -614,52 +565,6 @@ test('UI audit fixes: primitives, error states, routes, synthesizer, and CSS tok
   assert.match(errorMarkup, /aria-label="Dismiss error"/);
   assert.match(errorMarkup, /Retry/);
 
-  const sampleBlueprint = {
-    appName: 'LedgerFlow',
-    schema: [
-      {
-        table: 'invoices',
-        columns: [
-          { name: 'id', type: 'uuid' },
-          { name: 'title', type: 'text' },
-          { name: 'is_paid', type: 'boolean' },
-          { name: 'status', type: 'text' },
-        ],
-      },
-    ],
-    screens: [
-      { name: 'New Invoice', components: 'Form for invoices' },
-      { name: 'Invoice Details', components: 'Inspector detail' },
-      { name: 'Sign In', components: 'Auth login' },
-    ],
-  };
-  const formMarkup = renderToStaticMarkup(
-    React.createElement(SchemaUISynthesizer, {
-      blueprint: sampleBlueprint,
-      activeScreenId: 'New Invoice',
-    }),
-  );
-  assert.match(formMarkup, /role="switch"/);
-  assert.match(formMarkup, /Interactive schema preview/);
-  assert.match(formMarkup, /<button[^>]*type="button"[^>]*>Save<\/button>/);
-
-  const detailMarkup = renderToStaticMarkup(
-    React.createElement(SchemaUISynthesizer, {
-      blueprint: sampleBlueprint,
-      activeScreenId: 'Invoice Details',
-    }),
-  );
-  assert.match(detailMarkup, /bg-surface-1/);
-  assert.doesNotMatch(detailMarkup, /bg-\[#0c0c10\]/);
-
-  const authMarkup = renderToStaticMarkup(
-    React.createElement(SchemaUISynthesizer, {
-      blueprint: sampleBlueprint,
-      activeScreenId: 'Sign In',
-    }),
-  );
-  assert.match(authMarkup, /<button[^>]*type="button"[^>]*>Sign up<\/button>/);
-
   const srcDir = path.resolve(__dirname, '../src');
   const indexCss = fs.readFileSync(path.join(srcDir, 'index.css'), 'utf8');
   const appPanelsCss = fs.readFileSync(path.join(srcDir, 'app-panels.css'), 'utf8');
@@ -671,7 +576,8 @@ test('UI audit fixes: primitives, error states, routes, synthesizer, and CSS tok
 
   assert.doesNotMatch(indexCss, /\.cm-merge-[ab]\s*[{.,#[]/);
   assert.doesNotMatch(agentPageSrc, /\.cm-merge-[ab]/);
-  assert.match(indexCss, /\.cm-insertedLine\b/);
+  for (const part of ['cm-changedLine', 'cm-changedText', 'cm-deletedChunk', 'cm-deletedText'])
+    assert.match(indexCss, new RegExp(`\\.${part} \\{`), `${part} has a color`);
   assert.doesNotMatch(indexCss, /var\(--border\)/);
   assert.match(appPanelsCss, /\.method-get\b/);
   assert.match(appPanelsCss, /\.method-post\b/);
@@ -774,7 +680,7 @@ test('UI elevation upgrades: interactive tabs, studio layers, streaming progress
   assert.match(toastSrc, /AnimatePresence/);
   assert.match(toastSrc, /toast__timer/);
   assert.match(agentPageSrc, /agent-starter-prompts/);
-  assert.match(agentPageSrc, /Select a file to inspect/);
+  assert.match(agentPageSrc, /No file is open/);
 });
 
 test('API flow Mermaid diagrams sanitize escaped newlines, semicolons, long routes, and fallback cleanly', () => {
@@ -819,7 +725,7 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   const { BorderBeam } = require('../src/components/ui/BorderBeam.tsx');
   const { TextShimmer } = require('../src/components/ui/TextShimmer.tsx');
   const { AnimatedBeam } = require('../src/components/ui/AnimatedBeam.tsx');
-  const { classifyColumnRole, deriveForeignKeys } = require('../src/lib/schemaRelations.ts');
+  const { classifyColumnRole, deriveForeignKeys, describeColumn } = require('../src/lib/schemaRelations.ts');
   const {
     SchemaPanel,
     ApiPanel,
@@ -831,8 +737,6 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   const { TabBar } = require('../src/components/TabBar.tsx');
   const { WorkspaceFileTree } = require('../src/components/WorkspaceFileTree.tsx');
   const { AuthContext } = require('../src/hooks/useAuth.ts');
-  const { VFSProvider } = require('../src/context/VFSContext.tsx');
-  const { LivePreview } = require('../src/components/LivePreview.tsx');
   const { AgentMessage, AgentRunStatus } = require('../src/components/AgentConversation.tsx');
 
   // 1. Obsidian Motion Primitives
@@ -870,6 +774,21 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   assert.deepEqual(rels, [
     { fromTable: 'projects', fromColumn: 'team_id', toTable: 'teams' },
   ]);
+
+  // A column in words: what a badge or a link says already is left out, everything else stays readable.
+  for (const [column, words] of [
+    [{ name: 'id', type: 'UUID PRIMARY KEY DEFAULT gen_random_uuid()', note: 'PK' }, ['UUID', 'default gen_random_uuid()']],
+    [{ name: 'user_id', type: 'UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE', note: 'FK' }, ['UUID', 'required']],
+    [{ name: 'total', type: 'DECIMAL(10, 2)', note: 'NOT NULL' }, ['DECIMAL(10, 2)', 'required']],
+    [{ name: 'email', type: 'VARCHAR(255) UNIQUE' }, ['VARCHAR(255)', '']],
+    [{ name: 'state', type: "TEXT DEFAULT 'open' CHECK (state IN ('open', 'done'))" }, ['TEXT', "default 'open', CHECK (state IN ('open', 'done'))"]],
+    [{ name: 'hash', type: 'TEXT', note: 'Never sent to the browser.' }, ['TEXT', 'Never sent to the browser.']],
+    [{ name: 'at', type: 'TIMESTAMP WITH TIME ZONE' }, ['TIMESTAMP WITH TIME ZONE', '']],
+    [{ name: 'tags', type: 'string[]' }, ['string[]', '']],
+  ]) {
+    const { type, facts } = describeColumn(column);
+    assert.deepEqual([type, facts.join(', ')], words, column.type);
+  }
 
   // 3. Blueprint Panels & Schema-Driven API Sandbox
   const bp = {
@@ -909,28 +828,27 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   assert.equal(mockUnauthorized.error, 'unauthorized');
 
   const schemaHtml = renderToStaticMarkup(React.createElement(SchemaPanel, { blueprint: bp }));
-  assert.match(schemaHtml, /Interactive ER/);
+  assert.match(schemaHtml, /aria-label="Schema view mode".*Tables.*Map.*SQL/);
   assert.match(schemaHtml, /bx-schema-badge--pk/);
   assert.match(schemaHtml, /bx-schema-badge--fk/);
-  assert.match(schemaHtml, /→ workspaces\.id/);
+  assert.match(schemaHtml, /points to workspaces/);
 
   const apiHtml = renderToStaticMarkup(React.createElement(ApiPanel, { blueprint: bp }));
-  assert.match(apiHtml, /Schema-aware sandbox/);
+  assert.match(apiHtml, /<h4>Answer<\/h4>[\s\S]*&quot;resource&quot;: &quot;tasks&quot;/, 'a sample answer is there without a click');
   assert.match(apiHtml, /api-method-pills/);
   assert.doesNotMatch(apiHtml, /<select\b/);
-  assert.match(apiHtml, /cURL \/ fetch/);
 
-  const uiHtml = renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp }));
+  const uiHtml = renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp, blueprintId: 'saved1' }));
   assert.match(uiHtml, /ui-mini-wireframe/);
-  assert.match(uiHtml, /Interactive preview/);
+  assert.match(uiHtml, /Try this screen/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp })), /Try this screen/, 'only a saved project has an app to show');
 
   const archHtml = renderToStaticMarkup(React.createElement(ArchPanel, { blueprint: bp }));
-  assert.match(archHtml, /architecture-layers--infra/);
-  assert.match(archHtml, /Topology Canvas/);
+  assert.match(archHtml, /<dt>Hosting<\/dt><dd>Fly\.io<\/dd>/);
+  assert.match(archHtml, /Path of a request.*Map/);
 
   const effortHtml = renderToStaticMarkup(React.createElement(EffortPanel, { blueprint: bp }));
   assert.match(effortHtml, /effort-bar-track/);
-  assert.match(effortHtml, /effort-scope-counts/);
   assert.match(effortHtml, /PostgreSQL/);
   const pctMatches = [...effortHtml.matchAll(/<strong>(\d+)%<\/strong>/g)].map((m) => Number(m[1]));
   assert.equal(pctMatches.reduce((a, b) => a + b, 0), 100);
@@ -942,10 +860,9 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
       counts: { features: 1, schema: 2, api: 2, ui: 1 },
     }),
   );
-  assert.match(tabHtml, /blueprint-tab-schema/);
-  assert.match(tabHtml, /<svg/);
+  assert.match(tabHtml, /id="blueprint-tab-schema"[^>]*aria-selected="true"[^>]*>.*Database.*2/);
 
-  // 4. Cortex Workspace FileTree Telemetry, LivePreview Chrome, & Markdown Chat
+  // 4. Cortex Workspace FileTree Telemetry & Markdown Chat
   const treeHtml = renderToStaticMarkup(
     React.createElement(WorkspaceFileTree, {
       files: {
@@ -954,13 +871,14 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
       },
       activeFilePath: 'src/App.tsx',
       dirtyPaths: { 'src/api.ts': true },
-      stagedPaths: { 'src/App.tsx': true },
+      stagedPaths: { 'src/App.tsx': 'changed', 'src/new.ts': 'added', 'src/api.ts': 'deleted' },
       errorPath: 'src/App.tsx',
       onSelectFile: () => {},
     }),
   );
-  assert.match(treeHtml, /Staged Changes/);
-  assert.match(treeHtml, /aria-label="Staged diff"/);
+  assert.match(treeHtml, /Changes to review/);
+  for (const label of ['New file', 'Changed', 'Will be deleted'])
+    assert.match(treeHtml, new RegExp(`aria-label="${label}, waiting for review"`));
   assert.match(treeHtml, /aria-label="Runtime error"/);
   assert.match(treeHtml, /aria-label="Unsaved changes"/);
 
@@ -979,26 +897,6 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
     error: null,
     clearError: () => {},
   };
-
-  const previewHtml = renderToStaticMarkup(
-    React.createElement(
-      AuthContext.Provider,
-      { value: mockAuthValue },
-      React.createElement(
-        VFSProvider,
-        null,
-        React.createElement(LivePreview, {
-          files: { 'src/App.tsx': 'export default function App() { return <div>Hi</div>; }' },
-          appName: 'OrbitFlow',
-          blueprint: bp,
-        }),
-      ),
-    ),
-  );
-  assert.match(previewHtml, /Preview · (?:<\/?span[^>]*>|\s)*App Workspace/);
-  assert.doesNotMatch(previewHtml, /LEFT_SIDEBAR_DASHBOARD/);
-  assert.match(previewHtml, /Toggle preview console/);
-  assert.match(previewHtml, /Expand preview fullscreen/);
 
   const msgHtml = renderToStaticMarkup(
     React.createElement(AgentMessage, {
@@ -1023,8 +921,7 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
     }),
   );
   assert.match(statusHtml, /agent-stage-stepper/);
-  assert.match(statusHtml, /Patch/);
-  assert.match(statusHtml, /Verify/);
+  for (const step of ['Read', 'Plan', 'Write', 'Check']) assert.match(statusHtml, new RegExp(`<small>${step}</small>`));
 
   // 5. Verify Split IDE, Blueprint Context Drawer & React 18 safety in sources
   const srcRoot = path.resolve(__dirname, '../src');
@@ -1032,8 +929,8 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   assert.match(agentPageSrc, /from 'react-resizable-panels'/);
   assert.match(agentPageSrc, /value:\s*'split'/);
   assert.match(agentPageSrc, /buildx:open-palette/);
-  assert.match(agentPageSrc, /agent-status-bar--unified/);
-  assert.match(agentPageSrc, /bx-vaul-drawer/);
+  assert.match(agentPageSrc, /agent-status-bar/);
+  assert.match(fs.readFileSync(path.join(srcRoot, 'components/workspace/BlueprintDrawer.tsx'), 'utf8'), /bx-vaul-drawer/);
 
   const navSrc = fs.readFileSync(path.join(srcRoot, 'components/NavOverlay.tsx'), 'utf8');
   assert.match(navSrc, /from "vaul"/);
@@ -1129,127 +1026,357 @@ test('Material Icon Theme resolves files, named folders, and renders in Cortex I
   assert.match(paletteIconHtml, /\/material-icons\/vite\.svg/);
 
   const agentSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/AgentPage.tsx'), 'utf8');
-  assert.match(agentSrc, /<FileTypeIcon name=\{fileName\} size=\{13\} \/>/);
+  assert.match(agentSrc, /<FileTypeIcon name=\{tabPath\} size=\{14\} \/>/);
 });
 
-test('VFSContext and streaming hooks align on backend SSE payloads and JSON error messages', () => {
+test('useStreamBlueprint surfaces status events and reads the error messages the server sends', () => {
   const path = require('node:path');
-  const codegenSrc = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useCodeGeneration.ts'), 'utf8');
-  const vfsSrc = fs.readFileSync(path.resolve(__dirname, '../src/context/VFSContext.tsx'), 'utf8');
   const streamBpSrc = fs.readFileSync(path.resolve(__dirname, '../src/hooks/useStreamBlueprint.ts'), 'utf8');
-
-  // useCodeGeneration must handle actual engine SSE field names and avoid duplicate staging
-  assert.match(codegenSrc, /data\.author\s*\|\|\s*data\.label/);
-  assert.match(codegenSrc, /data\.modelUsed\s*\|\|\s*data\.model/);
-  assert.match(codegenSrc, /data\.step\s*\|\|\s*data\.content/);
-  assert.match(codegenSrc, /Array\.isArray\(data\.plan\)/);
-  assert.match(codegenSrc, /data\.status\s*\|\|/);
-  assert.match(codegenSrc, /stagedInStream\.has\(path\)/);
-  assert.match(codegenSrc, /data\.error\s*\|\|\s*data\.message/);
-
-  // VFSContext should extract JSON error details cleanly without leftover diagnostic logs
-  assert.doesNotMatch(vfsSrc, /\[VFSContext:DIAG\]/);
-  assert.match(vfsSrc, /parsedMessage\s*=\s*parsed\.error\s*\|\|\s*parsed\.message/);
-  assert.doesNotMatch(vfsSrc, /activeFileContent:/);
-
-  // useStreamBlueprint should surface status events and handle { error, message } error payloads
   assert.match(streamBpSrc, /data\.error\s*\|\|\s*data\.message/);
   assert.match(streamBpSrc, /case 'status':\s*\{/);
 });
 
-test('Live Preview Tier 1 & 2: tailwind config, mock API router, offline runtime, HMR, console & shims', async () => {
-  const vm = require('node:vm');
-  const path = require('node:path');
-  const {
-    extractTailwindExtend,
-    buildLivePreviewSrcDoc,
-    normalizePreviewFiles,
-  } = require('../src/components/preview/BuildXLiveEngine.tsx');
-  const {
-    buildMockDbSeed,
-    buildMockApiRouterScript,
-  } = require('../src/components/preview/previewMockRouter.ts');
-
-  // 1. extractTailwindExtend extracts custom theme.extend from tailwind.config.js
-  const extendJson = extractTailwindExtend({
-    'tailwind.config.js': `module.exports = { theme: { extend: { colors: { primary: '#ff5500' }, fontFamily: { display: ['Inter'] } } } }`,
-  });
-  const extendParsed = JSON.parse(extendJson);
-  assert.equal(extendParsed.colors.primary, '#ff5500');
-  assert.deepEqual(extendParsed.fontFamily.display, ['Inter']);
-
-  // 2. buildMockDbSeed + buildMockApiRouterScript CRUD round-trip
-  const blueprint = {
-    appName: 'CRM',
-    schema: [
-      {
-        name: 'users',
-        columns: [
-          { name: 'id', type: 'number' },
-          { name: 'name', type: 'string' },
-          { name: 'email', type: 'string' },
-        ],
-      },
-    ],
-    endpoints: [{ method: 'GET', path: '/api/users' }],
+/** Answers each request with the next reply (a Response, or an Error for a broken connection) and records it. */
+async function withServer(replies, run) {
+  const previous = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, sessionStorage: globalThis.sessionStorage };
+  const requests = [];
+  globalThis.localStorage = memoryStorage();
+  globalThis.sessionStorage = memoryStorage();
+  globalThis.fetch = async (url, init = {}) => {
+    requests.push(`${init.method ?? 'GET'} ${url}`);
+    const reply = replies.shift();
+    if (!reply) throw new Error(`Unexpected request: ${url}`);
+    if (reply instanceof Error) throw reply;
+    return reply;
   };
-  const seedScript = buildMockDbSeed(blueprint);
-  const routerScript = buildMockApiRouterScript(blueprint);
-
-  const postedMessages = [];
-  const sandbox = {
-    window: {
-      parent: { postMessage: (msg) => postedMessages.push(msg) },
-      fetch: async () => new Response('{}', { status: 200 }),
+  try {
+    return await run(requests);
+  } finally {
+    Object.assign(globalThis, previous);
+  }
+}
+const sse = (...events) =>
+  new Response(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+const offline = () => new TypeError('Failed to fetch');
+const UNREACHABLE = 'The server cannot be reached. Check your connection, then try again.';
+const recorder = () => {
+  const seen = [];
+  return {
+    seen,
+    handlers: {
+      onStarted: (id, elapsedMs) => seen.push(`started ${id}${elapsedMs ? ` ${elapsedMs}ms ago` : ''}`),
+      onEvent: (event, data) => seen.push(`${event} ${data.step ?? data.path ?? ''}`.trim()),
     },
-    Response,
-    Request,
-    Date,
-    JSON,
-    Object,
-    Array,
-    Math,
   };
-  sandbox.window.window = sandbox.window;
-  vm.createContext(sandbox);
-  vm.runInContext(seedScript, sandbox);
-  vm.runInContext(routerScript, sandbox);
+};
 
-  assert.ok(Array.isArray(sandbox.window.__BUILDX_MOCK_DB__.users));
-  assert.equal(sandbox.window.__BUILDX_MOCK_DB__.users.length, 6);
-
-  const getRes = await sandbox.window.fetch('/api/users');
-  assert.equal(getRes.status, 200);
-  const initialUsers = await getRes.json();
-  assert.equal(initialUsers.length, 6);
-
-  const postRes = await sandbox.window.fetch('/api/users', {
-    method: 'POST',
-    body: JSON.stringify({ name: 'Ada Lovelace', email: 'ada@example.com' }),
+test('code generation returns the result of a live run', async () => {
+  const { startGeneration } = require('../src/lib/codegenRun.ts');
+  const { seen, handlers } = recorder();
+  const result = { runId: 'r1', filesGenerated: 47 };
+  await withServer([sse(['run_started', { runId: 'r1' }], ['thinking', { step: 'Stage 1' }], ['codegen_done', result], ['done', {}])], async (requests) => {
+    assert.deepEqual(await startGeneration('p1', {}, new AbortController().signal, handlers, 0), result);
+    assert.deepEqual(requests, ['POST /api/blueprint/p1/codegen']);
   });
-  assert.equal(postRes.status, 201);
-  const created = await postRes.json();
-  assert.equal(created.name, 'Ada Lovelace');
+  assert.deepEqual(seen, ['started r1', 'thinking Stage 1']);
+});
 
-  const getAfterPost = await (await sandbox.window.fetch('/api/users')).json();
-  assert.equal(getAfterPost.length, 7);
-  assert.ok(postedMessages.some((m) => m.type === 'BUILDX_PREVIEW_CONSOLE' && m.entry.kind === 'net'));
-
-  // 3. buildLivePreviewSrcDoc includes HMR handler, console intercept, zod shim, offline runtime fallback
-  const files = normalizePreviewFiles({
-    'frontend/src/App.tsx': 'export default function App() { return <div>Hello</div>; }',
+test('a run that is over still tells what it left behind', async () => {
+  const { followGeneration } = require('../src/lib/codegenRun.ts');
+  const { seen, handlers } = recorder();
+  await withServer([Response.json({ status: 'failed', error: '3 of 8 files are finished.', events: [{ sequence: 7, event: 'codegen_files', data: { path: 'a.ts' } }] })], async () => {
+    await assert.rejects(followGeneration('p1', 'r1', new AbortController().signal, handlers, 0), /3 of 8 files are finished/);
   });
-  const srcDoc = buildLivePreviewSrcDoc(files, 'CRM', false, { blueprint, runtimeOrigin: 'http://localhost:5173' });
-  assert.match(srcDoc, /BUILDX_UPDATE_FILES/);
-  assert.match(srcDoc, /BUILDX_PREVIEW_CONSOLE/);
-  assert.match(srcDoc, /'zod':\s*zodShim/);
-  assert.match(srcDoc, /'recharts':\s*rechartsShim/);
-  assert.match(srcDoc, /http:\/\/localhost:5173\/preview-runtime\/react\.production\.min\.js/);
-  assert.match(srcDoc, /onerror="this\.onerror=null;this\.src='https:\/\/unpkg\.com\/react@18\.2\.0/);
+  assert.deepEqual(seen, ['codegen_files a.ts'], 'and it is not reported as started');
+});
 
-  // 4. VFSContext.tsx handles deletion tombstones
-  const vfsSrc = fs.readFileSync(path.resolve(__dirname, '../src/context/VFSContext.tsx'), 'utf8');
-  assert.match(vfsSrc, /if\s*\(incoming\s*===\s*''\)\s*\{\s*delete overlaid\[p\];/);
+test('a generation can go on or start over with the same model', async () => {
+  const { startGeneration } = require('../src/lib/codegenRun.ts');
+  const bodies = [];
+  await withServer([], async () => {
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body));
+      return sse(['run_started', { runId: 'r1' }], ['codegen_done', {}]);
+    };
+    for (const options of [{}, { model: 'flint-v1-free' }, { restart: true }]) {
+      await startGeneration('p1', options, new AbortController().signal, { onStarted: () => {}, onEvent: () => {} }, 0);
+    }
+  });
+  assert.deepEqual(bodies, [{}, { model: 'flint-v1-free' }, { restart: true }]);
+});
+
+test('the progress of a generation follows its events, file by file', () => {
+  const { NO_PROGRESS, withEvent, finishedParts, leftSomething, currentWork, atRest } = require('../src/lib/buildProgress.ts');
+  const part = (id, state = 'waiting') => ({ id, label: id.toUpperCase(), path: `${id}.tsx`, state });
+  const plan = (direct, ...parts) => withEvent(NO_PROGRESS, 'codegen_plan', { parts, files: 40, direct });
+  const states = (progress) => progress.parts.map(({ state }) => state);
+
+  let progress = plan(true, part('a', 'done'), part('b'), part('c'));
+  assert.deepEqual([progress.files, finishedParts(progress.parts), currentWork(progress.parts)], [40, 1, '']);
+  progress = withEvent(progress, 'codegen_pause', { seconds: 20 });
+  assert.ok(progress.pausedUntil > Date.now() + 19_000);
+  progress = withEvent(progress, 'codegen_part', { id: 'b', state: 'writing' });
+  assert.deepEqual([states(progress), progress.pausedUntil, currentWork(progress.parts)], [['done', 'writing', 'waiting'], 0, 'Working on B']);
+  progress = withEvent(progress, 'codegen_part', { id: 'c', state: 'fixing' });
+  assert.equal(currentWork(progress.parts), 'Working on B and C');
+  progress = withEvent(withEvent(progress, 'codegen_part', { id: 'b', state: 'done' }), 'codegen_part', { id: 'c', state: 'simple' });
+  assert.deepEqual([finishedParts(progress.parts), currentWork(progress.parts)], [3, 'Checking the whole app']);
+  assert.equal(withEvent(progress, 'pipeline_heartbeat', {}), progress, 'other events change nothing');
+  assert.equal(currentWork(['a', 'b', 'c', 'd', 'e'].map((id) => part(id, 'writing'))), 'Working on A, B and 3 more');
+
+  // What is there to go on from after a generation that ended early.
+  assert.deepEqual(states(atRest(plan(true, part('a', 'done'), part('b', 'fixing'), part('c', 'simple')))), ['done', 'waiting', 'simple']);
+  assert.equal(leftSomething(plan(true, part('a'))), true, 'the simple app is in the project');
+  assert.equal(leftSomething(plan(false, part('a'), part('b', 'simple'))), false);
+  assert.equal(leftSomething(plan(false, part('a', 'done'))), true);
+  assert.equal(leftSomething(NO_PROGRESS), false);
+});
+
+test('code generation follows its run when the connection drops, without repeating progress', async () => {
+  const { startGeneration } = require('../src/lib/codegenRun.ts');
+  const { seen, handlers } = recorder();
+  const event = (sequence, step) => ({ sequence, event: 'thinking', data: { step } });
+  await withServer([
+    sse(['run_started', { runId: 'r1' }]),
+    offline(),
+    new Response('Bad gateway', { status: 502 }),
+    Response.json({ status: 'running', elapsedMs: 5000, events: [event(1, 'one'), event(2, 'two')] }),
+    Response.json({ status: 'running', events: [event(3, 'three')] }),
+    Response.json({ status: 'completed', result: { stagedDiffs: {} } }),
+  ], async (requests) => {
+    assert.deepEqual(await startGeneration('p1', {}, new AbortController().signal, handlers, 0), { stagedDiffs: {} });
+    assert.deepEqual(requests.slice(1).map((request) => request.split('?')[1]), ['after=0', 'after=0', 'after=0', 'after=2', 'after=3']);
+  });
+  assert.deepEqual(seen, ['started r1', 'started r1 5000ms ago', 'thinking one', 'thinking two', 'thinking three']);
+});
+
+test('code generation always says how it failed, and whether the run is over', async () => {
+  const { startGeneration, followGeneration, stopGeneration, CONNECTION_LOST } = require('../src/lib/codegenRun.ts');
+  const { RunEnded } = require('../src/lib/followRun.ts');
+  const { handlers } = recorder();
+  const signal = new AbortController().signal;
+  const failure = (replies, action) => withServer(replies, () => action().then(() => assert.fail('should have failed'), (error) => error));
+  const start = (...replies) => failure(replies, () => startGeneration('p1', {}, signal, handlers, 0));
+  const follow = (...replies) => failure(replies, () => followGeneration('p1', 'r1', signal, handlers, 0));
+
+  // Nothing was started on the server.
+  assert.equal((await start(offline())).message, UNREACHABLE);
+  assert.equal((await start(Response.json({ error: 'Another run is active.' }, { status: 409 }))).message, 'Another run is active.');
+  assert.match((await start(sse(['codegen_start', {}]))).message, /^The connection closed before/);
+
+  // The run ended, so asking about it again is of no use.
+  const failed = await start(sse(['run_started', { runId: 'r1' }], ['error', { error: 'The AI gave up.' }], ['done', {}]));
+  assert.ok(failed instanceof RunEnded && !failed.stopped);
+  assert.equal(failed.message, 'The AI gave up.');
+  const stopped = await start(sse(['run_started', { runId: 'r1' }], ['error', { error: 'You stopped it.', cancelled: true }]));
+  assert.ok(stopped instanceof RunEnded && stopped.stopped);
+  assert.ok((await follow(Response.json({ status: 'cancelled' }))).stopped);
+  const restarted = await follow(Response.json({ status: 'interrupted' }));
+  assert.ok(restarted instanceof RunEnded);
+  assert.match(restarted.message, /server restarted/);
+  assert.ok((await follow(new Response('', { status: 404 }))) instanceof RunEnded);
+
+  // It may still be going: the page has to keep the run.
+  const signedOut = await follow(new Response('', { status: 401 }));
+  assert.ok(!(signedOut instanceof RunEnded));
+  assert.match(signedOut.message, /Sign in again/);
+  const lost = await follow(...Array.from({ length: 40 }, offline));
+  assert.ok(!(lost instanceof RunEnded));
+  assert.equal(lost.message, CONNECTION_LOST);
+
+  await withServer([new Response('{}', { status: 409 })], async (requests) => {
+    await stopGeneration('p1', 'r1');
+    assert.deepEqual(requests, ['POST /api/agent/p1/runs/r1/cancel']);
+  });
+  assert.match((await failure([new Response('', { status: 500 })], () => stopGeneration('p1', 'r1'))).message, /^Could not stop/);
+});
+
+test('a refinement is asked for once and followed to its end, however long it takes', async () => {
+  const { refineBlueprint, resumeRefinement } = require('../src/lib/refineRun.ts');
+  const signal = new AbortController().signal;
+  const refine = () => refineBlueprint({ blueprintId: 'p1', message: 'Add a list' }, signal, () => {}, 0);
+  const refined = { appName: 'Refined' };
+  await withServer([
+    Response.json({ runId: 'r1' }, { status: 202 }),
+    Response.json({ status: 'running' }),
+    offline(),
+    new Response('Bad gateway', { status: 502 }),
+    Response.json({ status: 'completed', data: refined }),
+  ], async (requests) => {
+    assert.deepEqual(await refine(), refined);
+    assert.equal(requests[0], 'POST /api/blueprint/refine');
+    assert.match(requests[1], /^GET \/api\/blueprint\/refine\/[\da-f-]{36}$/);
+    assert.deepEqual(requests.slice(2), Array(3).fill(requests[1]));
+    assert.equal(resumeRefinement('p1', signal, () => {}), null, 'a finished change is not picked up again');
+  });
+  // A server from before background runs answers with the result itself.
+  await withServer([Response.json({ success: true, data: refined })], async () => assert.deepEqual(await refine(), refined));
+});
+
+test('a refinement survives leaving the page, and can be stopped', async () => {
+  const { refineBlueprint, resumeRefinement, stopRefinement } = require('../src/lib/refineRun.ts');
+  const page = new AbortController();
+  const signal = new AbortController().signal;
+  const running = () => Response.json({ status: 'running' });
+  await withServer([running(), running(), Response.json({ status: 'cancelled' }), running(), Response.json({ status: 'cancelled' })], async (requests) => {
+    const waiting = refineBlueprint({ blueprintId: 'p1', message: 'Add a list' }, page.signal, () => {}, 60_000);
+    while (requests.length < 2) await new Promise((resolve) => setTimeout(resolve, 1));
+    page.abort();
+    await assert.rejects(waiting, { name: 'AbortError' });
+    await stopRefinement('p1');
+    const stopped = await resumeRefinement('p1', signal, () => {}, 0).catch((error) => error);
+    assert.deepEqual([stopped.message, stopped.stopped], ['Stopped. Your blueprint was not changed.', true]);
+    const [run] = new Set(requests.slice(1).map((request) => request.split(' ')[1]));
+    assert.deepEqual(requests.slice(1), [`GET ${run}`, `DELETE ${run}`, `GET ${run}`, `GET ${run}`]);
+    assert.equal(resumeRefinement('p1', signal, () => {}), null);
+  });
+});
+
+test('a refinement always says how it failed', async () => {
+  const { refineBlueprint, resumeRefinement, stopRefinement } = require('../src/lib/refineRun.ts');
+  const signal = new AbortController().signal;
+  const failure = (...replies) => withServer(replies, async () => {
+    const error = await refineBlueprint({ blueprintId: 'p1', message: 'Add a list' }, signal, () => {}, 0).then(() => assert.fail('should have failed'), (reason) => reason);
+    globalThis.fetch = async () => Response.json({ status: 'completed', data: {} });
+    return [error.message, Boolean(resumeRefinement('p1', signal, () => {}, 0))];
+  });
+  const started = () => Response.json({ runId: 'r1' }, { status: 202 });
+  const invalid = Response.json({ error: 'Invalid request', details: [{ message: 'Message is too short' }] }, { status: 400 });
+
+  assert.deepEqual(await failure(offline()), [UNREACHABLE, false]);
+  assert.deepEqual(await failure(invalid), ['Invalid request: Message is too short', false]);
+  assert.match((await failure(new Response('<html>', { status: 502 })))[0], /^The server has a problem/);
+  assert.deepEqual(await failure(started(), Response.json({ status: 'failed', error: 'The AI gave up.' })), ['The AI gave up.', false]);
+  const [gone, resumable] = await failure(started(), new Response('', { status: 404 }));
+  assert.match(gone, /Reload the page to see the latest saved version/);
+  assert.equal(resumable, false);
+  // It may still be going, so a reload has to be able to pick it up.
+  const [lost, kept] = await failure(started(), ...Array.from({ length: 40 }, offline));
+  assert.match(lost, /^The connection to the server was lost/);
+  assert.equal(kept, true);
+  await withServer([offline()], async () => {
+    sessionStorage.setItem('buildx_refinement_p1', 'r1');
+    await assert.rejects(stopRefinement('p1'), /Could not stop this change/);
+  });
+});
+
+test('leaving the page stops following a run', async () => {
+  const { followGeneration } = require('../src/lib/codegenRun.ts');
+  const controller = new AbortController();
+  await withServer([Response.json({ status: 'running', events: [] })], async (requests) => {
+    const following = followGeneration('p1', 'r1', controller.signal, { onStarted: () => controller.abort(), onEvent: () => {} }, 60_000);
+    await assert.rejects(following, { name: 'AbortError' });
+    assert.equal(requests.length, 1);
+  });
+});
+
+test('progress steps are worded for the person waiting', () => {
+  const { describeStep } = require('../src/lib/codegenRun.ts');
+  assert.equal(describeStep('tool_result', { tool: 'replace_file', path: 'src/App.tsx' }), 'Writing src/App.tsx');
+  assert.equal(describeStep('tool_result', { tool: 'delete_file', path: 'src/old.ts' }), 'Removing src/old.ts');
+  assert.equal(describeStep('tool_result', { tool: 'read_file', path: 'src/App.tsx' }), null);
+  assert.equal(describeStep('validation', { kind: 'typecheck', status: 'failed' }), 'Type check failed. Fixing it');
+  assert.equal(describeStep('validation', { kind: 'typecheck', status: 'unavailable' }), null);
+  assert.equal(describeStep('agent_model_attempt', { stage: 'IMPLEMENTATION', outcome: 'failed' }), 'The AI model did not answer. Trying another one');
+  assert.equal(describeStep('thinking', { step: 'Inspecting results and choosing the next action' }), null);
+  assert.equal(describeStep('unknown', undefined), null);
+});
+
+test('the review leaves out changes that are in place or were discarded, and tells deletions apart', () => {
+  const { changesToReview, isDeletion } = require('../src/lib/stagedChanges.ts');
+  assert.equal(isDeletion({ original: 'a', modified: '', deleted: true }), true);
+  assert.equal(isDeletion({ original: 'a', modified: '', deleted: false }), false, 'emptied on purpose');
+  assert.equal(isDeletion({ original: 'a', modified: '' }), true, 'saved before deletions were marked');
+  assert.equal(isDeletion({ original: '', modified: '' }), false, 'a new, empty file');
+
+  const changes = {
+    'edited.ts': { original: 'one', modified: 'two' },
+    'accepted.ts': { original: 'one', modified: 'two' },
+    'new.ts': { original: '', modified: 'fresh' },
+    'gone.ts': { original: 'x', modified: '', deleted: true },
+    'removed.ts': { original: 'x', modified: '', deleted: true },
+  };
+  const files = { 'edited.ts': 'my edit', 'accepted.ts': 'two', 'removed.ts': 'x' };
+  assert.deepEqual(changesToReview(changes, files), {
+    'edited.ts': { original: 'my edit', modified: 'two', deleted: false },
+    'new.ts': { original: '', modified: 'fresh', deleted: false },
+    'removed.ts': { original: 'x', modified: '', deleted: true },
+  });
+  assert.deepEqual(Object.keys(changesToReview(changes, files, ['new.ts', 'accepted.ts'])), ['new.ts']);
+});
+
+test('a change is counted in lines that come and go', () => {
+  const { changedLines } = require('../src/lib/stagedChanges.ts');
+  assert.deepEqual(changedLines('one\ntwo\nthree\n', 'one\n2\nthree\nfour\n'), { added: 2, removed: 1 });
+  assert.deepEqual(changedLines('', 'one\ntwo\n'), { added: 2, removed: 0 }, 'a new file');
+  assert.deepEqual(changedLines('one\ntwo\n', ''), { added: 0, removed: 2 }, 'an emptied file');
+  assert.deepEqual(changedLines('same\n', 'same\n'), { added: 0, removed: 0 });
+});
+
+test('files that share a name are told apart by their folder', () => {
+  const { fileLabel, fileName, folderOf } = require('../src/lib/filePaths.ts');
+  assert.equal(fileLabel('frontend/src/components/Card.tsx'), 'Card.tsx');
+  assert.equal(fileLabel('frontend/src/app/favorites/page.tsx'), 'favorites/page.tsx');
+  assert.equal(fileLabel('backend/src/routes/index.ts'), 'routes/index.ts');
+  assert.equal(fileLabel('index.html'), 'index.html');
+  assert.equal(fileName('frontend/src/App.tsx'), 'App.tsx');
+  assert.equal(folderOf('frontend/src/App.tsx'), 'frontend/src');
+  assert.equal(folderOf('README.md'), '');
+});
+
+test('a sleeping server is woken, waited for, and named when it does not answer', async () => {
+  const { onServerState, serverState, wakeServer } = require('../src/lib/serverWake.ts');
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  const stop = onServerState(() => seen.push(serverState()));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let requests = 0;
+  const answer = (reply) => {
+    requests = 0;
+    seen.length = 0;
+    globalThis.fetch = async (url) => {
+      requests++;
+      assert.equal(url, '/health');
+      return reply(requests);
+    };
+  };
+  const quick = { noticeMs: 60, giveUpMs: 400, pauseMs: 20 };
+  try {
+    answer(() => new Response('{}', { status: 503 }));
+    await Promise.all([wakeServer(quick), wakeServer(quick)]);
+    assert.deepEqual([requests, seen], [1, []], 'an awake server is not mentioned, and asked once');
+
+    answer(async () => { await wait(120); return new Response('{}'); });
+    await wakeServer(quick);
+    assert.deepEqual([requests, seen], [1, ['starting', 'ready']]);
+
+    answer((n) => { if (n < 6) throw new TypeError('Failed to fetch'); return new Response('{}'); });
+    await wakeServer(quick);
+    assert.deepEqual([requests, seen], [6, ['starting', 'ready']], 'asks again while the host refuses');
+
+    answer(() => { throw new TypeError('Failed to fetch'); });
+    await wakeServer(quick);
+    assert.deepEqual(seen, ['starting', 'unreachable']);
+
+    answer(() => new Response('{}'));
+    await wakeServer(quick);
+    assert.deepEqual(seen, ['starting', 'ready'], '"Try again" shows at once that something happens');
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('the home page leads signed-in people to their projects', () => {
+  const { AuthContext } = require('../src/hooks/useAuth.ts');
+  const { AccountLink } = require('../src/components/AccountLink.tsx');
+  const { MemoryRouter } = require('react-router-dom');
+  const render = (user) => renderToStaticMarkup(
+    React.createElement(MemoryRouter, null,
+      React.createElement(AuthContext.Provider, { value: { user } }, React.createElement(AccountLink, { className: 'x' }))),
+  );
+  assert.match(render(null), /^<a class="x" href="\/login"[^>]*>Sign in<\/a>$/);
+  assert.match(render({ id: '1', name: 'Ada', email: 'ada@example.com' }), /^<a class="x" href="\/gallery\?scope=mine"[^>]*>My projects<\/a>$/);
 });
 
 test('Task 1: PlanPanel and EffortPanel render stories, tasks, assumptions, and legacy blueprints safely', () => {
@@ -1271,7 +1398,7 @@ test('Task 1: PlanPanel and EffortPanel render stories, tasks, assumptions, and 
       },
     }),
   );
-  assert.match(legacyMarkup, /before structured user stories/);
+  assert.match(legacyMarkup, /nothing to plan yet/);
 
   const plannedMarkup = renderToStaticMarkup(
     React.createElement(
@@ -1385,12 +1512,15 @@ test('Task 3: analyzeBlueprintSecurity and SecurityPanel generate RLS, secret ch
   assert.ok(review.secrets.some((s) => s.envVar === 'SUPABASE_SERVICE_ROLE_KEY'));
   assert.ok(review.secrets.some((s) => s.envVar === 'STRIPE_SECRET_KEY'));
   assert.ok(review.warnings.some((w) => w.id === 'seq-id-orders'));
+  const secretsFor = (core) => analyzeBlueprintSecurity({ ...supabaseBp, features: { ...supabaseBp.features, core } }).secrets.map((s) => s.envVar);
+  assert.ok(!secretsFor(['Email reminders', 'Daily report']).includes('LLM_API_KEY'), '"email" and "daily" are not about AI');
+  assert.ok(secretsFor(['AI summaries']).includes('LLM_API_KEY'));
 
   const markup = renderToStaticMarkup(React.createElement(SecurityPanel, { blueprint: supabaseBp }));
-  assert.match(markup, /Security Guidance Only/);
+  assert.match(markup, /This is advice, not a test of the finished app/);
   assert.match(markup, /Supabase Row-Level Security/);
   assert.match(markup, /SUPABASE_SERVICE_ROLE_KEY/);
-  assert.match(markup, /Sequential IDs on &quot;orders&quot;/);
+  assert.match(markup, /Records in &quot;orders&quot; can be guessed/);
 });
 
 test('Task 4: analyzeBlueprintConsistency detects orphan screens, features, endpoints, missing FKs, and renders HealthPanel', () => {
@@ -1444,22 +1574,26 @@ test('Task 4: analyzeBlueprintConsistency detects orphan screens, features, endp
   const html = renderToStaticMarkup(
     React.createElement(HealthPanel, { blueprint: bpWithOrphans, onSelectTab: () => {} }),
   );
-  assert.match(html, /Blueprint Health:/);
+  assert.match(html, new RegExp(`<strong>${report.healthScore}</strong> of 100`));
   assert.match(html, /Open Database/);
-  assert.match(html, /Traceability Matrix/);
+  assert.match(html, /What each feature uses/);
 });
 
-test('Task 5: BlueprintHistoryModal uses CodeMirror unifiedMergeView and BlueprintOutput wires Version history', () => {
+test('the version history compares versions in the shared change view, and the project page opens it', () => {
   const nodePath = require('node:path');
   const modalSource = fs.readFileSync(
     nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintHistoryModal.tsx'),
     'utf8',
   );
-  assert.match(modalSource, /unifiedMergeView/);
-  assert.match(modalSource, /EditorView\.editable\.of\(false\)/);
-  assert.match(modalSource, /key=\{`diff-\$\{leftId\}-\$\{rightId\}-\$\{originalText\.length\}-\$\{modifiedText\.length\}`\}/);
-  assert.match(modalSource, /Restore v\{/);
-  assert.match(modalSource, /<Modal[\s\S]*title="Blueprint Version History"/);
+  assert.match(modalSource, /<DiffView path="blueprint\.json" original=\{originalText\} modified=\{modifiedText\} \/>/);
+  assert.match(modalSource, /Restore version \{/);
+  assert.match(modalSource, /<Modal[\s\S]*title="Version history"/);
+  const viewSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'workspace', 'DiffView.tsx'),
+    'utf8',
+  );
+  assert.match(viewSource, /unifiedMergeView/);
+  assert.match(viewSource, /EditorView\.editable\.of\(false\)/);
 
   const outputSource = fs.readFileSync(
     nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintOutput.tsx'),
@@ -1470,7 +1604,91 @@ test('Task 5: BlueprintHistoryModal uses CodeMirror unifiedMergeView and Bluepri
   assert.match(outputSource, /historyOpen/);
 });
 
-test('Task 6: landing copy avoids six-agent claim, Gallery/Output wire Fork, CodeMirror/iconMap lazy-load', () => {
+test('cards show their apps, open the project and offer the app itself', () => {
+  const { MemoryRouter } = require('react-router-dom');
+  const { QueryClient, QueryClientProvider } = require('@tanstack/react-query');
+  const { AuthContext } = require('../src/hooks/useAuth.ts');
+  const { GalleryPage } = require('../src/components/GalleryPage.tsx');
+  const { ProjectPicker } = require('../src/components/workspace/ProjectPicker.tsx');
+  const project = (id, more) => ({
+    id, idea: 'Keep plants alive', appName: 'Leafy', description: 'Reminds you to water plants', complexity: 'Medium',
+    createdAt: '2026-01-05T00:00:00Z', views: 0, endpointsCount: 3, schemaCount: 1, screensCount: 4, isPublic: true, ...more,
+  });
+  const cover = {
+    colours: { canvas: '250 250 249', surface: '255 255 255', line: '226 226 222', ink: '28 27 25', muted: '99 97 92', accent: '30 90 74', onAccent: '255 255 255' },
+    corners: '0.75rem', heading: 'serif', menu: ['Plants', 'Calendar'], side: true, title: 'My plants', action: 'Add plant', kind: 'tiles',
+    lists: [{ entries: [{ name: 'Fern', note: 'Kitchen', sign: '🌿' }] }],
+  };
+  const render = (Page, { user = null, lists = {}, covers = {}, session = {}, goesOn = false }) => {
+    const client = new QueryClient();
+    // A list is given as its pages, or as the only one.
+    const paged = (items, more = false) => ({ items, more });
+    for (const [scope, items] of Object.entries(lists)) {
+      const pages = Array.isArray(items[0]) ? items.map((page, index) => paged(page, index < items.length - 1 || goesOn)) : [paged(items, goesOn)];
+      client.setQueryData(['blueprints', 'list', scope, scope === 'mine' ? user?.id : 'public'], { pages, pageParams: pages.map((_, index) => index) });
+    }
+    for (const [scope, found] of Object.entries(covers)) [found].flat().forEach((page, index) => client.setQueryData(['blueprints', 'covers', scope, scope === 'mine' ? user?.id : 'public', index], page));
+    const at = (path) => renderToStaticMarkup(
+      React.createElement(MemoryRouter, { initialEntries: [path] },
+        React.createElement(AuthContext.Provider, { value: { user, token: user && 'token', authReady: true, sessionError: null, retrySession() {}, ...session } },
+          React.createElement(QueryClientProvider, { client }, React.createElement(Page)))));
+    return at;
+  };
+  const cards = (html) => html.match(/<article class="project-card">.*?<\/article>/g) ?? [];
+
+  const [drawn, plain] = cards(render(GalleryPage, { lists: { public: [project('p1'), project('p2', { appName: 'Second' })] }, covers: { public: { p1: cover } } })('/gallery'));
+  assert.match(drawn, /^<article class="project-card"><div class="app-cover is-drawn has-side-menu" style="--cover-canvas:rgb\(250 250 249\)[^>]*aria-hidden="true">/);
+  assert.match(drawn, /<strong>Leafy<\/strong><span>Plants<\/span><span>Calendar<\/span>.*My plants.*Add plant.*🌿.*Fern.*Kitchen/);
+  assert.match(drawn, /<h2><a href="\/blueprint\/p1"[^>]*>Leafy<\/a><\/h2><a [^>]*href="\/preview\/p1" target="_blank" rel="noopener" aria-label="Try the app Leafy">Try the app<\/a>/);
+  assert.match(drawn, /4 screens, 1 table, medium complexity/);
+  assert.match(drawn, /<time dateTime="2026-01-05T00:00:00Z">Created /);
+  assert.doesNotMatch(drawn, /Public|Private/, 'everything in this list is public');
+  assert.match(plain, /<div class="app-cover" aria-hidden="true">S<\/div>/, 'a project without a picture has its letter');
+
+  // Names are there before the pictures, and both take the same place.
+  const [waiting] = cards(render(GalleryPage, { lists: { public: [project('p1')] } })('/gallery'));
+  assert.match(waiting, /<div class="app-cover" aria-hidden="true"><\/div>/);
+
+  const user = { id: 'u1', name: 'A', email: 'a@example.com' };
+  const own = { mine: [project('p1', { isPublic: false }), project('p2')] };
+  const mine = cards(render(GalleryPage, { user, lists: own, covers: { mine: {} } })('/gallery?scope=mine'));
+  assert.deepEqual(mine.map((card) => /(Public|Private)<\/span>/.exec(card)[1]), ['Private', 'Public']);
+  const picker = render(ProjectPicker, { user, lists: own, covers: { mine: { p1: cover } } })('/agent');
+  assert.match(cards(picker)[0], /<a href="\/agent\/p1"[^>]*>Leafy<\/a>/);
+  assert.doesNotMatch(picker, /Try the app/);
+
+  // A list goes on, with the pictures of each page. The next page can start with a project from the one before.
+  const long = render(GalleryPage, {
+    lists: { public: [[project('p1'), project('p2')], [project('p2'), project('p3')]] }, covers: { public: [{ p1: cover }, { p3: cover }] }, goesOn: true,
+  })('/gallery');
+  assert.deepEqual(cards(long).map((card) => /href="\/blueprint\/(p\d)"/.exec(card)[1]), ['p1', 'p2', 'p3']);
+  assert.deepEqual(cards(long).map((card) => card.includes('is-drawn')), [true, false, true]);
+  assert.match(long, /Loading more projects/);
+  assert.doesNotMatch(long, /gallery-category-count/, 'nobody knows yet how many there are');
+  const whole = render(GalleryPage, { lists: { public: [project('p1')] } })('/gallery');
+  assert.doesNotMatch(whole, /Loading more/);
+  assert.match(whole, /gallery-category-count/);
+
+  // Says what is missing instead of cards, and never "no projects" while nobody knows.
+  assert.match(render(GalleryPage, {})('/gallery?scope=mine'), /Sign in to see your projects/);
+  assert.match(render(GalleryPage, { user, lists: { mine: [] } })('/gallery?scope=mine'), /You have no projects yet/);
+  const early = render(GalleryPage, { user, session: { authReady: false } })('/gallery?scope=mine');
+  assert.match(early, /aria-label="Loading projects"/);
+  assert.doesNotMatch(early, /no projects/);
+  assert.match(render(GalleryPage, { user, session: { authReady: false, sessionError: 'No answer' } })('/gallery?scope=mine'), /Couldn’t load projects/);
+});
+
+test('says how long ago something was, and a date after a week', () => {
+  const { timeAgo } = require('../src/lib/utils.ts');
+  const now = Date.parse('2026-05-20T12:00:00Z');
+  const said = (value) => timeAgo(value, now);
+  assert.deepEqual(['2026-05-20T11:59:40Z', '2026-05-20T11:55:00Z', '2026-05-20T11:00:00Z', '2026-05-20T01:00:00Z', '2026-05-19T11:00:00Z', '2026-05-15T12:00:00Z'].map(said), ['just now', '5 minutes ago', '1 hour ago', '11 hours ago', 'yesterday', '5 days ago']);
+  assert.match(said('2026-01-05T12:00:00Z'), /^on .*2026/);
+  assert.equal(said('2026-05-20T12:03:00Z'), 'just now', 'the clocks of two computers can differ');
+  assert.equal(said('no date'), '');
+});
+
+test('Task 6: landing copy avoids six-agent claim, Output wires Fork, CodeMirror/iconMap lazy-load', () => {
   const nodePath = require('node:path');
   const heroSource = fs.readFileSync(
     nodePath.join(__dirname, '..', 'src', 'components', 'landing', 'LandingHero.tsx'),
@@ -1478,18 +1696,12 @@ test('Task 6: landing copy avoids six-agent claim, Gallery/Output wire Fork, Cod
   );
   assert.doesNotMatch(heroSource, /Six specialist/i);
 
-  const gallerySource = fs.readFileSync(
-    nodePath.join(__dirname, '..', 'src', 'components', 'GalleryPage.tsx'),
-    'utf8',
-  );
-  assert.match(gallerySource, /Fork this blueprint/);
-  assert.match(gallerySource, /forkBlueprint/);
-
   const outputSource = fs.readFileSync(
     nodePath.join(__dirname, '..', 'src', 'components', 'BlueprintOutput.tsx'),
     'utf8',
   );
   assert.match(outputSource, /Fork this blueprint/);
+  assert.match(outputSource, /Start from this idea/);
   assert.match(outputSource, /forkBlueprint/);
 
   const panelsSource = fs.readFileSync(
@@ -1530,7 +1742,7 @@ test('Task 7: CreateProjectForm raises limit to 5000 chars and includes optional
   assert.match(apiSource, /intake\?: IntakeAnswers/);
 });
 
-test('Task 8: Open Graph social preview metadata and Phone Studio read-only blueprint + chat layout exist', () => {
+test('Task 8: Open Graph social preview metadata exists, and phones get the preview, the chat and a review', () => {
   const nodePath = require('node:path');
   const indexHtml = fs.readFileSync(
     nodePath.join(__dirname, '..', 'index.html'),
@@ -1561,7 +1773,7 @@ test('Task 8: Open Graph social preview metadata and Phone Studio read-only blue
   );
   assert.match(agentPageSrc, /isPhoneLayout = useMediaQuery\('\(max-width: 767px\)'\)/);
   assert.match(agentPageSrc, /agent-workspace--phone/);
-  assert.match(agentPageSrc, /Read-only mobile blueprint view \+ agent chat/);
+  assert.match(agentPageSrc, /<PhoneChanges/);
 });
 
 test('Component 6: blueprintExport helpers, Build Coach verify flow, Prisma schema, and Effort cost sanitization', () => {
@@ -1756,13 +1968,13 @@ test('Component 6: blueprintExport helpers, Build Coach verify flow, Prisma sche
   assert.match(outputSource, /Copy Blueprint JSON/);
   assert.match(outputSource, /Download blueprint\.json/);
 
-  const agentPageSource = fs.readFileSync(
-    nodePath.join(__dirname, '..', 'src', 'components', 'AgentPage.tsx'),
+  const drawerSource = fs.readFileSync(
+    nodePath.join(__dirname, '..', 'src', 'components', 'workspace', 'BlueprintDrawer.tsx'),
     'utf8',
   );
-  assert.match(agentPageSource, /Verify in Build Coach/);
-  assert.match(agentPageSource, /Copy JSON/);
-  assert.match(agentPageSource, /Download blueprint\.json/);
+  assert.match(drawerSource, /Verify in Build Coach/);
+  assert.match(drawerSource, /Copy JSON/);
+  assert.match(drawerSource, /Download blueprint\.json/);
 });
 
 test('Agent chat upgrades, model health fixes, and UI bug-fix regressions hold', () => {
@@ -1790,7 +2002,7 @@ test('Agent chat upgrades, model health fixes, and UI bug-fix regressions hold',
   assert.match(richMsg, /agent-prose-bullet--ordered/);
   assert.match(richMsg, /agent-prose-quote/);
   assert.match(richMsg, /agent-inline-file/);
-  assert.match(richMsg, /src\/App\.tsx:42/);
+  assert.match(richMsg, /title="Open src\/App\.tsx at line 42"[^>]*>.*<span>App\.tsx:42<\/span>/);
   assert.match(richMsg, /Copy code snippet/);
   assert.match(richMsg, /Qwen 4 35B/);
 
@@ -1947,10 +2159,14 @@ test('motion: dialogs, menus and tooltips have their own closing animation', () 
 });
 
 test('every page can start loading its own code early, and only its own', () => {
-  const { chunksForPath, loadAgentPage, loadAppShell, loadBlueprintPage, loadGalleryPage, loadLoginPage } =
-    require('../src/lib/routeChunks.ts');
+  const {
+    chunksForPath, loadAccountPage, loadAgentPage, loadAppShell, loadBlueprintPage, loadGalleryPage, loadGithubCallbackPage, loadLoginPage,
+    loadPasswordPages, loadPrivacyPage,
+  } = require('../src/lib/routeChunks.ts');
   const expected = {
-    '/': [], '/home': [], '/preview/abc': [], '/login/callback': [], '/not-a-page': [], '/agents': [],
+    '/': [], '/home': [], '/preview/abc': [], '/not-a-page': [], '/agents': [], '/accounts': [],
+    '/login/callback': [loadGithubCallbackPage], '/forgot-password': [loadPasswordPages], '/reset-password': [loadPasswordPages],
+    '/account': [loadAppShell, loadAccountPage], '/privacy': [loadAppShell, loadPrivacyPage],
     '/login': [loadLoginPage], '/signin': [loadLoginPage], '/signup': [loadLoginPage], '/auth': [loadLoginPage],
     '/create': [loadAppShell, loadBlueprintPage], '/new': [loadAppShell, loadBlueprintPage],
     '/blueprints/new': [loadAppShell, loadBlueprintPage], '/blueprint/abc': [loadAppShell, loadBlueprintPage],
@@ -2030,8 +2246,8 @@ test('Gallery and Login settle into place, and keep still for people who ask for
   const nodePath = require('node:path');
   const read = (name) => fs.readFileSync(nodePath.resolve(__dirname, '../src/components', name), 'utf8');
   assert.match(read('GalleryPage.tsx'), /<motion\.main[^>]*\{\.\.\.rise\(reducedMotion\)\}/);
-  assert.match(read('LoginPage.tsx'), /<motion\.main[\s\S]*?initial=\{reducedMotion \? false : \{ opacity: 0 \}\}/);
-  assert.match(read('LoginPage.tsx'), /className="auth-form-card" \{\.\.\.rise\(reducedMotion\)\}/);
+  assert.match(read('AuthLayout.tsx'), /<motion\.main[\s\S]*?initial=\{reducedMotion \? false : \{ opacity: 0 \}\}/);
+  assert.match(read('AuthLayout.tsx'), /className="auth-form-card" \{\.\.\.rise\(reducedMotion\)\}/);
 });
 
 test('the generating screen counts one item as one', () => {
@@ -2051,4 +2267,31 @@ test('the generating screen counts one item as one', () => {
   };
   assert.deepEqual(labels(1), ['Table', 'Endpoint', 'Screen']);
   assert.deepEqual(labels(2), ['Tables', 'Endpoints', 'Screens']);
+});
+
+test('a blueprint without an AI plan gets build steps from its own tables, endpoints and screens', () => {
+  const { buildPlanFor } = require('../src/lib/buildPlan.ts');
+  const blueprint = {
+    schema: [{ table: 'users', columns: [] }, { table: 'order_items', columns: [] }, { table: 'categories', columns: [] }],
+    endpoints: [
+      { method: 'POST', path: '/api/order-items/:id', description: 'Add an item' },
+      { method: 'GET', path: '/api/category', description: '' },
+      { method: 'GET', path: '/api/health', description: '' },
+    ],
+    screens: [{ name: 'Checkout', icon: 'cart', components: 'Cart summary' }],
+  };
+  const plan = buildPlanFor(blueprint);
+  assert.equal(plan.derived, true);
+  assert.deepEqual(plan.tasks.map((task) => task.id), [
+    'T-1', 'T-DB-1', 'T-DB-2', 'T-DB-3', 'T-API-1', 'T-API-2', 'T-API-3', 'T-UI-1', 'T-QA-1',
+  ]);
+  const api = plan.tasks.filter((task) => task.phase === 'API');
+  assert.deepEqual(api.map((task) => task.tableRefs), [['order_items'], ['categories'], undefined]);
+  assert.deepEqual(api[0].dependencies, ['T-DB-2']);
+  assert.ok(plan.tasks.every((task) => task.estimatedHours === undefined), 'no invented hours');
+
+  const tasks = [{ id: 'T-9', title: 'From the AI', dependencies: [] }];
+  assert.deepEqual(buildPlanFor({ ...blueprint, tasks }).tasks, tasks);
+  assert.equal(buildPlanFor({ ...blueprint, tasks }).derived, false);
+  assert.deepEqual(buildPlanFor({ schema: [], endpoints: [], screens: [] }).tasks, []);
 });

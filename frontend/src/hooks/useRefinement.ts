@@ -1,9 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { refineBlueprint } from '../lib/api';
-import { currentJobClient, queuedJobsEnabled } from '../lib/jobClient';
-import { stopSpecJob } from '../lib/specJobs';
-import { jobProgressLabel } from '../lib/durableJobs';
+import { refineBlueprint, resumeRefinement, stopRefinement, type RefineRequest } from '../lib/refineRun';
 import { useToast } from './useToast';
 import type { Blueprint } from '../lib/types';
 
@@ -119,7 +116,6 @@ interface UseRefinementResult {
   messages: ChatMessage[];
   isRefining: boolean;
   progress: string | null;
-  error: string | null;
   refine: (message: string, model: string) => void;
   clearHistory: () => void;
   stop: () => void;
@@ -155,17 +151,23 @@ export function useRefinement(
   blueprintId?: string | null
 ): UseRefinementResult {
   const storageKey = historyStorageKey(blueprintId);
-  const hasBlueprint=Boolean(blueprint);
-  const [recovering,setRecovering]=useState(false);
-  const [progress,setProgress]=useState<string|null>(null);
-  const activeId=useRef(blueprintId);activeId.current=blueprintId;
-  const onUpdate=useRef(onBlueprintUpdate);onUpdate.current=onBlueprintUpdate;
+  const hasBlueprint = Boolean(blueprint);
+  const [recovering, setRecovering] = useState(false);
+  const [progress, setProgress] = useState<string | null>(null);
+  const activeId = useRef(blueprintId);
+  activeId.current = blueprintId;
+  const onUpdate = useRef(onBlueprintUpdate);
+  onUpdate.current = onBlueprintUpdate;
   const [messages, setMessages] = useState<ChatMessage[]>(() => loadStoredMessages(storageKey));
-  const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
   const blueprintRef = useRef(blueprint);
   blueprintRef.current = blueprint;
+  /** Ends the waiting, not the change: that goes on at the server until it is stopped. */
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  const say = useCallback((role: ChatMessage['role'], content: string) => {
+    setMessages((prev) => [...prev, { role, content, timestamp: Date.now() }]);
+  }, []);
 
   useEffect(() => {
     if (blueprintId) migrateDraftHistory(blueprintId);
@@ -173,7 +175,6 @@ export function useRefinement(
 
   useEffect(() => {
     setMessages(loadStoredMessages(storageKey));
-    setError(null);
   }, [storageKey]);
 
   useEffect(() => {
@@ -185,83 +186,76 @@ export function useRefinement(
   }, [storageKey, messages]);
 
   const mutation = useMutation({
-    mutationFn: ({ message, model, id, original, controller }: { message: string; model: string; id: typeof blueprintId; original: Blueprint; controller: AbortController }) =>
-      refineBlueprint(original, message, model, id, controller.signal, setProgress),
-    onMutate: ({ message }) => {
-      setError(null);
+    mutationFn: ({ request, controller }: { request: RefineRequest; original: Blueprint; controller: AbortController }) =>
+      refineBlueprint(request, controller.signal, setProgress),
+    onMutate: ({ request }) => {
       setProgress(null);
-      const userMsg: ChatMessage = {
-        role: 'user',
-        content: message,
-        timestamp: Date.now(),
-      };
-      setMessages((prev) => [...prev, userMsg]);
+      say('user', request.message);
     },
-    onSuccess: (updatedBlueprint, { message, original, id, controller }) => {
-      if (controller.signal.aborted || activeId.current !== id) return;
-
-      const assistantMsg: ChatMessage = {
-        role: 'assistant',
-        content: buildRefineSummary(original, updatedBlueprint, message),
-        timestamp: Date.now(),
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+    onSuccess: (updatedBlueprint, { request, original, controller }) => {
+      if (controller.signal.aborted || activeId.current !== request.blueprintId) return;
+      say('assistant', buildRefineSummary(original, updatedBlueprint, request.message));
       onBlueprintUpdate(updatedBlueprint);
       toast('Blueprint refined successfully', 'success');
     },
-    onError: (err, { id, controller }) => {
-      if (controller.signal.aborted || activeId.current !== id) return;
-      const errMsg = err instanceof Error ? err.message : 'Refinement failed';
-      setError(errMsg);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          content: errMsg,
-          timestamp: Date.now(),
-        },
-      ]);
+    onError: (err, { request, controller }) => {
+      if (controller.signal.aborted || activeId.current !== request.blueprintId) return;
+      say('assistant', err instanceof Error ? err.message : 'Refinement failed');
     },
     onSettled: () => setProgress(null),
   });
 
+  // A change goes on without the page. Coming back picks it up again.
   useEffect(() => {
     setRecovering(false);
-    if (!blueprintId || !queuedJobsEnabled || !hasBlueprint) return;
-    const controller=new AbortController();
-    try {
-      const client=currentJobClient();const scope=`spec:${blueprintId}`;const record=client.pending(scope);
-      if(record){
+    if (!blueprintId || !hasBlueprint) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      try {
+        const running = resumeRefinement(blueprintId, signal, setProgress);
+        if (!running) return;
         setRecovering(true);
-        void client.watch<{id:string;data:Blueprint}>(scope,record,controller.signal,job=>setProgress(jobProgressLabel(job)))
-          .then(result=>{if(!controller.signal.aborted && activeId.current===blueprintId){onUpdate.current(result.data);setMessages(previous=>[...previous,{role:'assistant',content:'Recovered the completed blueprint update. Review the updated specification above.',timestamp:Date.now()}]);client.forget(scope,record);}})
-          .catch(err=>{if(!controller.signal.aborted){setError(err.message);toast(err.message,'error');}})
-          .finally(()=>{if(!controller.signal.aborted){setRecovering(false);setProgress(null);}});
+        const updated = await running;
+        if (signal.aborted) return;
+        onUpdate.current(updated);
+        say('assistant', 'Your change is ready. The blueprint above includes it.');
+      } catch (err) {
+        if (!signal.aborted) say('assistant', err instanceof Error ? err.message : 'Refinement failed');
+      } finally {
+        if (!signal.aborted) {
+          setRecovering(false);
+          setProgress(null);
+        }
       }
-    }catch(err){setError(err instanceof Error?err.message:'Recovery failed');}
-    return ()=>{controller.abort();abortControllerRef.current?.abort();};
-  },[blueprintId,hasBlueprint,toast]);
+    })();
+    return () => {
+      controller.abort();
+      abortControllerRef.current?.abort();
+    };
+  }, [blueprintId, hasBlueprint, say]);
 
-  useEffect(()=>()=>{abortControllerRef.current?.abort();},[]);
-
-  const stop=useCallback(()=>{
-    if(!blueprintId)return;
-    if (!queuedJobsEnabled) { abortControllerRef.current?.abort(); return; }
-    void stopSpecJob(blueprintId).catch(err=>{setError(err.message);toast(err.message,'error');});
-  },[blueprintId,toast]);
+  const stop = useCallback(() => {
+    if (!blueprintId) return;
+    setProgress('Stopping…');
+    stopRefinement(blueprintId).catch((err) => {
+      setProgress(null);
+      toast(err.message, 'error');
+    });
+  }, [blueprintId, toast]);
 
   const refine = useCallback(
     (message: string, model: string) => {
-      if (!blueprintRef.current || (mutation.isPending || recovering)) return;
-      const controller=new AbortController();abortControllerRef.current=controller;
-      mutation.mutate({ message, model, id:blueprintId, original:blueprintRef.current, controller });
+      if (!blueprintRef.current || !blueprintId || mutation.isPending || recovering) return;
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      mutation.mutate({ request: { blueprintId, message, model }, original: blueprintRef.current, controller });
     },
     [mutation, recovering, blueprintId]
   );
 
   const clearHistory = useCallback(() => {
     setMessages([]);
-    setError(null);
     sessionStorage.removeItem(storageKey);
   }, [storageKey]);
 
@@ -270,7 +264,6 @@ export function useRefinement(
     isRefining: mutation.isPending || recovering,
     progress,
     stop,
-    error,
     refine,
     clearHistory,
   };

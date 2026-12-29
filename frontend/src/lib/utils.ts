@@ -11,6 +11,19 @@ export function countLabel(count: number, singular: string, plural = `${singular
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
+const AGO = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+
+/** "3 days ago" in the first week, and after that the date: "on 12 Dec 2026". */
+export function timeAgo(value: string, now = Date.now()): string {
+  const minutes = Math.floor((now - new Date(value).getTime()) / 60_000);
+  if (Number.isNaN(minutes)) return '';
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return AGO.format(-minutes, 'minute');
+  if (minutes < 1440) return AGO.format(-Math.floor(minutes / 60), 'hour');
+  if (minutes < 10_080) return AGO.format(-Math.floor(minutes / 1440), 'day');
+  return `on ${new Date(value).toLocaleDateString([], { dateStyle: 'medium' })}`;
+}
+
 export function methodClass(method: HttpMethod): string {
   const map: Record<HttpMethod, string> = {
     GET: 'method-get',
@@ -20,19 +33,6 @@ export function methodClass(method: HttpMethod): string {
     DELETE: 'method-delete',
   };
   return map[method] ?? 'method-get';
-}
-
-export function complexityMetaClass(complexity: string): string {
-  if (complexity === 'Low') return 'bp-meta bp-meta--complexity-low';
-  if (complexity === 'High') return 'bp-meta bp-meta--complexity-high';
-  return 'bp-meta bp-meta--complexity-medium';
-}
-
-/** @deprecated Use complexityMetaClass for blueprint header pills */
-export function complexityColor(complexity: string): string {
-  if (complexity === 'Low') return 'text-emerald-400 border-emerald-400/30 bg-emerald-400/10';
-  if (complexity === 'High') return 'text-red-400 border-red-400/30 bg-red-400/10';
-  return 'text-amber-400 border-amber-400/30 bg-amber-400/10';
 }
 
 /** Parse flow strings like "React → Express → PostgreSQL" into step labels */
@@ -56,10 +56,10 @@ export function parseFlow(flow: string): string[] {
 }
 
 export function flowStepRole(index: number, total: number): string {
-  if (total <= 1) return 'End-to-end request path';
-  if (index === 0) return 'Client / Frontend';
-  if (index === total - 1) return 'Database / Storage';
-  return 'API / Backend';
+  if (total <= 1) return 'The whole path';
+  if (index === 0) return 'In the browser';
+  if (index === total - 1) return 'Where data is kept';
+  return 'On the server';
 }
 
 /** Prefer parsed flow steps; fall back to stack layers when flow is one blob */
@@ -116,37 +116,11 @@ export const TABS = [
   { id: 'features', label: 'Features' },
   { id: 'plan', label: 'Plan' },
   { id: 'schema', label: 'Database' },
-  { id: 'api', label: 'API Endpoints' },
+  { id: 'api', label: 'Endpoints' },
   { id: 'security', label: 'Security' },
   { id: 'health', label: 'Consistency' },
-  { id: 'ui', label: 'UI Screens' },
+  { id: 'ui', label: 'Screens' },
   { id: 'architecture', label: 'Architecture' },
   { id: 'diagrams', label: 'Diagrams' },
   { id: 'effort', label: 'Effort' },
 ] as const;
-
-/**
- * Generate a cryptographically secure random state string for OAuth CSRF protection.
- * Uses crypto.getRandomValues for security instead of Math.random.
- */
-export function generateOAuthState(): string {
-  const bytes = new Uint8Array(24);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** Start the GitHub OAuth flow for either a new session or an account link. */
-export function startGithubOAuth(mode: 'login' | 'link', redirectPath: string): void {
-  sessionStorage.setItem('buildx_auth_redirect', redirectPath);
-  if (mode === 'link') {
-    sessionStorage.setItem('buildx_github_link', 'true');
-  } else {
-    sessionStorage.removeItem('buildx_github_link');
-  }
-
-  const state = generateOAuthState();
-  sessionStorage.setItem('buildx_github_oauth_state', state);
-  const clientId = import.meta.env.VITE_GITHUB_CLIENT_ID || '';
-  const redirectUri = encodeURIComponent(window.location.origin + '/login/callback');
-  window.location.href = `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=user:email,repo&redirect_uri=${redirectUri}&state=${state}`;
-}

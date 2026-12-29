@@ -17,21 +17,18 @@ export const STACK_LABELS: Record<string, string> = {
 const layers = [
   {
     name: "Interface",
-    detail: "Screens and components, mapped to what your users need.",
+    detail: "The screens, and what is on each of them.",
     file: "interface / screens",
-    number: "01",
   },
   {
     name: "Logic",
-    detail: "API routes and authentication that connect the experience.",
+    detail: "The endpoints and the sign-in behind the screens.",
     file: "services / api",
-    number: "02",
   },
   {
     name: "Data",
-    detail: "A database schema that gives every relationship a place.",
+    detail: "The tables, and how they are connected.",
     file: "database / schema",
-    number: "03",
   },
 ];
 
@@ -51,9 +48,6 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
     >
       <div className="studio-scene" aria-hidden="true" data-layer={active}>
         <div className="studio-orbit" />
-        <span className="studio-dimension studio-dimension--top">
-          ANATOMY OF AN IDEA
-        </span>
         <div className="studio-spine" />
         {[2, 1, 0].map((index) => (
           <div
@@ -63,7 +57,6 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
           >
             <div className="studio-plane-header">
               <span>{layers[index].file}</span>
-              <span>{layers[index].number}</span>
             </div>
             {index === 0 ? (
               <div className="studio-wireframe">
@@ -133,7 +126,7 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
             )}
             <span className="studio-plane-tag">
               {index === 0
-                ? "UI SCREENS"
+                ? "Screens"
                 : index === 1
                   ? STACK_LABELS[stack.framework]
                   : STACK_LABELS[stack.db]}
@@ -177,7 +170,6 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
                     transition={spring(reducedMotion)}
                   />
                 )}
-                <span>{layer.number}</span>
                 <b>{layer.name}</b>
               </button>
             );
@@ -191,9 +183,6 @@ export function StudioBlueprint({ stack }: { stack: StackSpec }) {
             {layers[active].detail}
           </motion.p>
         </AnimatePresence>
-        <span className="studio-illustration-label">
-          Illustrative architecture · Select a layer to explore
-        </span>
       </figcaption>
     </figure>
   );

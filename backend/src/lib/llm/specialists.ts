@@ -1,17 +1,21 @@
-/** Candidates span verified $0 OpenRouter specialists plus prototype NIM tiers when opted in. */
+/** Free models of OpenRouter, as its list had them in December 2026. The last three are only for trying things out. */
 export const SPECIALIST_MODELS: Record<string, { provider: string; modelId: string }> = {
   'flint-v1-free':          { provider: 'openrouter', modelId: 'recursive/flint-v1.1:free' },
-  'north-mini-code-free':   { provider: 'openrouter', modelId: 'cohere/north-mini-code:free' },
   'gemma-4-31b-free':       { provider: 'openrouter', modelId: 'google/gemma-4-31b-it:free' },
-  'ernie-5.5-flash-free':   { provider: 'openrouter', modelId: 'baidu/ernie-5.5-flash-preview:free' },
-  'qwen3-coder-free':       { provider: 'openrouter', modelId: 'qwen/qwen3-coder:free' },
-  'laguna-s-free':          { provider: 'openrouter', modelId: 'poolside/laguna-s-2.1:free' },
-  'laguna-xs-free':         { provider: 'openrouter', modelId: 'poolside/laguna-xs-2.1:free' },
   'openrouter-free':        { provider: 'openrouter', modelId: 'openrouter/free' },
   'nemotron-super-vl-free': { provider: 'openrouter', modelId: 'nvidia/nemotron-3.5-super-vl:free' },
-  'nemotron-super-free':    { provider: 'openrouter', modelId: 'nvidia/nemotron-3-super-120b-a12b:free' },
   'nemotron-ultra-free':    { provider: 'openrouter', modelId: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
 };
+
+/** Who takes over when the author of a run fails, in this order. Each one starts a new conversation. */
+export const AGENT_FALLBACKS = [
+  'flint-v1-free',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'glm-4.7-flash',
+  'gemini-3.5-flash',
+  'gpt-oss-120b',
+];
 
 export type AgentTaskKind = 'edit' | 'codegen' | 'blueprint';
 
@@ -56,15 +60,15 @@ export function hasAnyConfiguredProvider(env: NodeJS.ProcessEnv = process.env): 
   );
 }
 
-function selectDefaultAuthor(env: NodeJS.ProcessEnv, freeSpecialists: boolean, preferOpenRouter: string): string {
+function selectDefaultAuthor(env: NodeJS.ProcessEnv, freeSpecialists: boolean): string {
   if (!hasAnyConfiguredProvider(env)) {
-    return freeSpecialists ? preferOpenRouter : 'gemini-4-hydrogen';
+    return freeSpecialists ? 'flint-v1-free' : 'gemini-4-hydrogen';
   }
   if (freeSpecialists && isProviderConfigured('openrouter', env)) {
-    return preferOpenRouter;
+    return 'flint-v1-free';
   }
   if (env.GEMINI_API_KEY) return 'gemini-4-hydrogen';
-  if (isProviderConfigured('openrouter', env)) return preferOpenRouter;
+  if (isProviderConfigured('openrouter', env)) return 'flint-v1-free';
   if (env.ZAI_API_KEY) return 'glm-4.7-flash';
   if (env.CUSTOM_LLM_BASE_URL?.trim()) return 'custom-local';
   return 'gpt-oss-120b';
@@ -87,17 +91,17 @@ export function agentRouting(
   } else if (enabled) {
     if (kind === 'blueprint') {
       author = prototype
-        ? env.NVIDIA_API_KEY ? 'nemotron-3-ultra-550b' : 'nemotron-super-free'
+        ? env.NVIDIA_API_KEY ? 'nemotron-3-ultra-550b' : 'nemotron-super-vl-free'
         : 'gemini-4-hydrogen';
     } else if (prototype && env.NVIDIA_API_KEY) {
       author = kind === 'edit' && fileCount <= 3 ? 'qwen-4-35b' : 'nemotron-3.5-super-vl';
     } else {
-      author = selectDefaultAuthor(env, true, kind === 'edit' && fileCount <= 3 ? 'north-mini-code-free' : 'flint-v1-free');
+      author = selectDefaultAuthor(env, true);
     }
   } else if (prototype && env.NVIDIA_API_KEY) {
     author = kind === 'blueprint' ? 'nemotron-3-ultra-550b' : kind === 'edit' && fileCount <= 3 ? 'qwen-4-35b' : 'nemotron-3.5-super-vl';
   } else {
-    author = selectDefaultAuthor(env, false, 'flint-v1-free');
+    author = selectDefaultAuthor(env, false);
   }
 
   const alternate =
@@ -114,10 +118,10 @@ export function agentRouting(
       : alternate;
 
   const reviewer =
-    enabled && prototype && author !== 'nemotron-super-free' && author !== 'nemotron-3.5-lightning'
+    enabled && prototype && author !== 'nemotron-super-vl-free' && author !== 'nemotron-3.5-lightning'
       ? env.NVIDIA_API_KEY
         ? 'nemotron-3.5-lightning'
-        : 'nemotron-super-free'
+        : 'nemotron-super-vl-free'
       : prototype && env.NVIDIA_API_KEY && author !== 'nemotron-3.5-lightning'
         ? 'nemotron-3.5-lightning'
         : defaultReviewer;

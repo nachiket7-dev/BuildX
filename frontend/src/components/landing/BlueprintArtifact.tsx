@@ -7,7 +7,7 @@ import {
   ArrowRight,
   Layers,
 } from "../ui/icons";
-import { demoBlueprint as bp } from "./demoData";
+import { demoBlueprint as bp, demoFiles } from "./demoData";
 export type DemoArtifact =
   "features" | "schema" | "api" | "ui" | "architecture" | "code";
 
@@ -50,10 +50,8 @@ function renderHighlightedLine(line: string) {
 }
 
 export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
-  const codeFiles = Object.keys(bp.code.files) as Array<keyof typeof bp.code.files>;
-  const [selectedCodeFile, setSelectedCodeFile] = useState<keyof typeof bp.code.files>(
-    codeFiles[0] || "src/pages/Links.tsx",
-  );
+  const codeFiles = Object.keys(demoFiles) as Array<keyof typeof demoFiles>;
+  const [selectedCodeFile, setSelectedCodeFile] = useState(codeFiles[0]);
   if (view === "schema")
     return (
       <div className="blueprint-schema">
@@ -152,7 +150,7 @@ export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
       </div>
     );
   if (view === "code") {
-    const activeCode = bp.code.files[selectedCodeFile] || bp.code.files["src/pages/Links.tsx"];
+    const activeCode = demoFiles[selectedCodeFile];
     return (
       <div className="blueprint-code-layout">
         <div className="blueprint-code-files" role="tablist" aria-label="Sample generated files">
@@ -240,7 +238,7 @@ export function BlueprintArtifact({ view }: { view: DemoArtifact }) {
   return (
     <div className="blueprint-features">
       <div className="blueprint-feature-intro">
-        <span>PROJECT BRIEF</span>
+        <span>Project brief</span>
         <h4>{bp.description}</h4>
         <p>A focused workspace for {bp.targetUsers.toLowerCase()}.</p>
       </div>

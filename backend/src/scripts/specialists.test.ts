@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentRouting, independentReviewModels, prototypeModelsEnabled } from '../lib/llm/specialists';
+import { AGENT_FALLBACKS, agentRouting, independentReviewModels, prototypeModelsEnabled } from '../lib/llm/specialists';
 import { verifyFreeOpenRouter } from '../lib/llm/freeEligibility';
 import { ProviderCapacityError } from '../lib/llm/providerFailure';
 import { OpenRouterProvider } from '../lib/llm/openrouter';
@@ -10,9 +10,9 @@ import { GroqProvider } from '../lib/llm/groq';
 import { ZaiProvider } from '../lib/llm/zai';
 import { MistralProvider } from '../lib/llm/mistral';
 import { CustomOpenAIProvider } from '../lib/llm/customOpenAI';
-import { candidateModels, getProviderHealth, resolveModelKey } from '../lib/llm/router';
+import { candidateModels, getProviderHealth, LEGACY_MODEL_ALIASES, MODEL_MAP, PIPELINE_ROUTES, resolveModelKey } from '../lib/llm/router';
 
-const model = 'cohere/north-mini-code:free';
+const model = 'recursive/flint-v1.1:free';
 const tools = [{ type: 'function' as const, function: { name: 'read_file', description: 'Read', parameters: { type: 'object' } } }];
 
 function fixture(
@@ -31,14 +31,13 @@ function fixture(
 test('specialists are opt-in, task-specific, and preserve explicit model selection', () => {
   const env = { AGENT_MODEL_PROFILE: 'free-specialists' };
   assert.equal(agentRouting('edit', 1, undefined, {}).author, 'gemini-4-hydrogen');
-  assert.equal(agentRouting('edit', 1, undefined, env).author, 'north-mini-code-free');
-  assert.equal(agentRouting('edit', 4, undefined, env).author, 'flint-v1-free');
+  assert.equal(agentRouting('edit', 1, undefined, env).author, 'flint-v1-free');
   assert.equal(agentRouting('codegen', 0, undefined, env).author, 'flint-v1-free');
   assert.equal(agentRouting('blueprint', 0, undefined, env).author, 'gemini-4-hydrogen');
   assert.equal(agentRouting('edit', 1, 'gemini-3.5-flash', env).author, 'gemini-3.5-flash');
   assert.equal(
     agentRouting('blueprint', 0, undefined, { ...env, AGENT_ALLOW_PROTOTYPE_MODELS: 'true' }).author,
-    'nemotron-super-free',
+    'nemotron-super-vl-free',
   );
   assert.equal(
     agentRouting('blueprint', 0, undefined, { ...env, AGENT_ALLOW_PROTOTYPE_MODELS: 'true', NVIDIA_API_KEY: 'nvapi-test' }).author,
@@ -48,6 +47,13 @@ test('specialists are opt-in, task-specific, and preserve explicit model selecti
     agentRouting('codegen', 0, undefined, { ...env, AGENT_ALLOW_PROTOTYPE_MODELS: 'true', NVIDIA_API_KEY: 'nvapi-test' }).author,
     'nemotron-3.5-super-vl',
   );
+});
+
+test('every model that BuildX turns to is on its list, also for runs that name one from before', () => {
+  const routes = Object.values(PIPELINE_ROUTES).flatMap(({ primary, fallback, alternates = [] }) => [primary, fallback, ...alternates]);
+  for (const name of [...AGENT_FALLBACKS, ...routes, ...Object.values(LEGACY_MODEL_ALIASES)]) assert.ok(MODEL_MAP[name], name);
+  assert.equal(resolveModelKey('north-mini-code-free'), 'flint-v1-free');
+  assert.equal(resolveModelKey('glm-5.2'), 'gemini-4-hydrogen');
 });
 
 test('production cannot opt into prototype models and review excludes the current author', () => {
@@ -91,7 +97,7 @@ test('free eligibility requires current zero prices, capabilities and remaining 
   await assert.rejects(verifyFreeOpenRouter(model, 'synthetic', { tools }, fixture(model, undefined, 5, []).request), /tool support/);
   await assert.rejects(verifyFreeOpenRouter(model, 'synthetic', { responseFormat: { type: 'json_object' } }, fixture(model, undefined, 5, ['tools']).request), /JSON/);
   const paid = fixture();
-  await assert.rejects(verifyFreeOpenRouter('cohere/north-mini-code', 'synthetic', {}, paid.request), /:free/);
+  await assert.rejects(verifyFreeOpenRouter('recursive/flint-v1.1', 'synthetic', {}, paid.request), /:free/);
   assert.equal(paid.count(), 0);
   await assert.rejects(verifyFreeOpenRouter('unknown/model:free', 'synthetic', {}, fixture().request), /absent/);
 });

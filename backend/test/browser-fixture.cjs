@@ -6,7 +6,7 @@ const Module = require('node:module');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const root = path.resolve(__dirname, '../..');
-process.env.NODE_PATH = path.join(root, 'node_modules');
+process.env.NODE_PATH = ['backend/node_modules', 'node_modules'].map((folder) => path.join(root, folder)).join(path.delimiter);
 Module._initPaths();
 for (const key of Object.keys(process.env)) if (/API_KEY|DATABASE_URL|JWT_SECRET|AGENT_QUEUE_ENABLED/.test(key)) delete process.env[key];
 Object.assign(process.env, { JWT_SECRET: 'isolated-test-not-production', ALLOW_DB_FALLBACK: 'true', NODE_ENV: 'test' });

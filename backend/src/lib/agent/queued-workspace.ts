@@ -1,8 +1,9 @@
 import { getBlueprintOwnedByUser, getBlueprintFiles, getChatMessages, getUsageCount, assertWithinUsageLimit } from '../db';
 import { acquireWorkspace } from './store';
+import { applyChanges, changedFiles, stagedChanges } from './changes';
 import { runEngineeringAgent, AgentState } from './engine';
 import { revision } from './validation';
-import { generateMonorepoFiles } from '../scaffold';
+import { starterFiles } from '../codegen/foundation';
 import { trimBlueprintForAgent } from '../normalizeBlueprint';
 import { isPremiumModel, resolveModelId } from '../llm/router';
 import { createProgressReporter, type JobHandler } from './worker';
@@ -23,22 +24,22 @@ export const queuedWorkspaceHandler:JobHandler=async(job,context)=>{
   if(modelId)assertWithinUsageLimit(await getUsageCount(job.owner_id,modelId),modelId,5);
   const checkpoint=job.checkpoint as {sourceRevision:string;state:AgentState}|null;
   if(checkpoint && checkpoint.sourceRevision!==sourceRevision)throw new Error('Workspace changed since checkpoint');
-  const initial=saved.length?saved:job.kind==='codegen'?Object.entries(generateMonorepoFiles(blueprint.parsedBlueprint)).map(([path,content])=>({path,content})):[];
+  const initial=saved.length?saved:job.kind==='codegen'?Object.entries(starterFiles(blueprint.parsedBlueprint)).map(([path,content])=>({path,content})):[];
   if(!initial.length)throw new Error('Initialize the workspace before starting a chat job');
   const history = await getChatMessages(job.workspace_id, job.owner_id);
   const reporter = createProgressReporter(context.reportProgress);
   const result=await runEngineeringAgent(payload.prompt,initial,{
    taskKind: job.kind === 'codegen' ? 'codegen' : 'edit',
+   answers: job.kind === 'chat',
    model:payload.model,signal,activeFilePath:payload.activeFilePath,previewErrors:payload.previewErrors,history:history.slice(-6),schema:trimBlueprintForAgent(blueprint.parsedBlueprint),resume:checkpoint?.state,
    checkpoint:state=>context.checkpoint({sourceRevision,state}),
   },reporter.emit);
   signal.throwIfAborted();
   // A fresh codegen candidate includes the scaffold, not just model edits to it.
   if (!saved.length) {
-   const candidate = {...Object.fromEntries(initial.map(file=>[file.path,file.content])),
-    ...Object.fromEntries(result.modifiedFiles.map(file=>[file.path,file.content]))};
-   result.modifiedFiles=Object.entries(candidate).map(([path,content])=>({path,content}));
-   result.stagedDiffs=Object.fromEntries(Object.entries(candidate).map(([path,modified])=>[path,{original:'',modified}]));
+   const candidate=applyChanges(Object.fromEntries(initial.map(file=>[file.path,file.content])),result.modifiedFiles);
+   result.stagedDiffs=stagedChanges({},candidate);
+   result.modifiedFiles=changedFiles(result.stagedDiffs);
    result.revision=sourceRevision;
   }
   const assistantMeta = JSON.stringify({

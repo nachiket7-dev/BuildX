@@ -12,6 +12,8 @@ export interface CheckResult {
   status: "passed" | "failed" | "unavailable";
   output: string;
   revision: string;
+  /** It was only compiled, by BuildX itself, because there is no container to run it in. */
+  compiler?: boolean;
 }
 
 const SANDBOX_SECURITY_SCAN_SCRIPT = `

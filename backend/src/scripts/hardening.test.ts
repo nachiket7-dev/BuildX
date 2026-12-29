@@ -11,7 +11,7 @@ import { agentRouting } from '../lib/llm/specialists';
 import { markModelCooldown, resetAllCooldowns } from '../lib/llm/router';
 import { runEngineeringAgent } from '../lib/agent/engine';
 import { revision, validateFile } from '../lib/agent/validation';
-import { generateMonorepoFiles } from '../lib/scaffold';
+import { starterFiles } from '../lib/codegen/foundation';
 import type { LLMMessage, ModelTurn } from '../lib/llm/types';
 
 const tool = (name: string, args: unknown): ModelTurn => {
@@ -161,7 +161,7 @@ test('engine handles malformed report_blocker JSON, skips cooling fallback, and 
     );
     assert.equal(
       agentRouting('edit', 1, undefined, { AGENT_MODEL_PROFILE: 'free-specialists' }).author,
-      'north-mini-code-free',
+      'flint-v1-free',
     );
   } finally {
     await resetAllCooldowns();
@@ -170,7 +170,7 @@ test('engine handles malformed report_blocker JSON, skips cooling fallback, and 
 
   // 4. Scaffold escapes unsafe appName characters cleanly
   const fixture = require('../../test/fixtures/blueprint.json');
-  const escapedFiles = generateMonorepoFiles({
+  const escapedFiles = starterFiles({
     ...fixture,
     appName: 'Demo `App` "Quoted" <script>alert(1)</script> ${process.exit(1)}',
   });
@@ -203,7 +203,7 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
   const root = path.resolve(__dirname, '../../..');
   const distDir = path.resolve(__dirname, '..');
   const prevNodePath = process.env.NODE_PATH;
-  process.env.NODE_PATH = path.join(root, 'node_modules');
+  process.env.NODE_PATH = ['backend/node_modules', 'node_modules'].map((folder) => path.join(root, folder)).join(path.delimiter);
   (Module as any)._initPaths();
 
   const savedEnv = { ...process.env };
@@ -225,9 +225,7 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
 
   const db = load('lib/db.js');
   const { acquireWorkspace, newRun, saveRun } = load('lib/agent/store.js');
-  const uiEnhancerService = load('services/uiEnhancerService.js');
   const refineLib = load('lib/refine.js');
-  const routerLib = load('lib/llm/router.js');
 
   const app = load('app.js').default;
   const server = app.listen(0, '127.0.0.1');
@@ -266,7 +264,7 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
     assert.equal(signup.status, 201);
     const { token, user } = await signup.json() as any;
 
-    assert.equal((await req('/api/auth/login', 'POST', { email: 'ok@example.com', password: 'x'.repeat(129) })).status, 400);
+    assert.equal((await req('/api/auth/login', 'POST', { email: 'ok@example.com', password: 'x'.repeat(129) })).status, 401);
     assert.equal((await req('/api/auth/github/callback', 'POST', { code: 'abc', redirect_uri: 'https://evil.example/login/callback' })).status, 400);
 
     // Reject alg=none unsigned JWT
@@ -315,26 +313,15 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
       await releaseLock();
     }
 
-    // enhance-ui CAS check rejects concurrent modification with 409
-    await db.saveBlueprintFile(bpId, 'frontend/src/App.tsx', 'export default function App(){return <div>v1</div>;}', 'typescript');
-    routerLib.completeWithPipelineFallback = async () => ({ text: '', model: 'gemini-4-hydrogen', usedFallback: false });
-    const origEnhance = uiEnhancerService.enhanceVfsUi;
-    uiEnhancerService.enhanceVfsUi = async (id: string) => {
-      // Simulate concurrent save before CAS write completes
-      await db.saveBlueprintFile(id, 'frontend/src/App.tsx', 'export default function App(){return <div>v2-concurrent</div>;}', 'typescript');
-      await db.saveBlueprintFilesAtomically(
-        id,
-        [{ path: 'frontend/src/App.tsx', content: 'export default function App(){return <div>enhanced</div>;}', language: 'typescript' }],
-        { expected: { 'frontend/src/App.tsx': 'export default function App(){return <div>v1</div>;}' } },
-      );
-      return { updatedFiles: {}, modelUsed: 'gemini-4-hydrogen', usedFallback: false };
-    };
-    try {
-      const casRes = await req(`/api/blueprints/${bpId}/enhance-ui`, 'POST', {}, token);
-      assert.equal(casRes.status, 409);
-    } finally {
-      uiEnhancerService.enhanceVfsUi = origEnhance;
-    }
+    // A file that changed in the meantime is not overwritten
+    const page = (text: string) => `export default function App(){return <div>${text}</div>;}`;
+    await db.saveBlueprintFile(bpId, 'frontend/src/App.tsx', page('v2-concurrent'), 'typescript');
+    await assert.rejects(db.saveBlueprintFilesAtomically(
+      bpId,
+      [{ path: 'frontend/src/App.tsx', content: page('mine'), language: 'typescript' }],
+      { expected: { 'frontend/src/App.tsx': page('v1') } },
+    ), { code: 'WORKSPACE_CONFLICT' });
+    assert.equal((await db.getBlueprintFiles(bpId)).find((file: { path: string }) => file.path === 'frontend/src/App.tsx').content, page('v2-concurrent'));
 
     // Agent validation & stale run cancellation
     assert.equal((await req(`/api/agent/${bpId}/chat`, 'POST', { prompt: 'hi', activeFilePath: '../etc/passwd' }, token)).status, 400);
@@ -465,6 +452,73 @@ test('hardened Express HTTP routes enforce validation, CAS conflicts, quota limi
     const forkedFilesBody = await forkedFilesRes.json() as { data: { files: Array<{ path: string }> } };
     assert.ok(forkedFilesBody.data.files.some((f) => f.path === 'frontend/src/App.tsx'));
     assert.ok(!forkedFilesBody.data.files.some((f) => f.path === 'backend/.env'));
+
+    // With a run id, a refinement goes on without its request, and can be collected or stopped
+    const refinedId = await db.saveBlueprint('Refined in the background', fixture, user.id, false);
+    const refineRun = async (runId: string) =>
+      (await req('/api/blueprint/refine', 'POST', { id: refinedId, message: 'Rename the app', runId }, token)).status;
+    const runState = async (runId: string, method = 'GET', by = token) => {
+      const response = await req(`/api/blueprint/refine/${runId}`, method, undefined, by);
+      return response.ok ? await response.json() as any : response.status;
+    };
+    const savedNameAndVersions = async () => [
+      (await db.getBlueprintOwnedByUser(refinedId, user.id)).parsedBlueprint.appName,
+      (await db.listBlueprintVersions(refinedId, user.id)).length,
+    ];
+    const until = async (condition: () => unknown) => {
+      for (let i = 0; i < 200; i++) {
+        if (await condition()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.fail('Waited too long');
+    };
+    let started = 0;
+    let answer = () => {};
+    // The AI answers when told to, and also after a Stop.
+    refineLib.refineBlueprint = async (bp: any, _message: string, _model: unknown, signal: AbortSignal) => {
+      const appName = `Renamed ${++started}`;
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      return { ...bp, appName };
+    };
+
+    assert.equal(await refineRun('first-run'), 202);
+    assert.equal(await refineRun('first-run'), 202);
+    await until(() => started);
+    assert.equal(started, 1, 'the same request twice starts one run');
+    assert.deepEqual(await runState('first-run'), { status: 'running' });
+    assert.deepEqual(
+      [await runState('first-run', 'GET', ''), await runState('first-run', 'GET', otherToken), await runState('unknown-run'), await runState('x')],
+      [401, 404, 404, 400],
+    );
+    answer();
+    await until(async () => (await runState('first-run')).status !== 'running');
+    assert.equal((await runState('first-run')).data.appName, 'Renamed 1');
+    assert.deepEqual(await savedNameAndVersions(), ['Renamed 1', 1]);
+    assert.equal((await runState('first-run', 'DELETE')).data.appName, 'Renamed 1', 'a Stop that comes too late gets the result');
+
+    // Stop leaves the project alone, even if the answer still arrives. It only works for the run's own account.
+    assert.equal(await refineRun('second-run'), 202);
+    await until(() => started === 2);
+    await runState('second-run', 'DELETE', otherToken);
+    assert.deepEqual(await runState('second-run'), { status: 'running' });
+    assert.deepEqual(await runState('second-run', 'DELETE'), { status: 'cancelled' });
+    assert.deepEqual(await runState('second-run'), { status: 'cancelled' });
+    assert.deepEqual(await savedNameAndVersions(), ['Renamed 1', 1]);
+
+    // A Stop that overtakes its request keeps it from starting
+    assert.deepEqual(await runState('third-run', 'DELETE'), { status: 'cancelled' });
+    assert.equal(await refineRun('third-run'), 202);
+    assert.deepEqual(await runState('third-run'), { status: 'cancelled' });
+    assert.equal(started, 2);
+
+    // A failure is explained
+    refineLib.refineBlueprint = async () => { throw new Error('Agent call budget exhausted'); };
+    assert.equal(await refineRun('fourth-run'), 202);
+    await until(async () => (await runState('fourth-run')).status !== 'running');
+    assert.match((await runState('fourth-run')).error, /^The AI used all its steps .* Your blueprint was not changed\./);
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

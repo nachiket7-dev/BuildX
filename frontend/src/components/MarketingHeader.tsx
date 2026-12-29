@@ -2,6 +2,7 @@ import { Logo } from "./Logo";
 import { lazy, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Menu } from './ui/icons';
+import { AccountLink } from "./AccountLink";
 import { DesktopDownload } from "./DesktopDownload";
 import { MountOnOpen } from "./ui/MountOnOpen";
 
@@ -38,11 +39,9 @@ export function MarketingHeader() {
           </nav>
           <div className="marketing-header-actions">
             <div className="hidden md:inline-flex"><DesktopDownload /></div>
-            <Link className="hidden md:inline-flex ui-button ui-button--ghost" to="/login">
-              Sign in
-            </Link>
+            <AccountLink className="hidden md:inline-flex ui-button ui-button--ghost" />
             <Link to="/create" className="ui-button ui-button--primary">
-              Launch Studio <ArrowUpRight size={15} />
+              Launch Studio
             </Link>
             <button
               type="button"

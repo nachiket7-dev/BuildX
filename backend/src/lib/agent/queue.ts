@@ -1,9 +1,10 @@
 import { randomUUID, createHash } from 'crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
+import { databaseJson } from '../databaseJson';
 
 const inputSchema=z.object({owner:z.string().min(1).max(200),workspace:z.string().min(1).max(200),
-  key:z.string().min(1).max(200),kind:z.enum(['chat','blueprint','codegen','repair','refine','regenerate']),payload:z.record(z.unknown()),maxAttempts:z.number().int().min(1).max(5).default(3)}).strict();
+  key:z.string().min(1).max(200),kind:z.enum(['chat','blueprint','codegen','repair','refine','regenerate']),payload:z.record(z.string(),z.unknown()),maxAttempts:z.number().int().min(1).max(5).default(3)}).strict();
 export type JobInput=z.input<typeof inputSchema>;
 export interface Job {
  id:string; request_key:string; owner_id:string; workspace_id:string; kind:string; payload:Record<string,unknown>;
@@ -168,14 +169,14 @@ export class AgentQueue {
   if(!result.rowCount)throw lost();
  }
  async checkpoint(job:Job,state:unknown) {
-  const serialized=JSON.stringify(state);
+  const serialized=databaseJson(state);
   if(!serialized || Buffer.byteLength(serialized)>4000000)throw new Error('Checkpoint must be JSON under 4MB');
   const result=await this.pool.query(`UPDATE agent_jobs SET checkpoint=$3,updated_at=clock_timestamp()
    WHERE id=$1 AND fence=$2 AND status='running' AND NOT cancel_requested AND lease_until>clock_timestamp()`,[job.id,job.fence,serialized]);
   if(!result.rowCount)throw lost();
  }
  async reportProgress(job:Job,progress:unknown) {
-  const serialized=JSON.stringify(progress);
+  const serialized=databaseJson(progress);
   if(!serialized || Buffer.byteLength(serialized)>65536)return;
   await this.pool.query(`UPDATE agent_jobs SET progress=$3,updated_at=clock_timestamp()
    WHERE id=$1 AND fence=$2 AND status='running' AND NOT cancel_requested AND lease_until>clock_timestamp()`,[job.id,job.fence,serialized]);
@@ -197,7 +198,7 @@ export class AgentQueue {
  /** Commit effects through this transaction client ONLY. No external calls or
   * writes through another pool: those cannot be rolled back or fenced. */
  async complete(job:Job,result:unknown,commit?:(client:PoolClient)=>Promise<void>) {
-  const serialized=JSON.stringify(result);
+  const serialized=databaseJson(result);
   if(!serialized||Buffer.byteLength(serialized)>4000000)throw new Error('Result must be JSON under 4MB');
   const client=await this.pool.connect();
   try {

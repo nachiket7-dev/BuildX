@@ -1,7 +1,8 @@
 import { Blueprint, BlueprintSchema, type BuildTask, type IntakeAnswers, type UserStory } from './types';
-import { generateMonorepoFiles } from './scaffold';
 import { matchTerms, type TermGroup } from './termMatch';
-import { isPlausibleBackendApp, isPlausibleFrontendApp } from './codegen/skeletonizer';
+import { repairCode, undoDoubleEscaping } from './codeText';
+import { withNames } from './codegen/belongings';
+import { databaseSql } from './codegen/schemaSql';
 
 const VALID_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
 type ValidMethod = (typeof VALID_METHODS)[number];
@@ -171,14 +172,6 @@ export function sanitizeEffortCost(rawCost: unknown): string {
   return trimmed;
 }
 
-function unescapeString(str: string): string {
-  return str
-    .replace(/\\n/g, '\n')
-    .replace(/\\t/g, '\t')
-    .replace(/\\"/g, '"')
-    .replace(/\\\\/g, '\\');
-}
-
 export function formatSQL(sql: string): string {
   if (!sql) return '';
   
@@ -195,16 +188,14 @@ export function formatSQL(sql: string): string {
     // Handle comments
     if (!inDoubleQuote && !inSingleQuote) {
       if (char === '-' && nextChar === '-') {
-        if (currentStatement.trim()) {
-          statements.push(currentStatement.trim());
-          currentStatement = '';
-        }
         let comment = '';
         while (i < cleanSql.length && cleanSql[i] !== '\n') {
           comment += cleanSql[i];
           i++;
         }
-        statements.push(comment.trim());
+        // Inside a statement, it stays where it is.
+        if (currentStatement.trim()) currentStatement += `${comment}\n`;
+        else statements.push(comment.trim());
         continue;
       }
     }
@@ -235,7 +226,7 @@ export function formatSQL(sql: string): string {
     }
     
     const createTableMatch = stmt.match(/^(CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)([a-zA-Z0-9_`"]+)\s*\(([\s\S]*)\);?$/i);
-    if (createTableMatch) {
+    if (createTableMatch && !stmt.includes('--')) {
       const prefix = createTableMatch[1];
       const tableName = createTableMatch[2];
       const colsString = createTableMatch[3].trim();
@@ -292,6 +283,40 @@ export function normalizeStringArray(raw: unknown): string[] | undefined {
     .filter(Boolean);
 }
 
+/** Example rows shown to the AI as a format guide. Left in place, they are not a plan. */
+export const PLAN_EXAMPLES: { userStories: UserStory[]; tasks: BuildTask[] } = {
+  userStories: [
+    {
+      id: 'US-1',
+      asA: 'User role',
+      iWant: 'Goal',
+      soThat: 'Outcome',
+      acceptanceCriteria: ['WHEN user triggers action THEN system SHALL respond with expected state'],
+      featureRef: 'Core feature',
+    },
+  ],
+  tasks: [
+    {
+      id: 'T-1',
+      title: 'Implement core task',
+      phase: 'Backend',
+      estimatedHours: 4,
+      dependencies: [],
+      featureRef: 'Core feature',
+      endpointRefs: ['/api/example'],
+      tableRefs: ['items'],
+      screenRefs: ['Dashboard'],
+    },
+  ],
+};
+
+/** True when the blueprint has real user stories and build tasks. */
+export function hasPlan(blueprint: Pick<Blueprint, 'userStories' | 'tasks'>): boolean {
+  return Boolean(
+    normalizeUserStories(blueprint.userStories)?.length && normalizeBuildTasks(blueprint.tasks)?.length
+  );
+}
+
 export function normalizeUserStories(raw: unknown): UserStory[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const stories: UserStory[] = [];
@@ -300,7 +325,7 @@ export function normalizeUserStories(raw: unknown): UserStory[] | undefined {
     const row = entry as Record<string, unknown>;
     const asA = String(row.asA ?? row.role ?? row.persona ?? 'User').trim() || 'User';
     const iWant = String(row.iWant ?? row.goal ?? row.action ?? row.title ?? '').trim();
-    if (!iWant) return;
+    if (!iWant || iWant === PLAN_EXAMPLES.userStories[0].iWant) return;
     const soThat = typeof (row.soThat ?? row.benefit) === 'string'
       ? String(row.soThat ?? row.benefit).trim()
       : undefined;
@@ -332,7 +357,7 @@ export function normalizeBuildTasks(raw: unknown): BuildTask[] | undefined {
     if (!entry || typeof entry !== 'object') return;
     const row = entry as Record<string, unknown>;
     const title = String(row.title ?? row.name ?? '').trim();
-    if (!title) return;
+    if (!title || title === PLAN_EXAMPLES.tasks[0].title) return;
     const rawHours = Number(row.estimatedHours ?? row.hours ?? row.estimate);
     const estimatedHours = Number.isFinite(rawHours) && rawHours >= 0
       ? Math.round(rawHours * 10) / 10
@@ -378,10 +403,7 @@ export function deriveEffortTimeFromTasks(tasks?: BuildTask[]): string | undefin
   return `${weeks} ${weeks === 1 ? 'week' : 'weeks'} (~${Math.round(totalHours)}h across ${tasks.length} tasks)`;
 }
 
-export function applyBlueprintFallbacks(
-  partial: Record<string, unknown>,
-  options?: { skipScaffoldRegen?: boolean }
-): Blueprint {
+export function applyBlueprintFallbacks(partial: Record<string, unknown>): Blueprint {
   const f = (partial.features as Record<string, unknown>) ?? {};
   const a = (partial.architecture as Record<string, unknown>) ?? {};
   const code = (partial.code as Record<string, unknown>) ?? {};
@@ -414,7 +436,7 @@ export function applyBlueprintFallbacks(
   });
 
   // Build SQL / Mongoose code with fallback generation for MongoDB
-  let sqlCode = unescapeString(String(code.sql ?? ''));
+  let sqlCode = undoDoubleEscaping(String(code.sql ?? ''));
   const sqlTrimmed = sqlCode.trim();
   const sqlIsEmpty = !sqlTrimmed || sqlTrimmed === '-- No SQL generated';
 
@@ -457,9 +479,9 @@ export function applyBlueprintFallbacks(
       : rawEffortTime || derivedEffortTime || 'Estimate unavailable';
 
   const blueprint: Blueprint = {
-    appName: unescapeString(String(partial.appName ?? partial.name ?? partial.title ?? 'Untitled App').trim() || 'Untitled App'),
-    description: unescapeString(String(partial.description ?? 'No description provided.').trim() || 'No description provided.'),
-    targetUsers: unescapeString(String(partial.targetUsers ?? 'General users').trim() || 'General users'),
+    appName: undoDoubleEscaping(String(partial.appName ?? partial.name ?? partial.title ?? 'Untitled App').trim() || 'Untitled App'),
+    description: undoDoubleEscaping(String(partial.description ?? 'No description provided.').trim() || 'No description provided.'),
+    targetUsers: undoDoubleEscaping(String(partial.targetUsers ?? 'General users').trim() || 'General users'),
     complexity: safeComplexity(partial.complexity),
     features: {
       authentication: Array.isArray(f.authentication) ? f.authentication.map(String) : [],
@@ -487,13 +509,9 @@ export function applyBlueprintFallbacks(
       flow: String(a.flow ?? 'Frontend → API → Database'),
     },
     code: {
-      frontend: unescapeString(String(code.frontend ?? '')),
-      backend: unescapeString(String(code.backend ?? '')),
+      frontend: repairCode(String(code.frontend ?? ''), 'tsx'),
+      backend: repairCode(String(code.backend ?? ''), 'ts'),
       sql: isMongo ? sqlCode : formatSQL(sqlCode),
-      // Carry forward any existing files map (populated below if missing)
-      files: (typeof code.files === 'object' && code.files !== null && !Array.isArray(code.files))
-        ? code.files as Record<string, string>
-        : undefined,
     },
     effort: {
       time: effortTime,
@@ -518,64 +536,13 @@ export function applyBlueprintFallbacks(
       : {}),
   };
 
-  // Auto-populate code.files for AI output — skip when loading an already-saved blueprint
-  const hasDbMismatch = blueprint.code.files && (
-    isMongo
-      ? !blueprint.code.files['backend/schema.js']
-      : (!blueprint.code.files['backend/schema.sql'] || Boolean(blueprint.code.files['backend/schema.js']))
-  );
-
-  if (
-    !options?.skipScaffoldRegen &&
-    (!blueprint.code.files || Object.keys(blueprint.code.files).length === 0 || hasDbMismatch)
-  ) {
-    try {
-      blueprint.code.files = generateMonorepoFiles(blueprint);
-    } catch {
-      // Non-critical: if scaffold generation fails, code.files stays undefined
-      // and the frontend CodeStudio will fall back to the legacy tab view.
-    }
-  }
-
-  // Ensure that files in the folder tree stay in sync with the top-level custom code properties
-  if (blueprint.code.files) {
-    syncBlueprintCodeFiles(blueprint, isMongo);
-  }
-
   return blueprint;
 }
 
-/** Sync plausible top-level blueprint.code fields into blueprint.code.files without overwriting scaffolds with placeholders or broken snippets. */
-export function syncBlueprintCodeFiles(blueprint: Blueprint, isMongo: boolean): void {
-  const files = blueprint.code.files;
-  if (!files) return;
-
-  const isNext =
-    blueprint.stack?.framework === 'next' ||
-    blueprint.architecture.frontend.toLowerCase().includes('next');
-
-  if (isPlausibleFrontendApp(blueprint.code.frontend)) {
-    const code = blueprint.code.frontend.trim();
-    if (isNext) {
-      files['frontend/src/app/page.tsx'] = /^['"]use client['"]/.test(code) ? code : `'use client';\n\n${code}`;
-    } else {
-      files['frontend/src/App.tsx'] = code;
-    }
-  }
-
-  if (isPlausibleBackendApp(blueprint.code.backend)) {
-    files['backend/src/app.ts'] = blueprint.code.backend.trim();
-  }
-
-  if (blueprint.code.sql && blueprint.code.sql.trim()) {
-    if (isMongo) {
-      files['backend/schema.js'] = blueprint.code.sql;
-      delete files['backend/schema.sql'];
-    } else {
-      files['backend/schema.sql'] = blueprint.code.sql;
-      delete files['backend/schema.js'];
-    }
-  }
+/** The model of a table: "order_items" and "order items" are both OrderItems. */
+function modelNameOf(table: string): string {
+  const name = table.split(/[^A-Za-z0-9]+/).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join('');
+  return /^[A-Z]/.test(name) ? name : `Table${name}`;
 }
 
 /** Generate Mongoose schema code from normalized schema tables (for MongoDB blueprints). */
@@ -588,7 +555,7 @@ function generateMongooseSchemas(
   ];
 
   for (const table of schema) {
-    const modelName = table.table.charAt(0).toUpperCase() + table.table.slice(1).replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+    const modelName = modelNameOf(table.table);
     const schemaName = `${modelName}Schema`;
 
     lines.push(`// ── ${modelName} ─────────────────────────`);
@@ -596,6 +563,7 @@ function generateMongooseSchemas(
 
     for (const col of table.columns) {
       if (col.name === '_id' || col.name === 'id') continue; // Mongoose auto-generates _id
+      const field = /^[A-Za-z_$][\w$]*$/.test(col.name) ? col.name : JSON.stringify(col.name);
       const mongoType = mapToMongooseType(col.type);
       const extras: string[] = [];
       if (col.note) {
@@ -605,16 +573,15 @@ function generateMongooseSchemas(
         if (noteLower.includes('ref:') || noteLower.includes('fk')) {
           const refMatch = col.note.match(/ref:\s*(\w+)/i);
           if (refMatch) {
-            const refModel = refMatch[1].charAt(0).toUpperCase() + refMatch[1].slice(1);
-            lines.push(`  ${col.name}: { type: mongoose.Schema.Types.ObjectId, ref: '${refModel}' },`);
+            lines.push(`  ${field}: { type: mongoose.Schema.Types.ObjectId, ref: '${modelNameOf(refMatch[1])}' },`);
             continue;
           }
         }
       }
       if (extras.length > 0) {
-        lines.push(`  ${col.name}: { type: ${mongoType}, ${extras.join(', ')} },`);
+        lines.push(`  ${field}: { type: ${mongoType}, ${extras.join(', ')} },`);
       } else {
-        lines.push(`  ${col.name}: ${mongoType},`);
+        lines.push(`  ${field}: ${mongoType},`);
       }
     }
 
@@ -624,10 +591,7 @@ function generateMongooseSchemas(
     lines.push('');
   }
 
-  lines.push(`module.exports = { ${schema.map(t => {
-    const n = t.table.charAt(0).toUpperCase() + t.table.slice(1).replace(/_([a-z])/g, (_, c) => c.toUpperCase());
-    return n;
-  }).join(', ')} };`);
+  lines.push(`module.exports = { ${schema.map((table) => modelNameOf(table.table)).join(', ')} };`);
 
   return lines.join('\n');
 }
@@ -667,18 +631,19 @@ export function trimBlueprintForAgent(blueprint: Blueprint): Record<string, unkn
 }
 
 /** Coerce client-sent blueprint payloads (including saved metadata) into a valid Blueprint. */
-export function coerceBlueprintInput(
-  input: unknown,
-  options?: { skipScaffoldRegen?: boolean }
-): Blueprint {
+export function coerceBlueprintInput(input: unknown): Blueprint {
   const partial =
     typeof input === 'object' && input !== null
       ? stripMetaFields(input as Record<string, unknown>)
       : {};
 
-  const withFallbacks = applyBlueprintFallbacks(partial, options);
+  const withFallbacks = applyBlueprintFallbacks(partial);
   const result = BlueprintSchema.safeParse(withFallbacks);
-  return result.success ? result.data : withFallbacks;
+  const blueprint = result.success ? result.data : withFallbacks;
+  const named = withNames(blueprint);
+  if (!/mongo/i.test(named.architecture.database)) named.code = { ...named.code, sql: databaseSql(named) };
+  else if (named !== blueprint) named.code = { ...named.code, sql: generateMongooseSchemas(named.schema) };
+  return named;
 }
 
 /** Merge optional intake clarifying answers into the generation prompt text without altering saved raw idea text. */

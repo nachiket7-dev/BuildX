@@ -25,6 +25,8 @@ export interface CompletionOptions {
   tools?: ToolDefinition[];
   signal?: AbortSignal;
   reasoningEffort?: 'low' | 'medium' | 'high' | 'xhigh';
+  /** How long the provider may take to start answering, if not as long as usual. */
+  timeoutMs?: number;
 }
 
 export interface LLMProvider {
@@ -40,22 +42,18 @@ export interface LLMProvider {
  *
  * - PLANNING        → blueprint planning and orchestration
  * - INGESTION       → source/workspace context parsing
- * - DIFF_GENERATION → surgical patch output
  * - AUTO_FIX        → error-driven self-correction
  * - CODE_GENERATION → scaffold file generation
  * - REFINEMENT      → blueprint patch/refinement
  * - PREVIEW_GENERATION → AI-enhanced HTML preview generation
- * - SCHEMA_VERIFIER → schema and output integrity verification
  */
 export type PipelineStage =
   | 'PLANNING'
   | 'INGESTION'
-  | 'DIFF_GENERATION'
   | 'AUTO_FIX'
   | 'CODE_GENERATION'
   | 'REFINEMENT'
-  | 'PREVIEW_GENERATION'
-  | 'SCHEMA_VERIFIER';
+  | 'PREVIEW_GENERATION';
 
 /**
  * A primary+fallback model pair for a pipeline stage.
@@ -68,14 +66,4 @@ export interface PipelineRoute {
   fallback: string;   // internal model key (e.g. 'flint-v1-free')
   alternates?: string[]; // ordered mid-tier cross-provider backups filtered by configured keys
   emergency?: string; // optional final escape hatch (e.g. 'gemini-3.5-flash-lite')
-}
-
-/**
- * Extended completion options that carry an optional pipeline stage hint.
- * When `stage` is provided and callers use `completeWithPipelineFallback`,
- * the stage-level routing and failover logic kicks in automatically.
- */
-export interface PipelineCompletionOptions extends CompletionOptions {
-  /** If set, the router uses the stage-specific primary model. */
-  stage?: PipelineStage;
 }

@@ -24,7 +24,7 @@ async function request(path,method='GET',body,token){return fetch(base+path,{met
  await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
  base='http://127.0.0.1:'+server.address().port;
  const token=jwt.sign({userId:owner,email:'test@example.test'},process.env.JWT_SECRET);
- const other=jwt.sign({userId:randomUUID(),email:'other@example.test'},process.env.JWT_SECRET);
+ const other=jwt.sign({userId:await db.createUser('Other',randomUUID()+'@example.test','unused'),email:'other@example.test'},process.env.JWT_SECRET);
  const endpoint='/api/agent/blueprint-jobs';
  const input={key:randomUUID(),idea:'Build a synthetic test project',model:'pipeline'};
  assert.equal((await request(endpoint,'POST',input)).status,401);

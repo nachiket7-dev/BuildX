@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, type FormEvent, type MouseEvent } from "react";
 import { useReducedMotion } from "framer-motion";
-import { ArrowUpRight, Layers, Check } from "./ui/icons";
+import { Layers, Check } from "./ui/icons";
 import { ModelSelectorPill } from "./ModelSelectorPill";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { EXAMPLE_IDEAS } from "../lib/utils";
@@ -159,9 +159,6 @@ export function CreateProjectForm({
     <section className="creation-studio">
       <div className="studio-intro">
         <div className="studio-writing">
-          <p className="studio-eyebrow">
-            <span aria-hidden="true" /> THE ARCHITECTURE STUDIO
-          </p>
           <h1>
             It starts
             <br />
@@ -174,8 +171,8 @@ export function CreateProjectForm({
           </p>
           {sessionError && (
             <div className="studio-session-error" role="alert">
-              <p>We couldn’t verify your session. Your draft is still here.</p>
-              <Button onClick={retrySession}>Retry session check</Button>
+              <p>{sessionError}{draft.idea.trim() && " Your draft is still here."}</p>
+              <Button onClick={retrySession}>Try again</Button>
             </div>
           )}
           <form
@@ -201,21 +198,18 @@ export function CreateProjectForm({
               }}
             />
             <div className="studio-composer-footer">
-              {tooLong ? (
-                <span className="studio-draft text-red-400">
-                  {trimmedLen.toLocaleString()} / {MAX_IDEA_CHARS.toLocaleString()} chars · too long
-                </span>
-              ) : trimmedLen >= 10 ? (
-                <span className="studio-draft studio-draft--ready">
-                  <Check size={12} aria-hidden="true" /> Ready · {trimmedLen.toLocaleString()} / {MAX_IDEA_CHARS.toLocaleString()} chars
-                </span>
-              ) : trimmedLen > 0 ? (
-                <span className="studio-draft">
-                  {10 - trimmedLen} more {10 - trimmedLen === 1 ? "character" : "characters"} · {trimmedLen} / {MAX_IDEA_CHARS.toLocaleString()}
-                </span>
-              ) : (
-                <span className="studio-draft">0 / {MAX_IDEA_CHARS.toLocaleString()} chars</span>
-              )}
+              {/* The length only matters at its two ends. */}
+              <span className={`studio-draft ${tooLong ? "text-red-400" : trimmedLen >= 10 ? "studio-draft--ready" : ""}`}>
+                {trimmedLen > MAX_IDEA_CHARS * 0.9 ? (
+                  `${trimmedLen.toLocaleString()} of ${MAX_IDEA_CHARS.toLocaleString()} characters`
+                ) : trimmedLen >= 10 ? (
+                  <>
+                    <Check size={16} aria-hidden="true" /> Ready
+                  </>
+                ) : (
+                  trimmedLen > 0 && `${10 - trimmedLen} more ${10 - trimmedLen === 1 ? "character" : "characters"}`
+                )}
+              </span>
               <Button
                 type="submit"
                 variant="primary"
@@ -225,7 +219,6 @@ export function CreateProjectForm({
                 disabled={Boolean(user) && !authReady}
               >
                 {user ? "Generate blueprint" : "Sign in to build"}
-                <ArrowUpRight size={17} />
               </Button>
             </div>
           </form>
@@ -236,8 +229,8 @@ export function CreateProjectForm({
             {tooLong
               ? `Keep your idea under ${MAX_IDEA_CHARS.toLocaleString()} characters.`
               : invalid
-                ? "Add a little more detail—at least 10 characters."
-                : "Describe who it’s for and what it should do (up to 5,000 chars). ⌘ / Ctrl + Enter to continue."}
+                ? "Add a little more detail, at least 10 characters."
+                : "Describe who it’s for and what it should do."}
           </p>
           <div className="studio-controls-row">
             <button
@@ -247,17 +240,12 @@ export function CreateProjectForm({
               disabled={isLoading}
               aria-haspopup="dialog"
             >
-              <Layers size={15} />
+              <Layers size={16} aria-hidden />
               <span>
-                {STACK_LABELS[draft.stack.framework]}
-                <b> / </b>
-                {STACK_LABELS[draft.stack.db]}
-                <b> / </b>
+                {STACK_LABELS[draft.stack.framework]}, {STACK_LABELS[draft.stack.db]},{" "}
                 {STACK_LABELS[draft.stack.auth]}
               </span>
-              <strong>
-                Configure <ArrowUpRight size={12} />
-              </strong>
+              <strong>Change</strong>
             </button>
             <ModelSelectorPill align="right" disabled={isLoading} />
           </div>
@@ -265,10 +253,7 @@ export function CreateProjectForm({
         <StudioBlueprint stack={draft.stack} />
       </div>
       <div className="studio-starting-points">
-        <div className="studio-section-label">
-          <span>A LITTLE INSPIRATION</span>
-          <span>Choose a starting point. Make it yours.</span>
-        </div>
+        <h2>Or start from an example</h2>
         <div className="studio-examples">
           {EXAMPLE_IDEAS.slice(0, 4).map((example, index) => (
             <button
@@ -300,28 +285,8 @@ export function CreateProjectForm({
                 <i />
                 <i />
               </div>
-              <span className="studio-example-meta">
-                <span>
-                  {["Marketplace", "SaaS CRM", "Learning", "Hiring"][index]}
-                </span>
-                <span>
-                  {["Next.js · PG", "Express · PG", "Next.js · Supa", "Fastify · PG"][index]}
-                </span>
-              </span>
-              <span className="studio-example-title">
-                {example.label}
-                <ArrowUpRight size={15} />
-              </span>
-              <span className="studio-example-description">
-                {
-                  [
-                    "Discovery. Orders. Delivery.",
-                    "Contacts. Pipelines. Teams.",
-                    "Courses. Progress. Learning.",
-                    "Talent. Projects. Contracts.",
-                  ][index]
-                }
-              </span>
+              <span className="studio-example-title">{example.label}</span>
+              <span className="studio-example-description">{example.idea}</span>
             </button>
           ))}
         </div>
@@ -403,6 +368,9 @@ export function CreateProjectForm({
                   { value: "nextauth", label: "NextAuth" },
                 ]}
               />
+              {draft.stack.auth === "nextauth" && draft.stack.framework !== "next" && (
+                <p>NextAuth needs Next.js. With this framework, the app gets its own sign-in with email and password.</p>
+              )}
             </div>
           </div>
         </div>
@@ -411,14 +379,14 @@ export function CreateProjectForm({
           variant="primary"
           onClick={() => setConfiguring(false)}
         >
-          Done <Check size={15} />
+          Done
         </Button>
       </Modal>
       <Modal
         isOpen={clarifying}
         onClose={() => setClarifying(false)}
-        title="Sharpen your brief (optional)"
-        description="Answer up to three quick questions to guide user stories, MVP boundaries, and integrations—or skip straight to generation."
+        title="Sharpen your brief"
+        description="Three optional questions. The answers shape who the app is for, what the first version contains and which services it uses."
         size="md"
       >
         <form
@@ -429,8 +397,8 @@ export function CreateProjectForm({
           }}
         >
           <div className="space-y-1.5">
-            <label htmlFor="intake-audience" className="block text-xs font-medium text-zinc-200">
-              1. Who are the primary users &amp; roles?
+            <label htmlFor="intake-audience" className="block text-ui font-medium text-zinc-200">
+              Who will use it?
             </label>
             <Input
               id="intake-audience"
@@ -441,13 +409,13 @@ export function CreateProjectForm({
                   intake: { ...d.intake, audience: e.target.value },
                 }))
               }
-              placeholder="e.g., Solo clinic admins, practitioners, and patients"
+              placeholder="Receptionists, doctors and patients of a small clinic"
               maxLength={500}
             />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="intake-scope" className="block text-xs font-medium text-zinc-200">
-              2. What belongs in v1 vs later? (Scope &amp; constraints)
+            <label htmlFor="intake-scope" className="block text-ui font-medium text-zinc-200">
+              What belongs in the first version, and what can wait?
             </label>
             <Input
               id="intake-scope"
@@ -458,13 +426,13 @@ export function CreateProjectForm({
                   intake: { ...d.intake, scope: e.target.value },
                 }))
               }
-              placeholder="e.g., Focus on booking & reminders; defer insurance billing"
+              placeholder="Booking and reminders first, insurance billing later"
               maxLength={500}
             />
           </div>
           <div className="space-y-1.5">
-            <label htmlFor="intake-integrations" className="block text-xs font-medium text-zinc-200">
-              3. Any must-have integrations or webhooks?
+            <label htmlFor="intake-integrations" className="block text-ui font-medium text-zinc-200">
+              Which other services should it work with?
             </label>
             <Input
               id="intake-integrations"
@@ -475,11 +443,11 @@ export function CreateProjectForm({
                   intake: { ...d.intake, integrations: e.target.value },
                 }))
               }
-              placeholder="e.g., Stripe checkout, Resend email, Google Calendar"
+              placeholder="Payments with Stripe, Google Calendar"
               maxLength={500}
             />
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+          <div className="flex flex-col-reverse justify-between gap-2 pt-4 border-t border-default sm:flex-row">
             <Button
               type="button"
               variant="secondary"
@@ -492,7 +460,6 @@ export function CreateProjectForm({
               variant="primary"
             >
               Generate blueprint
-              <ArrowUpRight size={15} />
             </Button>
           </div>
         </form>

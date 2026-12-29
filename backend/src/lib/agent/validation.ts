@@ -1,6 +1,11 @@
 import ts from "typescript";
 import { createHash } from "crypto";
 
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+
+/** Files such as `.env`, with passwords and keys of a person. */
+export const isSettingsFile = (path: string) => /(^|\/)\.env($|\.)/.test(path);
+
 export function isWorkspacePath(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -41,7 +46,7 @@ export function validateFile(path: string, content: string): string[] {
       return [String(error)];
     }
   }
-  if (/\.[cm]?[jt]sx?$/.test(path)) {
+  if (CODE_FILE.test(path)) {
     const kind = /\.tsx$/.test(path)
       ? ts.ScriptKind.TSX
       : /\.jsx$/.test(path)
@@ -76,7 +81,8 @@ function resolveVirtualRelativePath(
 ): string | null {
   if (!specifier.startsWith(".")) return null;
   const parts = fromPath.split("/").slice(0, -1);
-  for (const segment of specifier.split("/")) {
+  // Bundlers let an import end in a hint such as "?url".
+  for (const segment of specifier.replace(/\?.*$/, "").split("/")) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
       if (!parts.length) return null;
@@ -103,6 +109,19 @@ function resolveVirtualRelativePath(
   return null;
 }
 
+/** The code files that import one of these paths. */
+export function importersOf(paths: string[], files: Record<string, string>): string[] {
+  const wanted = new Set<string | null>(paths);
+  if (!wanted.size) return [];
+  return Object.keys(files).filter(
+    (from) =>
+      CODE_FILE.test(from) &&
+      ts
+        .preProcessFile(files[from])
+        .importedFiles.some(({ fileName }) => wanted.has(resolveVirtualRelativePath(from, fileName, files))),
+  );
+}
+
 const CONTRACT_DIAGNOSTIC_CODES = new Set([2305, 2614, 2613, 1192, 2459]);
 
 /**
@@ -113,11 +132,11 @@ export function validateWorkspaceSemantics(
   files: Record<string, string>,
   targetPaths?: string[],
 ): string[] {
-  const codePaths = Object.keys(files).filter((p) => /\.[cm]?[jt]sx?$/.test(p));
+  const codePaths = Object.keys(files).filter((p) => CODE_FILE.test(p));
   if (!codePaths.length) return [];
 
   const checkPaths = targetPaths?.length
-    ? targetPaths.filter((p) => /\.[cm]?[jt]sx?$/.test(p) && Object.prototype.hasOwnProperty.call(files, p))
+    ? targetPaths.filter((p) => CODE_FILE.test(p) && Object.prototype.hasOwnProperty.call(files, p))
     : codePaths;
   if (!checkPaths.length) return [];
 
@@ -153,7 +172,8 @@ export function validateWorkspaceSemantics(
       return moduleNames.map((name) => {
         if (!name.startsWith(".")) return undefined;
         const resolved = resolveVirtualRelativePath(containingFile, name, files);
-        if (!resolved) return undefined;
+        // The compiler throws when it is given a stylesheet or an image. That these exist is checked below.
+        if (!resolved || !CODE_FILE.test(resolved)) return undefined;
         return {
           resolvedFileName: resolved,
           isExternalLibraryImport: false,

@@ -3,6 +3,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../hooks/useAuth';
 import { useBlueprintList, invalidateBlueprintQueries } from '../hooks/useBlueprints';
+import { ask, messageOf } from '../lib/request';
+import { MoreProjects } from './ProjectGrid';
 import { Button } from './ui/Button';
 import { Modal } from './ui/Modal';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -20,7 +22,6 @@ interface SidebarItem {
   id: string;
   idea: string;
   appName: string;
-  complexity: string;
   createdAt: string;
 }
 
@@ -41,21 +42,19 @@ function SidebarSkeleton() {
 
 export function Sidebar({ isOpen, onToggle }: SidebarProps) {
   const desktop = useMediaQuery('(min-width: 1024px)');
-  const { user, token, authReady } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
 
-  const { data: items = [], isLoading: loading } = useBlueprintList(
-    'mine',
-    Boolean(user && token && authReady)
-  );
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [sidebarError, setSidebarError] = useState('');
   const [filterQuery, setFilterQuery] = useState('');
+  const list = useBlueprintList('mine', { complete: Boolean(filterQuery.trim()) });
+  const { items, isPending: loading, hasMore } = list;
   const editRef = useRef<HTMLInputElement>(null);
   const renamingRef = useRef(false);
   const cancelEditRef = useRef(false);
@@ -69,7 +68,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
       return;
     }
     const trimmed = editTitle.trim();
-    if (!trimmed || !token) {
+    if (!trimmed) {
       setEditingId(null);
       return;
     }
@@ -77,19 +76,10 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
     renamingRef.current = true;
     setSidebarError('');
     try {
-      const BASE_URL = import.meta.env.VITE_API_URL ?? '';
-      const res = await fetch(`${BASE_URL}/api/auth/blueprint/${id}/rename`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ title: trimmed }),
-      });
-      if (!res.ok) throw new Error('Could not rename project');
+      await ask(`/api/auth/blueprint/${id}/rename`, { method: 'PATCH', body: { title: trimmed } });
       await invalidateBlueprintQueries(queryClient);
     } catch (err) {
-      setSidebarError(err instanceof Error ? err.message : 'Rename failed');
+      setSidebarError(messageOf(err));
     } finally {
       renamingRef.current = false;
       setEditingId(null);
@@ -97,19 +87,13 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
   }
 
   async function handleDelete(id: string) {
-    if (!token) return;
     setSidebarError('');
     try {
-      const BASE_URL = import.meta.env.VITE_API_URL ?? '';
-      const res = await fetch(`${BASE_URL}/api/auth/blueprint/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Could not delete project');
+      await ask(`/api/auth/blueprint/${id}`, { method: 'DELETE' });
       await invalidateBlueprintQueries(queryClient);
       if (currentId === id) navigate('/create?new=1');
     } catch (err) {
-      setSidebarError(err instanceof Error ? err.message : 'Delete failed');
+      setSidebarError(messageOf(err));
     } finally {
       setConfirmDeleteId(null);
       setMenuId(null);
@@ -159,31 +143,28 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
     ? items.filter(
         (item) =>
           item.appName?.toLowerCase().includes(trimmedQuery) ||
-          item.idea?.toLowerCase().includes(trimmedQuery) ||
-          item.complexity?.toLowerCase().includes(trimmedQuery)
+          item.idea?.toLowerCase().includes(trimmedQuery)
       )
     : items;
 
   const groups = groupByDate(visibleItems);
 
   const content = <>
-        {/* Aurora accent edge */}
-        <div className="sidebar-panel__accent" aria-hidden />
-
         {/* Header */}
         <div className="sidebar-panel__header">
-          <div className="flex items-center justify-between mb-3">
-            <span className="font-sans text-xs uppercase tracking-widest text-zinc-400">
-              Your work
-            </span>
-            {items.length > 0 && (
-              <span className="sidebar-item__meta">{items.length}</span>
-            )}
-          </div>
+          {/* On phones, the dialog around it has the same title. */}
+          {desktop && (
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-ui font-semibold">Your projects</h2>
+              {items.length > 0 && (
+                <span className="text-xs text-zinc-500">{items.length}{hasMore && '+'}</span>
+              )}
+            </div>
+          )}
 
           <Button
             variant="secondary"
-            className="w-full sidebar-create-action"
+            className="w-full"
             onClick={() => {
               navigate('/create?new=1');
               if (window.innerWidth < 1024) onToggle();
@@ -213,7 +194,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
         {/* Blueprint list */}
         <div className="sidebar-panel__list flex-1 overflow-y-auto">
           {sidebarError && (
-            <div role="alert" className="mx-2 mb-2 px-2.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-2xs text-red-300 flex items-center justify-between gap-2">
+            <div role="alert" className="mx-2 mb-2 px-2.5 py-2 rounded-lg border border-red-500/25 bg-red-500/10 text-xs text-red-300 flex items-center justify-between gap-2">
               <span className="truncate">{sidebarError}</span>
               <button type="button" onClick={() => setSidebarError('')} className="text-red-200 hover:text-white underline shrink-0">
                 Dismiss
@@ -227,15 +208,15 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
               <div className="sidebar-empty__icon">
                 <Lightbulb size={20} />
               </div>
-              <p className="font-sans text-2xs leading-relaxed tracking-tight" style={{ color: 'var(--color-text-3)' }}>
-                Your blueprints will appear here
+              <p className="text-ui text-zinc-400">
+                Your projects will appear here
               </p>
             </div>
           )}
 
-          {!loading && items.length > 0 && visibleItems.length === 0 && (
+          {!hasMore && items.length > 0 && visibleItems.length === 0 && (
             <div className="sidebar-empty">
-              <p className="font-sans text-2xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
+              <p className="text-ui text-zinc-400">
                 No projects match &ldquo;{filterQuery}&rdquo;
               </p>
             </div>
@@ -296,10 +277,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
                           >
                             {isActive && <span className="sidebar-item__bar" aria-hidden />}
                             <FileCode2 size={14} className="sidebar-item__icon flex-shrink-0" />
-                            <span className="truncate flex-1 text-left font-sans text-xs">{title}</span>
-                            {item.complexity && (
-                              <span className="sidebar-item__meta">{item.complexity.split(/\s+/)[0]}</span>
-                            )}
+                            <span className="truncate flex-1 text-left">{title}</span>
                           </button>
                           <button
                             type="button"
@@ -371,19 +349,7 @@ export function Sidebar({ isOpen, onToggle }: SidebarProps) {
               </div>
             );
           })}
-        </div>
-
-        {/* User footer */}
-        <div className="sidebar-panel__footer">
-          <div className="sidebar-user-avatar font-sans">{user.name.charAt(0).toUpperCase()}</div>
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-medium truncate font-sans" style={{ color: 'var(--color-text-1)' }}>
-              {user.name}
-            </p>
-            <p className="font-sans text-2xs truncate tracking-tight" style={{ color: 'var(--color-text-3)' }}>
-              {items.length} blueprint{items.length !== 1 ? 's' : ''}
-            </p>
-          </div>
+          {hasMore && <MoreProjects list={list} />}
         </div>
     </>;
   return desktop ? <aside className={`sidebar-panel ${isOpen ? 'sidebar-panel--open' : ''}`} aria-label="Project history" aria-hidden={!isOpen} ref={(element) => { if (element) element.inert = !isOpen; }}>{content}</aside> : <Modal isOpen={isOpen} onClose={onToggle} title="Your projects" size="sm"><div className="mobile-project-history">{content}</div></Modal>;

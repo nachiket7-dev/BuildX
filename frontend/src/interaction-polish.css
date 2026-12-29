@@ -174,12 +174,11 @@
 .app-header-nav a[aria-current="page"]::after { scale: 1 1; }
 .app-header-nav a > svg,
 .sidebar-item__icon,
-.studio-stack-trigger > svg,
-.workspace-selector-open > span {
+.studio-stack-trigger > svg {
   transition: translate var(--dur-base) var(--ease-out),
     color var(--dur-fast) ease;
 }
-.studio-stack-trigger, .ui-segment, .gallery-categories button {
+.studio-stack-trigger, .ui-segment {
   transition: background var(--dur-fast) ease,
     border-color var(--dur-fast) ease,
     color var(--dur-fast) ease;
@@ -206,11 +205,6 @@
 .agent-chat-input:focus-within { box-shadow: 0 0 0 3px var(--color-accent-muted); }
 .agent-request-details[open] > .agent-message-content,
 .agent-run-details[open] > :not(summary) { animation: detail-unfold var(--dur-base) var(--ease-out) both; }
-.workspace-selector-card { transition: translate var(--dur-base) var(--ease-out),
-    background var(--dur-fast) ease,
-    border-color var(--dur-fast) ease; }
-.workspace-selector-card:hover { transform: none; }
-.project-map .project-constellation,
 .example-blueprint-art > svg { transition: opacity var(--dur-slow) var(--ease-out),
     translate var(--dur-scene) var(--ease-out); }
 .capability-card { transition: border-color var(--dur-fast) ease,
@@ -223,9 +217,6 @@
   .app-header-nav a:hover > svg { translate: 0 -1px; color: var(--color-accent); }
   .sidebar-item:hover .sidebar-item__icon { translate: 2px 0; color: var(--color-accent); }
   .studio-stack-trigger:hover > svg { translate: 0 -2px; }
-  .workspace-selector-card:hover { translate: 0 -2px; }
-  .workspace-selector-card:hover .workspace-selector-open > span { translate: 2px -2px; }
-  .project-card:hover .project-constellation,
   .blueprint-example:hover .example-blueprint-art > svg { opacity: .6; translate: -6px -3px; }
   .capability-card:hover { border-color: var(--color-accent-border); }
   .ui-button--secondary:hover:not(:disabled) { transform: translateY(-1px); }
@@ -233,13 +224,14 @@
 /* Every button answers a press the same way: a small, quick dip. */
 .ui-button,
 .ui-icon-button,
-.api-send-button,
-.diagram-view-button,
 .diagram-tool-btn,
 .agent-chat-stop-btn,
-.agent-staged-banner__btn,
+.agent-context-trigger,
+.agent-starter-prompts button,
 .landing-output-rail__chip,
-.pressable {
+.preview-tool,
+.preview-choice button,
+.refine-chat__ideas > button {
   transition:
     color var(--dur-fast) ease,
     background-color var(--dur-fast) ease,
@@ -251,18 +243,63 @@
 }
 .ui-button:active:not(:disabled),
 .ui-icon-button:active:not(:disabled),
-.api-send-button:active:not(:disabled),
-.diagram-view-button:active:not(:disabled),
 .diagram-tool-btn:active:not(:disabled),
 .agent-chat-stop-btn:active:not(:disabled),
-.agent-staged-banner__btn:active:not(:disabled),
+.agent-context-trigger:active,
+.agent-starter-prompts button:active,
 .landing-output-rail__chip:active:not(:disabled),
-.pressable:active:not(:disabled) {
+.preview-tool:active:not(:disabled),
+.preview-choice button:active,
+.refine-chat__ideas > button:active:not(:disabled) {
   scale: 0.97;
 }
 a.brand-lockup:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 6px; border-radius: var(--radius-sm); }
-.workspace-selector-card:focus-visible .workspace-selector-open,
-.project-card:focus-within .project-constellation { color: var(--color-accent); opacity: 1; }
+
+/* Fingers need more room than a mouse. */
+@media (max-width: 1023px) {
+  .ui-button:not(.ui-button--lg),
+  .ui-segment,
+  .agent-editor-toolbar .ui-segment,
+  .agent-context-trigger,
+  .api-method-pill,
+  .api-status-chip,
+  .app-header-search,
+  .auth-forgot,
+  .auth-pw-toggle,
+  .blueprint-visibility,
+  .diagram-tool-btn,
+  .landing-text-link,
+  .model-selector-pill,
+  .preview-choice button,
+  .preview-tool {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  /* All of these have to fit next to the chat. */
+  .preview-choice button,
+  .preview-tool {
+    min-width: 36px;
+    padding-inline: 6px;
+  }
+  .diagram-tool-btn {
+    justify-content: center;
+  }
+  /* These stand in the middle of a text, so only the part that answers a tap gets bigger. */
+  .project-summary > button::after,
+  .schema-fk-jump::after {
+    content: "";
+    position: absolute;
+    inset: -10px 0;
+  }
+  .project-summary > button:not(.is-short + button),
+  .schema-fk-jump {
+    position: relative;
+  }
+  /* An iPhone zooms into a field with smaller text, and stays there. */
+  :is(input:not([type="checkbox"], [type="radio"]), textarea, select) {
+    font-size: var(--text-base);
+  }
+}
 
 @keyframes detail-unfold {
   from { opacity: 0; transform: translateY(-3px); }
@@ -270,14 +307,15 @@ a.brand-lockup:focus-visible { outline: 2px solid var(--color-accent); outline-o
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-button:active:not(:disabled),
-  .ui-icon-button:active:not(:disabled),
-  .api-send-button:active:not(:disabled),
-  .diagram-view-button:active:not(:disabled),
-  .diagram-tool-btn:active:not(:disabled),
-  .agent-chat-stop-btn:active:not(:disabled),
-  .agent-staged-banner__btn:active:not(:disabled),
-  .landing-output-rail__chip:active:not(:disabled),
-  .pressable:active:not(:disabled) {
+.ui-icon-button:active:not(:disabled),
+.diagram-tool-btn:active:not(:disabled),
+.agent-chat-stop-btn:active:not(:disabled),
+.agent-context-trigger:active,
+.agent-starter-prompts button:active,
+.landing-output-rail__chip:active:not(:disabled),
+.preview-tool:active:not(:disabled),
+.preview-choice button:active,
+.refine-chat__ideas > button:active:not(:disabled) {
     scale: none;
   }
   .entrance-mark .brand-piece { opacity: 1; transform: none; }
@@ -285,30 +323,29 @@ a.brand-lockup:focus-visible { outline: 2px solid var(--color-accent); outline-o
   .entrance-rule { transform: scaleX(1); }
   .brand-entrance .entrance-caption,
   .brand-entrance .entrance-center p { opacity: 1; transform: none; }
-  .diff-demo, .export-description, .workflow-detail,
-  .buildx-symbol,
-  .entrance-mark .brand-piece,
-  .entrance-name-art,
-  .entrance-rule,
-  .brand-entrance .entrance-caption,
-  .brand-entrance .entrance-center p,
-  .route-loading .brand-cross,
-  .route-loading .brand-lockup::after,
-  .app-header-nav a::after,
-  .app-header-nav a > svg,
-  .sidebar-item__icon,
-  .studio-stack-trigger,
-  .studio-stack-trigger > svg,
-  .studio-composer::after,
-  .agent-chat-input,
-  .agent-request-details[open] > .agent-message-content,
-  .agent-run-details[open] > :not(summary),
-  .workspace-selector-card,
-  .workspace-selector-open > span,
-  .project-map .project-constellation,
-  .example-blueprint-art > svg,
-  .capability-card,
-  .ui-button--secondary {
+  .diff-demo,
+.export-description,
+.workflow-detail,
+.buildx-symbol,
+.entrance-mark .brand-piece,
+.entrance-name-art,
+.entrance-rule,
+.brand-entrance .entrance-caption,
+.brand-entrance .entrance-center p,
+.route-loading .brand-cross,
+.route-loading .brand-lockup::after,
+.app-header-nav a::after,
+.app-header-nav a > svg,
+.sidebar-item__icon,
+.studio-stack-trigger,
+.studio-stack-trigger > svg,
+.studio-composer::after,
+.agent-chat-input,
+.agent-request-details[open] > .agent-message-content,
+.agent-run-details[open] > :not(summary),
+.example-blueprint-art > svg,
+.capability-card,
+.ui-button--secondary {
     animation: none !important;
     transition: none !important;
     translate: none !important;
