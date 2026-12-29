@@ -22,7 +22,7 @@
     "worker": "node dist/agent-worker.js",
     "test:queue": "npm run build && node test/queue-postgres.cjs && node test/queue-http.cjs && node test/queue-process.cjs && node test/queue-blueprint.cjs && node test/queue-spec.cjs && node test/queue-operations.cjs && node test/postgres-agent.cjs",
     "agent:maintenance": "node dist/agent-maintenance.js",
-    "test:queue-engine": "npm run build && node test/queue-engine.cjs",
+    "test:queue-engine": "npm run build && node test/sandbox-check.cjs && node test/queue-engine.cjs",
     "test:release-drill": "npm run build && node test/queue-release-drill.cjs",
     "test:identity-login": "npm run build && node test/identity-runtime.cjs && node test/identity-login.cjs"
   },

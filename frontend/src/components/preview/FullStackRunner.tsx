@@ -8,12 +8,14 @@ const DOTS: Partial<Record<PreviewRuntimeStatus['status'], string>> = {
   running: 'bg-emerald-400',
   starting: 'bg-amber-400 animate-pulse',
   error: 'bg-red-400',
+  unavailable: 'bg-red-400',
 };
 
 const TEXTS: Partial<Record<PreviewRuntimeStatus['status'], string>> = {
   running: 'Running on your own server',
   starting: 'Installing packages and starting the server…',
   error: 'The server stopped with an error.',
+  unavailable: 'The server could not start.',
 };
 
 /** Runs the project with its real server and packages, where BuildX is set up for that. */

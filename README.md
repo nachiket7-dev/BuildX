@@ -61,7 +61,7 @@ Key safeguards:
 - Up to four changes of the author model when one fails or no longer exists; authentication/configuration errors and cancellation do not trigger another provider.
 - Every change is compiled before it is handed over, also without a sandbox. Only problems that the change added count.
 - Blueprint checks validate the specification contract. They do **not** claim an application build or runtime has passed.
-- Code checks run inside the configured Docker sandbox. Missing Docker or toolchain configuration reports **unavailable**, never passed.
+- Code checks run inside the configured Docker sandbox. If Docker is missing or not running, or no toolchain is configured, a check reports **unavailable**: neither passed nor failed.
 
 ### How an app is generated
 
@@ -238,9 +238,9 @@ npm run test:e2e
 
 The browser tests (`test:e2e`) use the build of the backend, and Chrome or Brave on this computer.
 
-Latest local check, **30 December 2026**: backend and frontend builds passed; **243 backend tests**, **107 frontend tests**, and **26 browser tests** passed. The frontend build reports large-chunk warnings. Test counts are a dated snapshot, not a live CI status.
+Latest local check, **30 December 2026**: backend and frontend builds passed; **247 backend tests**, **107 frontend tests**, and **26 browser tests** passed. The frontend build reports large-chunk warnings. Test counts are a dated snapshot, not a live CI status.
 
-Additional suites cover HTTP behavior, Docker checks, generated stack combinations, database persistence, identity flows, durable queues, and recovery drills (see `backend/test/`). `test:queue` also checks the lists, accounts and deletions with a real PostgreSQL. Do not point disposable integration tests at a real application database.
+Additional suites cover HTTP behavior, Docker checks, generated stack combinations, database persistence, identity flows, durable queues, and recovery drills (see `backend/test/`). `test:queue` also checks the lists, accounts and deletions with a real PostgreSQL, and `test:queue-engine` the code checks with a real Docker. Do not point disposable integration tests at a real application database.
 
 Model evaluation lists tasks without making API calls by default:
 
