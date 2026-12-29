@@ -15,6 +15,7 @@ process.env.AGENT_RUN_DIRECTORY = path.join(temp, 'runs');
 fs.cpSync(path.join(root, 'backend/dist'), path.join(temp, 'backend/dist'), { recursive: true });
 const load = file => require(path.join(temp, 'backend/dist', file));
 const db = load('lib/db.js');
+const store = load('lib/agent/store.js');
 const { revision } = load('lib/agent/validation.js');
 const { answerTo, goodCode, subjectsOf } = load('scripts/scriptedAnswers.js');
 // Stands in for the AI that writes apps. Its answers are correct unless a test changes the one for a file.
@@ -38,6 +39,16 @@ const server = load('app.js').default.listen(0, '127.0.0.1');
 let base, projectId;
 async function request(route, method = 'GET', body, token) {
   return fetch(base + route, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+}
+/** Gives up only when something hangs: GitHub's computers need several times as long as others. */
+async function until(isDone, problem) {
+  for (const end = Date.now() + 60_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 20))) if (await isDone()) return;
+  assert.fail(problem);
+}
+/** A run after its end, as the browser gets it. The waiting asks the storage, because the server only answers 60 of these requests a minute. */
+async function endedRun(id, runId, token) {
+  await until(async () => (await store.readRun(runId)).status !== 'running', 'The run did not end');
+  return (await request(`/api/agent/${id}/runs/${runId}`, 'GET', undefined, token)).json();
 }
 async function run() {
   await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
@@ -77,8 +88,7 @@ async function run() {
   const detachedId = randomUUID();
   response = await request(endpoint + '/chat', 'POST', {prompt:'detached',requestId:detachedId}, token);
   await response.body.cancel();
-  await new Promise(resolve => setTimeout(resolve,350));
-  const detached = await (await request(endpoint+'/runs/'+detachedId,'GET',undefined,token)).json();
+  const detached = await endedRun(projectId, detachedId, token);
   assert.equal(detached.status,'completed');
   assert.ok(detached.events.some(event=>event.event==='done'));
   assert.ok((await (await request(endpoint+'/runs','GET',undefined,token)).json()).runs.some(run=>run.id===detachedId));
@@ -120,19 +130,12 @@ async function codeGeneration(blueprint, userId, token) {
     while (!events(stream).run_started && await read());
     const rest = (async () => { while (await read()); })();
     await reached;
-    for (let i = 0; i < 200 && !stream.includes('"id":"look","state":"done"'); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => stream.includes('"id":"look","state":"done"'), 'The look was not finished');
     delete answers[PAGE];
     return { runId: events(stream).run_started.runId, finish, disconnect: () => reader.cancel(), rest: async () => { await rest; return events(stream); } };
   };
   const stop = (id, runId) => request(`/api/agent/${id}/runs/${runId}/cancel`, 'POST', {}, token).then(response => response.status);
-  const ended = async (id, runId) => {
-    for (let i = 0; i < 40; i++) {
-      const saved = await (await request(`/api/agent/${id}/runs/${runId}`, 'GET', undefined, token)).json();
-      if (saved.status !== 'running') return saved;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    assert.fail('The run did not end');
-  };
+  const ended = (id, runId) => endedRun(id, runId, token);
 
   // The starter project of a blueprint that had one more screen at that time.
   const OLD_PAGE = 'frontend/src/pages/ArchivePage.tsx';

@@ -63,6 +63,10 @@ async function accounts() {
   assert.deepEqual([await db.getUserById(userId),await db.getSessionVersion(userId),await filesOf(projects[1])],[null,null,0]);
   await assert.rejects(db.saveBlueprint('Too late',fixture,userId),{code:'23503'});
   assert.deepEqual([await rowsOf(otherId),await filesOf(kept)],[others,1]);
+
+  // The tests after this one use the same database, and their worker would take a job that is still waiting.
+  await removeAccount(await db.getUserById(otherId));
+  assert.deepEqual(await rowsOf(otherId),{blueprints:0,chat_messages:0,model_usage:0,agent_runs:0,agent_jobs:0,agent_admissions:0});
 }
 (async () => {
   const userId = await db.createUser('Test', randomUUID() + '@example.test', 'not-a-real-hash');

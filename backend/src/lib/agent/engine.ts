@@ -833,7 +833,10 @@ export async function runEngineeringAgent(
   const tryReview = async (by: Reviewer): Promise<Review | undefined> => {
     if (timeLeft[by] <= 0) return undefined;
     const started = Date.now();
-    const signal = AbortSignal.any([options.signal, AbortSignal.timeout(timeLeft[by])]);
+    // Unlike AbortSignal.timeout, this also ends the wait when nothing else keeps the process running.
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), timeLeft[by]);
+    const signal = AbortSignal.any([options.signal, late.signal]);
     try {
       return await review(signal, by === 'author');
     } catch (error) {
@@ -841,6 +844,7 @@ export async function runEngineeringAgent(
       emit('review_unavailable', { by, reason: signal.aborted ? 'It took too long' : error instanceof Error ? error.message.slice(0, 300) : String(error) });
       return undefined;
     } finally {
+      clearTimeout(timer);
       timeLeft[by] -= Date.now() - started;
     }
   };

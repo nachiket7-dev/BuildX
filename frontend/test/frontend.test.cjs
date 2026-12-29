@@ -1238,7 +1238,9 @@ test('a refinement always says how it failed', async () => {
   const failure = (...replies) => withServer(replies, async () => {
     const error = await refineBlueprint({ blueprintId: 'p1', message: 'Add a list' }, signal, () => {}, 0).then(() => assert.fail('should have failed'), (reason) => reason);
     globalThis.fetch = async () => Response.json({ status: 'completed', data: {} });
-    return [error.message, Boolean(resumeRefinement('p1', signal, () => {}, 0))];
+    const resumed = resumeRefinement('p1', signal, () => {}, 0);
+    await resumed;
+    return [error.message, Boolean(resumed)];
   });
   const started = () => Response.json({ runId: 'r1' }, { status: 202 });
   const invalid = Response.json({ error: 'Invalid request', details: [{ message: 'Message is too short' }] }, { status: 400 });
