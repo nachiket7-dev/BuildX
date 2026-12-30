@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
-import { coverOf, type AppCover } from './codegen/cover';
-import { listBlueprintSources, parseBlueprintJson } from './db';
+import { coverOf, picturesOf, type AppCover, type AppPictures } from './codegen/cover';
+import { getBlueprintFile, listBlueprintSources, parseBlueprintJson } from './db';
+import type { Blueprint } from './types';
 
 const MOST_KEPT = 500;
 /** The files with the look of an app, for Next.js and for the rest. */
@@ -37,4 +38,14 @@ export async function listCovers(userId: string | null, page = 0): Promise<Recor
     if (entry.cover) covers[id] = entry.cover;
   }
   return covers;
+}
+
+/** The pictures on the page of a project: its start page and each of its screens. Null if it cannot be drawn. */
+export async function listPictures(id: string, blueprint: Blueprint): Promise<AppPictures | null> {
+  const files = await Promise.all(THEME_FILES.map((file) => getBlueprintFile(id, file)));
+  try {
+    return picturesOf(blueprint, files.find(Boolean)?.content);
+  } catch {
+    return null;
+  }
 }

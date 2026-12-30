@@ -1,60 +1,46 @@
 import React, { lazy, Suspense, useState, useRef, useEffect, useMemo } from "react";
 import { Drawer } from "vaul";
-import type { Blueprint, HttpMethod, SchemaColumn, SchemaTable, TabId, UiScreen } from "../lib/types";
+import type { AppPictures, Blueprint, BuildTask, HttpMethod, SchemaColumn, SchemaTable, TabId, UiScreen } from "../lib/types";
 import {
   countLabel,
   methodClass,
   resolveFlowSteps,
-  flowStepRole,
+  flowStepPlace,
   TABS,
 } from "../lib/utils";
 import { sanitizeEffortCostDisplay } from "../lib/blueprintExport";
 import { classifyColumnRole, deriveForeignKeys, describeColumn } from "../lib/schemaRelations";
 import { analyzeBlueprintSecurity } from "../lib/securityReview";
 import { analyzeBlueprintConsistency } from "../lib/blueprintConsistency";
-import { buildPlanFor } from "../lib/buildPlan";
+import { buildPlanFor, phasesOf } from "../lib/buildPlan";
+import { topicIcons } from "./ui/topicIcons";
 const LazySchemaCodeEditor = lazy(() => import("./SchemaCodeEditor"));
 import { Button } from "./ui/Button";
 import { SegmentedControl } from "./ui/SegmentedControl";
+import { AppCover } from "./AppCover";
 import { SpotlightCard } from "./SpotlightCard";
 import {
   Lock,
   Database,
-  Sliders,
   ShieldCheck,
   Sparkles,
   Calendar,
   Zap,
   DollarSign,
   Users,
-  User,
-  ShoppingCart,
   Key,
-  CreditCard,
-  BarChart2,
-  Settings,
-  MessageSquare,
-  Bell,
-  Folder,
-  Mail,
-  Home,
   Search,
-  TrendingUp,
-  Package,
-  Shield,
-  FileText,
-  Wrench,
-  Layout,
   Check,
   Copy,
   Download,
-  Eye,
   Link2,
   X,
   Clock,
   AlertCircle,
   Lightbulb,
   RefreshCw,
+  Laptop,
+  Terminal,
 } from "./ui/icons";
 
 const LazySchemaCanvas = lazy(() => import("./canvas/SchemaCanvas"));
@@ -96,76 +82,39 @@ function Card({
   );
 }
 
-// ─── emojiToIcon dynamic resolver ────────────────────────────
-
-function emojiToIcon(emoji: string, size = 16) {
-  const cleanEmoji = emoji?.trim();
-  switch (cleanEmoji) {
-    case "👤":
-      return <User size={size} />;
-    case "🛒":
-      return <ShoppingCart size={size} />;
-    case "🔑":
-      return <Key size={size} />;
-    case "💳":
-      return <CreditCard size={size} />;
-    case "📊":
-      return <BarChart2 size={size} />;
-    case "⚙️":
-      return <Settings size={size} />;
-    case "💬":
-      return <MessageSquare size={size} />;
-    case "📅":
-      return <Calendar size={size} />;
-    case "🗓️":
-      return <Calendar size={size} />;
-    case "🔔":
-      return <Bell size={size} />;
-    case "📁":
-      return <Folder size={size} />;
-    case "✉️":
-    case "📧":
-      return <Mail size={size} />;
-    case "🏠":
-      return <Home size={size} />;
-    case "🔍":
-      return <Search size={size} />;
-    case "📈":
-      return <TrendingUp size={size} />;
-    case "📦":
-      return <Package size={size} />;
-    case "🔒":
-      return <Lock size={size} />;
-    case "🛡️":
-      return <Shield size={size} />;
-    case "💰":
-      return <DollarSign size={size} />;
-    case "📄":
-      return <FileText size={size} />;
-    case "🛠️":
-      return <Wrench size={size} />;
-    case "⚡":
-      return <Zap size={size} />;
-    default:
-      return <Layout size={size} />;
-  }
-}
-
 // ─── Features ───────────────────────────────────────────────
 
+/** Everything besides the core features. */
 const FEATURE_GROUPS = [
-  { key: "core", label: "Core features", icon: Sliders },
   { key: "authentication", label: "Accounts and sign-in", icon: Lock },
   { key: "admin", label: "Administration", icon: ShieldCheck },
   { key: "optional", label: "Ideas for later", icon: Sparkles },
 ] as const;
 
 export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
+  const core = blueprint.features?.core ?? [];
+  const icons = topicIcons(core);
   const groups = FEATURE_GROUPS.filter(({ key }) => blueprint.features?.[key]?.length);
+  if (!core.length && !groups.length) return <p className="panel-empty">This blueprint has no features yet.</p>;
   return (
-    <div>
-      {!groups.length && <p className="panel-empty">This blueprint has no features yet.</p>}
-      <div className="blueprint-card-grid feature-groups">
+    <div className="space-y-4">
+      {core.length > 0 && (
+        <Card className="core-features">
+          <PartHeading count={core.length}>Core features</PartHeading>
+          <ul>
+            {core.map((item, index) => {
+              const Icon = icons[index];
+              return (
+                <li key={index}>
+                  <Icon size={20} aria-hidden />
+                  <span>{item}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
+      <div className="feature-groups">
         {groups.map(({ key, label, icon: Icon }) => (
           <Card key={key}>
             <PartHeading count={blueprint.features[key].length}>
@@ -185,6 +134,39 @@ export function FeaturesPanel({ blueprint }: { blueprint: Blueprint }) {
 }
 
 // ─── Requirements & Build Plan ───────────────────────────────
+
+/** One step of the build plan: what it is about, and what has to be done before. */
+function PlanStep({ task, heading: Heading }: { task: BuildTask; heading: "h4" | "h5" }) {
+  const parts = [
+    ...(task.featureRef ? [`feature: ${task.featureRef}`] : []),
+    ...(task.tableRefs ?? []).map((table) => `table: ${table}`),
+    ...(task.endpointRefs ?? []).map((endpoint) => `endpoint: ${endpoint}`),
+    ...(task.screenRefs ?? []).map((screen) => `screen: ${screen}`),
+  ];
+  return (
+    <li className="plan-task">
+      <span className="plan-task__id">{task.id}</span>
+      <div className="plan-task__what">
+        <Heading>{task.title}</Heading>
+        {task.description && <p className="panel-text">{task.description}</p>}
+        {parts.length > 0 && (
+          <div className="panel-tags">
+            {parts.map((part) => <span key={part} className="panel-tag">{part}</span>)}
+          </div>
+        )}
+      </div>
+      <p className="plan-task__when">
+        {typeof task.estimatedHours === "number" && (
+          <span>
+            <Clock size={14} aria-hidden />
+            {task.estimatedHours} h
+          </span>
+        )}
+        {task.dependencies.length > 0 && <span>after {task.dependencies.join(", ")}</span>}
+      </p>
+    </li>
+  );
+}
 
 export function PlanPanel({
   blueprint,
@@ -264,47 +246,31 @@ export function PlanPanel({
       )}
 
       {tasks.length > 0 && (
-        <Card>
+        <section>
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <PartHeading count={tasks.length}>Build steps</PartHeading>
             {totalHours > 0 && (
               <span className="text-xs text-zinc-400">About {countLabel(Math.round(totalHours), "hour")}</span>
             )}
           </div>
-          <ol className="panel-rows">
-            {tasks.map((task, index) => (
-              <li key={task.id} className="plan-task">
-                <span className="plan-task__id">{task.id || index + 1}</span>
-                <div className="space-y-1.5 min-w-0">
-                  <h4>{task.title}</h4>
-                  {task.description && <p className="panel-text">{task.description}</p>}
-                  <div className="panel-tags">
-                    {task.phase && <span className="panel-tag">{task.phase}</span>}
-                    {task.featureRef && <span className="panel-tag">feature: {task.featureRef}</span>}
-                    {task.tableRefs?.map((table) => (
-                      <span key={table} className="panel-tag">table: {table}</span>
-                    ))}
-                    {task.endpointRefs?.map((endpoint) => (
-                      <span key={endpoint} className="panel-tag">endpoint: {endpoint}</span>
-                    ))}
-                    {task.screenRefs?.map((screen) => (
-                      <span key={screen} className="panel-tag">screen: {screen}</span>
-                    ))}
-                    {task.dependencies.length > 0 && (
-                      <span className="text-xs text-zinc-500">after {task.dependencies.join(", ")}</span>
-                    )}
+          <ol className="plan-phases">
+            {phasesOf(tasks).map(({ name, tasks: steps }, index) => (
+              <li key={index} className={name ? "plan-phase" : undefined}>
+                {name && (
+                  <div className="plan-phase__name">
+                    <h4>{name}</h4>
+                    <p>{countLabel(steps.length, "step")}</p>
                   </div>
-                </div>
-                {typeof task.estimatedHours === "number" && (
-                  <span className="plan-task__hours">
-                    <Clock size={14} aria-hidden />
-                    {task.estimatedHours} h
-                  </span>
                 )}
+                <Card>
+                  <ol className="panel-rows">
+                    {steps.map((task) => <PlanStep key={task.id} task={task} heading={name ? "h5" : "h4"} />)}
+                  </ol>
+                </Card>
               </li>
             ))}
           </ol>
-        </Card>
+        </section>
       )}
 
       {(assumptions.length > 0 || openQuestions.length > 0) && (
@@ -1272,75 +1238,40 @@ export function HealthPanel({
 
 // ─── UI Screens ──────────────────────────────────────────────
 
-function classifyWireframeKind(screen: UiScreen): "dashboard" | "form" | "list" | "auth" {
-  const txt = `${screen.name} ${screen.components || ""}`.toLowerCase();
-  if (/login|auth|sign|register/.test(txt)) return "auth";
-  if (/dashboard|metric|overview|analytic/.test(txt)) return "dashboard";
-  if (/form|create|edit|setting|new/.test(txt)) return "form";
-  return "list";
+interface UiPanelProps {
+  blueprint: Blueprint;
+  blueprintId?: string | null;
+  /** Not there yet, or null if there are none. */
+  pictures: AppPictures | null | undefined;
 }
 
-function ScreenMiniWireframe({ screen }: { screen: UiScreen }) {
-  const kind = classifyWireframeKind(screen);
-  return (
-    <div className={`ui-mini-wireframe ui-mini-wireframe--${kind}`} aria-hidden="true">
-      <div className="ui-mini-wireframe__bar">
-        <span />
-        <i />
-        <i />
-      </div>
-      {kind === "dashboard" ? (
-        <div className="ui-mini-wireframe__dash">
-          <div className="ui-mini-wireframe__kpis">
-            <span />
-            <span />
-            <span />
-          </div>
-          <div className="ui-mini-wireframe__bars">
-            <b style={{ height: "45%" }} />
-            <b style={{ height: "80%" }} />
-            <b style={{ height: "60%" }} />
-            <b style={{ height: "92%" }} />
-          </div>
-        </div>
-      ) : kind === "form" || kind === "auth" ? (
-        <div className="ui-mini-wireframe__form">
-          <span />
-          <span />
-          <b />
-        </div>
-      ) : (
-        <div className="ui-mini-wireframe__rows">
-          <span />
-          <span />
-          <span />
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function UiPanel({ blueprint, blueprintId }: { blueprint: Blueprint; blueprintId?: string | null }) {
+export function UiPanel({ blueprint, blueprintId, pictures }: UiPanelProps) {
   const [activeScreen, setActiveScreen] = useState<UiScreen | null>(null);
   const screens = blueprint.screens || [];
   return (
     <div>
       <div className="screen-definition-grid">
-        {screens.map((screen, index) => (
-          <Card key={`${screen.name}-${index}`} className="screen-definition">
-            <ScreenMiniWireframe screen={screen} />
-            <h3>
-              {emojiToIcon(screen.icon, 16)}
-              {screen.name}
-            </h3>
-            <p className="panel-text">{screen.components}</p>
-            {blueprintId && (
-              <Button size="sm" icon={<Eye size={16} aria-hidden />} onClick={() => setActiveScreen(screen)}>
-                Try this screen
-              </Button>
-            )}
-          </Card>
-        ))}
+        {screens.map((screen, index) => {
+          const cover = pictures && (pictures.screens.find(({ name }) => name === screen.name)?.cover ?? null);
+          const tryIt = blueprintId ? () => setActiveScreen(screen) : undefined;
+          return (
+            <article key={`${screen.name}-${index}`} className="screen-definition">
+              {/* A shortcut for the mouse. Everyone else has the button. */}
+              <div onClick={tryIt}>
+                <AppCover name={cover ? blueprint.appName : screen.name} cover={cover} />
+              </div>
+              <div className="screen-definition__head">
+                <h3>{screen.name}</h3>
+                {tryIt && (
+                  <Button size="sm" aria-label={`Try this screen: ${screen.name}`} onClick={tryIt}>
+                    Try this screen
+                  </Button>
+                )}
+              </div>
+              <p className="panel-text">{screen.components}</p>
+            </article>
+          );
+        })}
       </div>
       {!screens.length && (
         <p className="panel-empty">This blueprint has no screens yet.</p>
@@ -1386,6 +1317,15 @@ export function UiPanel({ blueprint, blueprintId }: { blueprint: Blueprint; blue
 
 // ─── Architecture ────────────────────────────────────────────
 
+const FLOW_PLACES = {
+  browser: { role: "In the browser", Icon: Laptop },
+  server: { role: "On the server", Icon: Terminal },
+  data: { role: "Where data is kept", Icon: Database },
+};
+
+/** "Vercel (frontend) + Railway (backend + DB)" names two things. */
+const partsOf = (stack: string) => stack.split(/\s+\+\s+(?![^(]*\))/).map((part) => part.trim()).filter(Boolean);
+
 export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
   const [viewMode, setViewMode] = useState<"flow" | "canvas">("flow");
   const architecture = blueprint.architecture || {};
@@ -1403,21 +1343,6 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
 
   return (
     <div className="space-y-6">
-      <dl className="architecture-layers">
-        {[
-          { label: "Frontend", value: architecture.frontend },
-          { label: "Backend", value: architecture.backend },
-          { label: "Sign-in", value: architecture.auth },
-          { label: "Database", value: architecture.database },
-          { label: "Hosting", value: architecture.hosting },
-        ].map(({ label, value }) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value || "Not chosen yet"}</dd>
-          </div>
-        ))}
-      </dl>
-
       <section>
         <div className="panel-views">
           <SegmentedControl
@@ -1437,48 +1362,64 @@ export function ArchPanel({ blueprint }: { blueprint: Blueprint }) {
         ) : (
           <div className="arch-flow-track">
             <div className="arch-flow-row">
-              {flowSteps.map((step, i) => (
-                <React.Fragment key={`${step}-${i}`}>
-                  <div className="arch-flow-step">
-                    <div className="arch-flow-step__role">
-                      {flowStepRole(i, flowSteps.length)}
+              {flowSteps.map((step, i) => {
+                const { role, Icon } = FLOW_PLACES[flowStepPlace(step, i)];
+                return (
+                  <React.Fragment key={`${step}-${i}`}>
+                    <div className="arch-flow-step">
+                      <Icon size={24} aria-hidden />
+                      <div className="arch-flow-step__title">{step}</div>
+                      {flowSteps.length > 1 && <div className="arch-flow-step__role">{role}</div>}
                     </div>
-                    <div className="arch-flow-step__title">{step}</div>
-                  </div>
-
-                  {i < flowSteps.length - 1 && (
-                    <div className="arch-flow-connector" aria-hidden>
-                      <svg
-                        width="48"
-                        height="24"
-                        viewBox="0 0 48 24"
-                        fill="none"
-                        className="arch-flow-connector__svg"
-                      >
-                        <path
-                          d="M0 12h40"
-                          stroke="currentColor"
-                          strokeOpacity="0.32"
-                          strokeWidth="1.5"
-                          strokeLinecap="round"
-                        />
-                        <path
-                          d="M0 12h40"
-                          stroke="var(--color-accent-hover)"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          className="arch-flow-signal"
-                        />
-                        <polygon points="38,8 48,12 38,16" fill="currentColor" />
-                      </svg>
-                    </div>
-                  )}
-                </React.Fragment>
-              ))}
+                    {i < flowSteps.length - 1 && (
+                      <div className="arch-flow-connector" aria-hidden>
+                        <svg
+                          width="48"
+                          height="24"
+                          viewBox="0 0 48 24"
+                          fill="none"
+                          className="arch-flow-connector__svg"
+                        >
+                          <path
+                            d="M0 12h40"
+                            stroke="currentColor"
+                            strokeOpacity="0.32"
+                            strokeWidth="1.5"
+                            strokeLinecap="round"
+                          />
+                          <path
+                            d="M0 12h40"
+                            stroke="var(--color-accent-hover)"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            className="arch-flow-signal"
+                          />
+                          <polygon points="38,8 48,12 38,16" fill="currentColor" />
+                        </svg>
+                      </div>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </div>
           </div>
         )}
       </section>
+
+      <dl className="architecture-layers">
+        {[
+          { label: "Frontend", value: architecture.frontend },
+          { label: "Backend", value: architecture.backend },
+          { label: "Sign-in", value: architecture.auth },
+          { label: "Database", value: architecture.database },
+          { label: "Hosting", value: architecture.hosting },
+        ].map(({ label, value }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            {value ? partsOf(value).map((part, index) => <dd key={index}>{part}</dd>) : <dd>Not chosen yet</dd>}
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }

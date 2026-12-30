@@ -29,6 +29,7 @@ import {
   verifyBlueprintInBuildCoach,
 } from "../lib/blueprintExport";
 import type { Blueprint, TabId, PartialBlueprint } from "../lib/types";
+import { AppCover } from "./AppCover";
 import { TabBar } from "./TabBar";
 import { useLinger } from "../hooks/useLinger";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -59,7 +60,7 @@ import { regenerateBlueprintStream, downloadBlueprintZip, forkBlueprint } from "
 import { messageOf } from "../lib/request";
 import type { AppShellOutletContext } from "./AppShell";
 import { useAuth } from "../hooks/useAuth";
-import { useBlueprintDetail, useVisibilityMutation } from "../hooks/useBlueprints";
+import { useBlueprintDetail, usePictures, useVisibilityMutation } from "../hooks/useBlueprints";
 import { useToast } from "../hooks/useToast";
 import { AVAILABLE_MODELS, useModel } from "../hooks/useModel";
 import { RefinementChat } from "./RefinementChat";
@@ -170,6 +171,7 @@ export function BlueprintOutput({
   const [forking, setForking] = useState(false);
   const codegen = useCodeGeneration();
   const visibility = useVisibilityMutation(blueprintId);
+  const pictures = usePictures(blueprintId);
   const [publicState, setPublicState] = useState(isPublic);
   const isPhone = useMediaQuery("(max-width: 639px)");
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -459,6 +461,9 @@ export function BlueprintOutput({
       <div ref={scrollRef} className="blueprint-scroll flex-1 min-h-0 overflow-y-auto custom-scrollbar relative">
         <section className="blueprint-stage" aria-labelledby="blueprint-title">
           <header className="blueprint-heading">
+            <div className="blueprint-heading__picture">
+              <AppCover name={blueprint.appName} cover={pictures && pictures.start} />
+            </div>
             <div className="blueprint-heading__title">
               <h1 id="blueprint-title">{blueprint.appName}</h1>
               {blueprintId && isOwner && (
@@ -603,7 +608,7 @@ export function BlueprintOutput({
                 {activeTab === "api" && <ApiPanel blueprint={blueprint} />}
                 {activeTab === "security" && <SecurityPanel blueprint={blueprint} />}
                 {activeTab === "health" && <HealthPanel blueprint={blueprint} onSelectTab={setActiveTab} />}
-                {activeTab === "ui" && <UiPanel blueprint={blueprint} blueprintId={blueprintId} />}
+                {activeTab === "ui" && <UiPanel blueprint={blueprint} blueprintId={blueprintId} pictures={pictures} />}
                 {activeTab === "architecture" && <ArchPanel blueprint={blueprint} />}
                 {activeTab === "diagrams" && (
                   <Suspense

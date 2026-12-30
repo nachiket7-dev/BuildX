@@ -146,6 +146,23 @@ test('Ownership suite enforces private blueprint isolation and public read-only 
     assert.equal((await req(`/api/blueprint/${privateId}/meta`, 'GET')).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}/meta`, 'GET', undefined, otherToken)).status, 404);
 
+    // So do the pictures on the page of a project.
+    assert.equal((await req('/api/blueprint/no-project-has-such-an-id/pictures')).status, 400);
+    assert.equal((await req(`/api/blueprint/${privateId}/pictures`)).status, 404);
+    assert.equal((await req(`/api/blueprint/${privateId}/pictures`, 'GET', undefined, otherToken)).status, 404);
+    const picturesFor = async (id: string, token?: string) => {
+      const answer = await req(`/api/blueprint/${id}/pictures`, 'GET', undefined, token);
+      assert.equal(answer.status, 200);
+      return (await answer.json() as { data: { start: { colours: { canvas: string } }; screens: Array<{ name: string }> } }).data;
+    };
+    const screenNames = fixture.screens.map(({ name }: { name: string }) => name);
+    assert.deepEqual((await picturesFor(privateId, ownerToken)).screens.map(({ name }) => name), screenNames);
+    for (const token of [undefined, otherToken, ownerToken]) {
+      const { start, screens } = await picturesFor(publicId, token);
+      assert.deepEqual(screens.map(({ name }) => name), screenNames);
+      assert.equal(start.colours.canvas, '1 2 3', 'an app that was built has its own look');
+    }
+
     assert.equal((await req(`/api/blueprint/${privateId}/files`, 'GET')).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}/files`, 'GET', undefined, otherToken)).status, 404);
     assert.equal((await req(`/api/blueprint/${privateId}/files/contents`, 'GET')).status, 404);

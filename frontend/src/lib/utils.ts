@@ -41,11 +41,11 @@ export function parseFlow(flow: string): string[] {
 
   const normalized = flow
     .replace(/[\u2794\u279C\u27A1\u27F6\u2192\u21D2\u21E8]/g, ' → ')
-    .replace(/\s*(?:->|=>)\s*/g, ' → ')
-    .replace(/\s+to\s+/gi, ' → ');
+    .replace(/\s*(?:->|=>)\s*/g, ' → ');
 
+  // "submits to backend" is one step, unless there are no arrows at all.
   const steps = normalized
-    .split('→')
+    .split(normalized.includes('→') ? '→' : /\s+to\s+/i)
     .map((s) => s.trim())
     .filter(Boolean);
 
@@ -55,11 +55,10 @@ export function parseFlow(flow: string): string[] {
   return steps.length === 1 ? steps : [];
 }
 
-export function flowStepRole(index: number, total: number): string {
-  if (total <= 1) return 'The whole path';
-  if (index === 0) return 'In the browser';
-  if (index === total - 1) return 'Where data is kept';
-  return 'On the server';
+/** Where a step of the path happens, as far as its place and its name tell. */
+export function flowStepPlace(step: string, index: number): 'browser' | 'server' | 'data' {
+  if (/sql|postgres|mongo|redis|dynamo|firebase|firestore|supabase|database|\bdb\b|storage|\bs3\b/i.test(step)) return 'data';
+  return index === 0 ? 'browser' : 'server';
 }
 
 /** Prefer parsed flow steps; fall back to stack layers when flow is one blob */

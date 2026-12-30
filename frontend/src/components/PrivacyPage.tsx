@@ -12,7 +12,7 @@ export function PrivacyPage() {
       <h1>Privacy</h1>
       <p>
         What BuildX keeps about you, who else gets to see it, and how to delete it.{" "}
-        <time dateTime="2026-12-29">As of December 29, 2026.</time>
+        <time dateTime="2026-12-30">As of December 30, 2026.</time>
       </p>
 
       <h2>What BuildX keeps</h2>
@@ -81,6 +81,19 @@ export function PrivacyPage() {
         You can delete single projects in the list next to the studio, and everything at once in{" "}
         <Link className="text-link" to="/account">your account</Link>. It is gone right away. Repositories on GitHub stay
         yours, and what an AI service has received until then stays there as long as its terms say.
+      </p>
+
+      <h2>Who runs BuildX</h2>
+      <p>
+        The person behind BuildX is{" "}
+        <a className="text-link" href="https://github.com/nachiket7-dev" target="_blank" rel="noreferrer">
+          nachiket7-dev on GitHub
+        </a>
+        . If you have a question about your data,{" "}
+        <a className="text-link" href="https://github.com/nachiket7-dev/BuildX/issues" target="_blank" rel="noreferrer">
+          ask it in the project there
+        </a>
+        . Everyone can read it, so leave out personal details.
       </p>
     </motion.main>
   );

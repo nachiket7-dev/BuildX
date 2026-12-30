@@ -838,10 +838,10 @@ test('UI transformation upgrade: motion primitives, schema relations, power pane
   assert.match(apiHtml, /api-method-pills/);
   assert.doesNotMatch(apiHtml, /<select\b/);
 
-  const uiHtml = renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp, blueprintId: 'saved1' }));
-  assert.match(uiHtml, /ui-mini-wireframe/);
-  assert.match(uiHtml, /Try this screen/);
-  assert.doesNotMatch(renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp })), /Try this screen/, 'only a saved project has an app to show');
+  const uiHtml = renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp, blueprintId: 'saved1', pictures: null }));
+  assert.match(uiHtml, /<div class="app-cover" aria-hidden="true">T<\/div>/, 'a screen without a picture has its letter');
+  assert.match(uiHtml, /<h3>Tasks Overview<\/h3><button[^>]*aria-label="Try this screen: Tasks Overview"/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(UiPanel, { blueprint: bp, pictures: null })), /Try this screen/, 'only a saved project has an app to show');
 
   const archHtml = renderToStaticMarkup(React.createElement(ArchPanel, { blueprint: bp }));
   assert.match(archHtml, /<dt>Hosting<\/dt><dd>Fly\.io<\/dd>/);
@@ -2269,6 +2269,74 @@ test('the generating screen counts one item as one', () => {
   };
   assert.deepEqual(labels(1), ['Table', 'Endpoint', 'Screen']);
   assert.deepEqual(labels(2), ['Tables', 'Endpoints', 'Screens']);
+});
+
+test('the page of a project draws its screens as they will look', () => {
+  const { UiPanel } = require('../src/components/BlueprintPanels.tsx');
+  const base = {
+    colours: { canvas: '250 250 249', surface: '255 255 255', line: '226 226 222', ink: '28 27 25', muted: '99 97 92', accent: '30 90 74', onAccent: '255 255 255' },
+    corners: '0.75rem', heading: 'sans', menu: ['Meals', 'Cart'], side: true,
+  };
+  const rows = (...names) => [{ entries: names.map((name) => ({ name })) }];
+  const pictures = {
+    start: { ...base, current: 0, title: 'Meals', kind: 'rows', lists: rows('Soup') },
+    screens: [
+      { name: 'Login', cover: { ...base, title: 'Sign in', action: 'Sign in', kind: 'entrance', lists: rows('Email', 'Password') } },
+      { name: 'Cart', cover: { ...base, current: 1, title: 'Cart', action: 'Go to checkout', kind: 'cart', total: '12.50', lists: [{ entries: [{ name: 'Soup', note: '12.50' }] }] } },
+    ],
+  };
+  const blueprint = { appName: 'Dinner', screens: ['Login', 'Cart', 'Unknown'].map((name) => ({ name, icon: '', components: `About ${name}` })) };
+  const cards = (shown) => renderToStaticMarkup(React.createElement(UiPanel, { blueprint, blueprintId: 'saved1', pictures: shown })).match(/<article.*?<\/article>/g);
+
+  const [login, cart, unknown] = cards(pictures);
+  assert.doesNotMatch(login, /app-cover__menu|has-side-menu/, 'nobody has a menu before signing in');
+  assert.match(login, /<strong>Sign in<\/strong><\/div>.*Email.*Password.*<span class="app-cover__button">Sign in<\/span>/, 'the button comes after the fields');
+  assert.match(login, /<h3>Login<\/h3>.*Try this screen.*About Login/);
+  assert.match(cart, /<strong>Dinner<\/strong><span>Meals<\/span><span class="is-current">Cart<\/span>/);
+  assert.match(cart, /Soup.*<p>Total<strong>12\.50<\/strong><\/p><span class="app-cover__button">Go to checkout<\/span>/);
+  assert.match(unknown, /<div class="app-cover" aria-hidden="true">U<\/div>/);
+  assert.ok(cards(undefined).every((card) => card.includes('<div class="app-cover" aria-hidden="true"></div>')), 'no letters while the pictures are on their way');
+});
+
+test('the core features of a project come first, each with an icon of its own', () => {
+  const { FeaturesPanel } = require('../src/components/BlueprintPanels.tsx');
+  const { topicIcons } = require('../src/components/ui/topicIcons.ts');
+  const icons = require('../src/components/ui/icons.ts');
+  const core = ['Restaurant browsing', 'Menu viewing', 'Order placement', 'Payment processing', 'Order tracking', 'Review and rating system'];
+  assert.deepEqual(topicIcons(core), [icons.Store, icons.Utensils, icons.Package, icons.CreditCard, icons.Truck, icons.Star]);
+  assert.deepEqual(topicIcons(['Appointment scheduling', 'Calendar integration', 'Something else']), [icons.Calendar, icons.Link2, icons.CheckCircle2], 'the next one that fits, once the first is taken');
+  assert.deepEqual(topicIcons(['Custom domain support', 'Customer support']), [icons.Globe, icons.MessageSquare], 'not every support is a talk with somebody');
+
+  const panel = (features) => renderToStaticMarkup(React.createElement(FeaturesPanel, { blueprint: { features } }));
+  const html = panel({ authentication: ['Email sign-in'], core, admin: [], optional: ['Loyalty points'] });
+  assert.deepEqual([...html.matchAll(/<h3[^>]*>(?:<svg.*?<\/svg>)?([^<]+)<span>(\d+)/g)].map(([, name, count]) => [name, count]), [['Core features', '6'], ['Accounts and sign-in', '1'], ['Ideas for later', '1']]);
+  assert.equal(html.match(/<li><svg/g).length, core.length);
+  assert.match(panel({ core: [], authentication: [], admin: [], optional: [] }), /no features yet/);
+  assert.doesNotMatch(panel({ core: [], authentication: ['Email sign-in'], admin: [], optional: [] }), /Core features/);
+});
+
+test('the steps of a plan stand together by phase, and the path of a request says where each step happens', () => {
+  const { PlanPanel, ArchPanel } = require('../src/components/BlueprintPanels.tsx');
+  const { phasesOf } = require('../src/lib/buildPlan.ts');
+  const step = (id, phase, more) => ({ id, title: `Step ${id}`, dependencies: [], ...(phase ? { phase } : {}), ...more });
+  const tasks = [step('T-1', 'Setup', { estimatedHours: 2 }), step('T-2', 'Setup', { dependencies: ['T-1'], tableRefs: ['items'] }), step('T-3', 'Launch'), step('T-4', 'Setup')];
+  assert.deepEqual(phasesOf(tasks).map(({ name, tasks: own }) => [name, own.map(({ id }) => id)]), [['Setup', ['T-1', 'T-2']], ['Launch', ['T-3']], ['Setup', ['T-4']]], 'the order stays as planned');
+  assert.equal(phasesOf([step('T-1'), step('T-2')]).length, 1);
+
+  const plan = renderToStaticMarkup(React.createElement(PlanPanel, { blueprint: { tasks } }));
+  assert.deepEqual([...plan.matchAll(/<h4>([^<]*)<\/h4><p>(.*?)<\/p>/g)].map(([, name, count]) => [name, count]), [['Setup', '2 steps'], ['Launch', '1 step'], ['Setup', '1 step']]);
+  assert.match(plan, /T-2<\/span>.*<h5>Step T-2<\/h5>.*table: items.*after T-1/);
+  assert.match(plan, /About 2 hours/);
+  assert.doesNotMatch(renderToStaticMarkup(React.createElement(PlanPanel, { blueprint: { tasks: [step('T-1')] } })), /plan-phase__name/, 'steps without phases are one list');
+
+  const architecture = { frontend: 'React 18 + Vite', backend: 'Express', database: 'Postgres', auth: '', hosting: 'Vercel (frontend) + Railway (backend + DB)', flow: 'Client writes code -> submits to backend -> saved in Postgres' };
+  const path = (flow) => [...renderToStaticMarkup(React.createElement(ArchPanel, { blueprint: { architecture: { ...architecture, flow } } })).matchAll(/step__title">(.*?)<\/div><div class="arch-flow-step__role">(.*?)<\/div>/g)].map(([, name, role]) => [name, role]);
+  assert.deepEqual(path(architecture.flow), [['Client writes code', 'In the browser'], ['submits to backend', 'On the server'], ['saved in Postgres', 'Where data is kept']]);
+  assert.deepEqual(path('Browser to API to MongoDB').map(([name]) => name), ['Browser', 'API', 'MongoDB']);
+  const parts = renderToStaticMarkup(React.createElement(ArchPanel, { blueprint: { architecture } }));
+  assert.match(parts, /<dt>Frontend<\/dt><dd>React 18<\/dd><dd>Vite<\/dd>/);
+  assert.match(parts, /<dt>Sign-in<\/dt><dd>Not chosen yet<\/dd>/);
+  assert.match(parts, /<dt>Hosting<\/dt><dd>Vercel \(frontend\)<\/dd><dd>Railway \(backend \+ DB\)<\/dd>/);
 });
 
 test('a blueprint without an AI plan gets build steps from its own tables, endpoints and screens', () => {

@@ -260,9 +260,9 @@ test('the account page offers what fits the account', () => {
   assert.match(proven, /GitHub has confirmed that it is you/);
 });
 
-test('the privacy page names every company that gets something', () => {
+test('the privacy page names every company that gets something, and whom to ask', () => {
   const { PrivacyPage } = require('../src/components/PrivacyPage.tsx');
   const page = show(PrivacyPage, '/privacy');
   for (const name of ['Google', 'Groq', 'OpenRouter', 'Z.ai', 'GitHub', 'Brevo', 'Resend', 'Vercel', 'Render', 'esm.sh']) assert.ok(page.includes(name), name);
-  assert.match(page, /href="\/account"/);
+  for (const address of ['/account', 'https://github.com/nachiket7-dev', 'https://github.com/nachiket7-dev/BuildX/issues']) assert.ok(page.includes(`href="${address}"`), address);
 });

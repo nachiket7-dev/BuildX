@@ -25,7 +25,7 @@ import {
   getBlueprintVersion,
   restoreBlueprintVersion,
 } from '../lib/db';
-import { listCovers } from '../lib/covers';
+import { listCovers, listPictures } from '../lib/covers';
 import { allowsRepositories } from '../lib/github';
 import { sendSSE, endSSE } from '../lib/stream';
 import { starterFiles } from '../lib/codegen/foundation';
@@ -1056,6 +1056,26 @@ router.get('/:id', optionalAuth, async (req: Request, res: Response, next: NextF
     if (!isOwner && isNewVisit(id, req.user?.userId ?? req.ip ?? '')) {
       countVisit(id).catch((error: Error) => console.error('[Blueprint] A visit could not be counted:', error.message));
     }
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** What the small pictures on the page of a project are drawn from. Like covers, they come after the texts. */
+router.get('/:id/pictures', optionalAuth, async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  const { id } = req.params;
+  if (!validateBlueprintId(id)) {
+    res.status(400).json({ error: 'Invalid blueprint ID' });
+    return;
+  }
+
+  try {
+    const project = await getBlueprintForUser(id, req.user?.userId || '');
+    if (!project) {
+      res.status(404).json({ error: 'Blueprint not found' });
+      return;
+    }
+    res.json({ success: true, data: await listPictures(id, project.parsedBlueprint) });
   } catch (err) {
     next(err);
   }

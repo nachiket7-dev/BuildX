@@ -133,7 +133,7 @@ These candidates have not passed the application-quality gate. OpenRouter change
 - **GitHub:** signing in only asks for the email address. Access to repositories is asked for at the first export, since GitHub has no smaller permission that could create a private repository. People can take it back on their account page, which also ends it at GitHub.
 - **Deleting an account** removes its projects, their files, versions and chats, and what runs for them, at once. BuildX keeps no copy. Backups of the database are up to its host.
 - **Limits:** a request may have 1 MB, and 10 MB when somebody who is signed in saves files. Sign-in, links for a new password and changes to an account are limited in number, too.
-- **Privacy page:** `/privacy` (`frontend/src/components/PrivacyPage.tsx`) says in plain words what is stored and who gets to see it. It describes this code with its default services. Whoever runs BuildX has to add who is responsible and how to reach them, and to change the page together with the code. It is not a legal document.
+- **Privacy page:** `/privacy` (`frontend/src/components/PrivacyPage.tsx`) says in plain words what is stored and who gets to see it. It describes this code with its default services. It names nachiket7-dev on GitHub as the contact; whoever runs a copy has to name who is responsible there and how to reach them. The page has to change together with the code. It is not a legal document.
 - **Terms of the AI services:** free plans may use what they receive to improve their products. [Google's terms](https://ai.google.dev/gemini-api/terms) allow apps for people in the European Economic Area, Switzerland and the United Kingdom only on a paid plan.
 
 ## Local setup

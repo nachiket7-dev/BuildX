@@ -2,6 +2,7 @@ import type {
   Blueprint,
   SavedBlueprint,
   AppCover,
+  AppPictures,
   BlueprintListItem,
   ApiResponse,
   StackSpec,
@@ -181,6 +182,9 @@ export async function fetchProjects(scope: ListScope, page: number): Promise<{ i
 /** What the cards of such a page are drawn from, by the ids of the projects. */
 export const fetchCovers = (scope: ListScope, page: number) =>
   askData<Record<string, AppCover>>(`/api/blueprint/covers?scope=${scope}&page=${page}`);
+
+/** What the pictures on the page of a project are drawn from. Null if there are none. */
+export const fetchPictures = (id: string) => askData<AppPictures | null>(`/api/blueprint/${id}/pictures`);
 
 export const setBlueprintVisibility = (blueprintId: string, isPublic: boolean) =>
   ask(`/api/blueprint/${blueprintId}/visibility`, { method: 'PATCH', body: { is_public: isPublic } });
