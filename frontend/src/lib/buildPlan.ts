@@ -56,6 +56,17 @@ function tasksFromBlueprint(blueprint: Blueprint): BuildTask[] {
   ];
 }
 
+/** The steps in their order. Those of the same phase stand together where they follow each other. */
+export function phasesOf(tasks: BuildTask[]) {
+  const phases: { name?: string; tasks: BuildTask[] }[] = [];
+  for (const task of tasks) {
+    const last = phases[phases.length - 1];
+    if (last && last.name === task.phase) last.tasks.push(task);
+    else phases.push({ name: task.phase, tasks: [task] });
+  }
+  return phases;
+}
+
 /** The AI's plan when the blueprint has one; otherwise build steps worked out from the blueprint itself. */
 export function buildPlanFor(blueprint: Blueprint) {
   const saved = blueprint.tasks || [];

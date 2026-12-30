@@ -26,7 +26,7 @@ interface Section {
 const MOST_SECTIONS = 4;
 
 /** What a list inside a page is called: "Photos" for the "hike_photos" of a hike. */
-function headingOf(table: AppTable, parent: AppTable): string {
+export function headingOf(table: AppTable, parent: AppTable): string {
   const own = words(parent.type);
   const all = words(nounsOf(table).many);
   const rest = own.every((word, index) => all[index] === word) ? all.slice(own.length) : all;

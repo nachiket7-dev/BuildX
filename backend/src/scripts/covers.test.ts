@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { coverOf } from '../lib/codegen/cover';
+import { coverOf, picturesOf } from '../lib/codegen/cover';
 import { starterFiles } from '../lib/codegen/foundation';
 import { NEUTRAL_THEME } from '../lib/codegen/kit';
 import { themeFor } from '../lib/codegen/themes';
@@ -56,6 +56,51 @@ test('an overview brings its main lists together', () => {
   const [clients, visits] = overview.lists.map(({ entries }) => entries);
   assert.ok(clients.every(({ note }) => !note?.includes('@')), 'an address says nothing at a glance');
   assert.ok(visits.every(({ name }) => clients.some((client) => client.name === name)), 'a visit goes by the name of its client');
+});
+
+test('every screen of a project has its own picture', () => {
+  for (const name of ['blueprint', 'plants', 'recipes', 'shop', 'untidy']) {
+    const bp = blueprint(name);
+    const { start, screens } = picturesOf(bp);
+    assert.deepEqual(start, coverOf(bp), 'a project looks the same in the gallery and on its page');
+    assert.deepEqual(screens.map((screen) => screen.name), bp.screens.map((screen) => screen.name));
+    // The same words as in the app, which has the names of its examples too.
+    const code = Object.values(starterFiles(bp)).join('\n');
+    for (const { name: screen, cover } of name === 'untidy' ? [] : screens) {
+      for (const text of [cover.title, cover.action, cover.menu[cover.current ?? -1], ...(cover.kind === 'fields' || cover.kind === 'entrance' ? cover.lists[0].entries.map((entry) => entry.name) : [])]) {
+        assert.ok(!text || code.includes(text), `${name}, ${screen}: "${text}" is nowhere in the app`);
+      }
+      assert.ok(cover.lists.every(({ entries }) => entries.length > 0), `${name}, ${screen}: an empty list`);
+    }
+  }
+
+  const { screens } = picturesOf(blueprint('shop'));
+  assert.deepEqual(screens.map(({ name, cover }) => [name, cover.kind, cover.current]), [
+    ['Shop', 'tiles', 0], ['Product Details', 'facts', undefined], ['Cart', 'cart', 1],
+    ['Checkout', 'cart', undefined], ['Order History', 'rows', 2], ['Sign In', 'entrance', undefined],
+  ]);
+  const [shop, product, cart, checkout, , entrance] = screens.map(({ cover }) => cover);
+  assert.equal(product.title, shop.lists[0].entries[0].name, 'a page about one thing has its name');
+  assert.ok(product.lists[0].entries.every(({ note }) => note && note !== product.title), 'the name is not repeated below');
+  const costs = cart.lists[0].entries.map(({ note }) => Number(note));
+  assert.equal(cart.total, costs.reduce((sum, cost) => sum + cost, 0).toFixed(2));
+  assert.deepEqual([cart.action, checkout.action, checkout.total], ['Go to checkout', 'Place order', cart.total]);
+  assert.match(checkout.lists[0].entries[0].name, /^1 × /);
+  assert.deepEqual(entrance.lists, [{ entries: [{ name: 'Email' }, { name: 'Password' }] }]);
+});
+
+test('the picture of one thing shows what belongs to it', () => {
+  const recipe = picturesOf(blueprint('recipes')).screens.find(({ name }) => name === 'Recipe Details')!.cover;
+  assert.deepEqual(recipe.lists.map(({ title }) => title), [undefined, 'Ingredients']);
+  assert.ok(recipe.lists[1].entries.every(({ name }) => name !== recipe.title), 'an ingredient does not go by the name of its recipe');
+
+  const { screens } = picturesOf(coerceBlueprintInput({
+    appName: 'Links', schema: [{ table: 'users', columns: [id, { name: 'name', type: 'TEXT' }, { name: 'email', type: 'TEXT' }] }],
+    endpoints: [{ method: 'POST', path: '/api/auth/signup', desc: 'Create an account', auth: false }, { method: 'POST', path: '/api/auth/login', desc: 'Sign in', auth: false }],
+    screens: [{ name: 'Register', icon: '', components: 'Name, email and password form' }, { name: 'Link details', icon: '', components: 'Short address, number of clicks' }],
+  }));
+  assert.deepEqual([screens[0].cover.title, screens[0].cover.lists[0].entries.map(({ name }) => name)], ['Create your account', ['Name', 'Email', 'Password']]);
+  assert.deepEqual([screens[1].cover.kind, screens[1].cover.lists[0].entries.map(({ name }) => name)], ['parts', ['Short address', 'Number of clicks']], 'nothing is made up about what the plan does not know');
 });
 
 test('a page that nobody has written yet shows what is planned for it', () => {

@@ -19,6 +19,9 @@ import { Input } from "./ui/Input";
 import { Modal } from "./ui/Modal";
 import { Tooltip } from "./ui/Tooltip";
 import { Dropdown } from "./ui/Dropdown";
+/** The pictures of screens come from the server, which has none for these projects. */
+const ScreensPanel = ({ blueprint }: { blueprint: Blueprint }) => <UiPanel blueprint={blueprint} pictures={null} />;
+
 export default function ComponentPreview() {
   const [panel, setPanel] = useState("api");
   const [sample, setSample] = useState("standard");
@@ -72,7 +75,7 @@ export default function ComponentPreview() {
     architecture: ArchPanel,
     features: FeaturesPanel,
     schema: SchemaPanel,
-    screens: UiPanel,
+    screens: ScreensPanel,
     effort: EffortPanel,
     diagrams: DiagramsPanel,
   };

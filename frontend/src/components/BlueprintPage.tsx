@@ -19,6 +19,7 @@ import { useRefinement } from "../hooks/useRefinement";
 import { useModel } from "../hooks/useModel";
 import { useToast } from "../hooks/useToast";
 import { invalidateBlueprintQueries } from "../hooks/useBlueprints";
+import { queryKeys } from "../lib/queryKeys";
 import type { Blueprint } from "../lib/types";
 export function BlueprintPage() {
   const { id: routeId } = useParams<{ id: string }>();
@@ -64,6 +65,8 @@ export function BlueprintPage() {
 
   const handleBlueprintUpdate = useCallback(
     (updated: Blueprint) => {
+        // What changes here is saved already, so its pictures can follow.
+        if (effectiveId) void queryClient.invalidateQueries({ queryKey: queryKeys.blueprints.pictures(effectiveId) });
         const base = activeBlueprint;
         if (!base) {
           setRefinedBlueprint(updated);
@@ -94,7 +97,7 @@ export function BlueprintPage() {
         setRefinedBlueprint(next);
         updateBlueprint(next);
     },
-    [activeBlueprint, updateBlueprint],
+    [activeBlueprint, updateBlueprint, effectiveId, queryClient],
   );
 
   const { messages, isRefining, progress: refinementProgress, refine, clearHistory, stop } = useRefinement(

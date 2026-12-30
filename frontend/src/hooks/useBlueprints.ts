@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { fetchBlueprint, fetchCovers, fetchProjects, setBlueprintVisibility, type ListScope } from '../lib/api';
+import { fetchBlueprint, fetchCovers, fetchPictures, fetchProjects, setBlueprintVisibility, type ListScope } from '../lib/api';
 import { useAuth } from './useAuth';
 import { queryKeys } from '../lib/queryKeys';
 import type { SavedBlueprint } from '../lib/types';
@@ -43,6 +43,17 @@ export function useCovers(scope: ListScope, pages: number) {
       isFetching: answers.some((answer) => answer.isFetching),
     }),
   });
+}
+
+/** The pictures of the pages of a project: not there yet, or null if it has none. They come after its texts. */
+export function usePictures(id: string | null) {
+  const { data, isError } = useQuery({
+    queryKey: queryKeys.blueprints.pictures(id ?? ''),
+    queryFn: () => fetchPictures(id!),
+    enabled: Boolean(id),
+    staleTime: 60_000,
+  });
+  return data === undefined && (!id || isError) ? null : data;
 }
 
 const detail = (id: string) => ({ queryKey: queryKeys.blueprints.detail(id), queryFn: () => fetchBlueprint(id) });

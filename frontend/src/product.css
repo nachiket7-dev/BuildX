@@ -1896,7 +1896,7 @@ button.schema-table:nth-of-type(2) {
   gap: 4px;
 }
 
-/* The start page of an app, drawn small and in its own colors. */
+/* A page of an app, drawn small and in its own colors. */
 .app-cover {
   display: grid;
   place-items: center;
@@ -1957,8 +1957,10 @@ button.schema-table:nth-of-type(2) {
   font-weight: 600;
 }
 .has-side-menu .app-cover__menu strong {
+  overflow: hidden;
   margin: 0 0 6px;
   padding: 0 6px;
+  text-overflow: ellipsis;
 }
 .app-cover__menu span {
   overflow: hidden;
@@ -1968,7 +1970,7 @@ button.schema-table:nth-of-type(2) {
   color: var(--cover-muted);
   text-overflow: ellipsis;
 }
-.app-cover__menu span:nth-child(2) {
+.app-cover__menu .is-current {
   background: var(--cover-tint);
   color: var(--cover-accent);
 }
@@ -2016,7 +2018,8 @@ button.schema-table:nth-of-type(2) {
 .app-cover__figures > div,
 .app-cover__lists.is-tiles li,
 .app-cover__lists.is-rows ul,
-.app-cover__lists.is-overview > div {
+.app-cover__lists:is(.is-overview, .is-facts, .is-cart) > div,
+.app-cover__page.is-entrance {
   overflow: hidden;
   border: 1px solid var(--cover-line);
   border-radius: min(var(--cover-corners), var(--radius-lg));
@@ -2096,21 +2099,24 @@ button.schema-table:nth-of-type(2) {
   align-items: start;
   gap: 8px;
 }
-.app-cover__lists.is-overview strong {
+.app-cover__lists:is(.is-overview, .is-facts) strong {
   display: block;
   padding: 6px 8px 0;
   font-weight: 600;
 }
-.app-cover__lists:is(.is-rows, .is-overview) li {
+.app-cover__lists:is(.is-rows, .is-overview, .is-cart) li,
+.app-cover__lists.is-facts strong + ul > li {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
 }
-.app-cover__lists:is(.is-rows, .is-overview) li + li {
+.app-cover__lists:is(.is-rows, .is-overview, .is-cart) li + li,
+.app-cover__lists.is-facts strong + ul > li + li {
   border-top: 1px solid var(--cover-line);
 }
-.app-cover__lists:is(.is-rows, .is-overview) b {
+.app-cover__lists:is(.is-rows, .is-overview, .is-cart) b,
+.app-cover__lists.is-facts strong + ul b {
   flex: 1 0 60%;
 }
 .app-cover__lists:is(.is-rows, .is-overview) i {
@@ -2118,21 +2124,73 @@ button.schema-table:nth-of-type(2) {
   height: 16px;
   border-radius: var(--radius-sm);
 }
-.app-cover__lists.is-fields > div {
+/* One thing: what is known about it, each value below its name, and what belongs to it. */
+.app-cover__lists.is-facts {
   display: grid;
+  align-content: start;
   gap: 8px;
+}
+.app-cover__lists.is-facts > div > ul:first-child {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  padding: 8px;
+}
+.app-cover__lists.is-facts ul:first-child > li {
+  display: grid;
+}
+.app-cover__lists.is-facts ul:first-child b {
+  color: var(--cover-muted);
+  font-weight: 400;
+}
+.app-cover__lists.is-facts ul:first-child span {
+  color: var(--cover-ink);
+}
+/* What someone buys, with its total and the button to go on. */
+.app-cover__lists.is-cart > div {
+  display: grid;
+  width: 72%;
+}
+.app-cover__lists.is-cart p {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-top: 1px solid var(--cover-line);
+  font-weight: 600;
+}
+.app-cover__lists.is-cart .app-cover__button {
+  justify-self: end;
+  margin: 2px 8px 8px;
+}
+/* People sign in on a small card in the middle of the page. */
+.app-cover__page.is-entrance {
+  grid-row: 1 / -1;
+  place-self: center;
+  width: 52%;
+  padding: 12px 16px 16px;
+}
+.app-cover__lists:is(.is-fields, .is-entrance) > div {
+  display: grid;
+  gap: 6px;
   justify-items: start;
+}
+.app-cover__lists.is-fields > div {
   width: 60%;
 }
-.app-cover__lists.is-fields ul {
+.app-cover__lists.is-entrance .app-cover__button {
+  justify-self: stretch;
+  margin-top: 4px;
+  text-align: center;
+}
+.app-cover__lists:is(.is-fields, .is-entrance) ul {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
 }
-.app-cover__lists.is-fields li::after {
+.app-cover__lists:is(.is-fields, .is-entrance) li::after {
   content: "";
   display: block;
-  height: 20px;
+  height: 16px;
   margin-top: 2px;
   border: 1px solid var(--cover-line);
   border-radius: min(var(--cover-corners), var(--radius-md));

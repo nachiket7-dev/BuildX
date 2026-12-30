@@ -186,20 +186,29 @@ export interface BlueprintListItem {
   isPublic?: boolean;
 }
 
-/** What the start page of an app shows, in short, as the server works it out. Colors are red, green and blue values, such as "250 250 249". */
+/** What a page of an app shows, in short, as the server works it out. Colors are red, green and blue values, such as "250 250 249". */
 export interface AppCover {
   colours: Record<'canvas' | 'surface' | 'line' | 'ink' | 'muted' | 'accent' | 'onAccent', string>;
   corners: string;
   heading: 'sans' | 'serif' | 'mono';
   menu: string[];
+  /** The place of this page in the menu, if it is there. */
+  current?: number;
   side: boolean;
   title: string;
   action?: string;
   entryAction?: string;
-  /** "parts" is what a page is planned to have, as long as nobody has written it. */
-  kind: 'tiles' | 'rows' | 'overview' | 'fields' | 'parts';
+  /** "facts" is all about one thing. "parts" is what a page is planned to have, as long as nobody has written it. */
+  kind: 'tiles' | 'rows' | 'overview' | 'fields' | 'entrance' | 'facts' | 'cart' | 'parts';
   figures?: { label: string; count: number }[];
+  total?: string;
   lists: { title?: string; entries: { name: string; note?: string; sign?: string }[] }[];
+}
+
+/** The page that an app starts with, and the screens of its blueprint by their names. */
+export interface AppPictures {
+  start: AppCover;
+  screens: { name: string; cover: AppCover }[];
 }
 
 export interface ApiResponse<T> {

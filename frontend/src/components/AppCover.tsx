@@ -9,13 +9,18 @@ interface AppCoverProps {
   cover?: Cover | null;
 }
 
+/** Where the button comes after everything else, and not next to the title. */
+const ENDS_WITH_BUTTON: Cover['kind'][] = ['fields', 'entrance', 'cart'];
+
 /**
- * A small drawing of the start page of an app, in the colors of the app. Nobody has to read it: the
- * card says in words what the app is.
+ * A small drawing of a page of an app, in the colors of the app. Nobody has to read it: what stands
+ * next to it says in words what it is.
  */
 export function AppCover({ name, cover }: AppCoverProps) {
   if (!cover) return <div className="app-cover" aria-hidden>{cover === null && name.charAt(0).toUpperCase()}</div>;
-  const { colours, corners, heading, menu, side, title, action, entryAction, kind, figures, lists } = cover;
+  const { colours, corners, heading, menu, current, side, title, action, entryAction, kind, figures, total, lists } = cover;
+  const button = action && <span className="app-cover__button">{action}</span>;
+  const endsWithButton = ENDS_WITH_BUTTON.includes(kind);
   const style = {
     '--cover-canvas': `rgb(${colours.canvas})`,
     '--cover-surface': `rgb(${colours.surface})`,
@@ -29,15 +34,17 @@ export function AppCover({ name, cover }: AppCoverProps) {
   } as CSSProperties;
 
   return (
-    <div className={cn('app-cover is-drawn', side && 'has-side-menu')} style={style} aria-hidden>
-      <div className="app-cover__menu">
-        <strong>{name}</strong>
-        {menu.map((label, index) => <span key={index}>{label}</span>)}
-      </div>
-      <div className="app-cover__page">
+    <div className={cn('app-cover is-drawn', side && kind !== 'entrance' && 'has-side-menu')} style={style} aria-hidden>
+      {kind !== 'entrance' && (
+        <div className="app-cover__menu">
+          <strong>{name}</strong>
+          {menu.map((label, index) => <span key={index} className={index === current ? 'is-current' : undefined}>{label}</span>)}
+        </div>
+      )}
+      <div className={cn('app-cover__page', kind === 'entrance' && 'is-entrance')}>
         <div className={cn('app-cover__title', `is-${heading}`)}>
           <strong>{title}</strong>
-          {action && kind !== 'fields' && <span className="app-cover__button">{action}</span>}
+          {!endsWithButton && button}
         </div>
         {figures && (
           <div className="app-cover__figures">
@@ -58,7 +65,8 @@ export function AppCover({ name, cover }: AppCoverProps) {
                   </li>
                 ))}
               </ul>
-              {kind === 'fields' && action && <span className="app-cover__button">{action}</span>}
+              {total && <p>Total<strong>{total}</strong></p>}
+              {endsWithButton && button}
             </div>
           ))}
         </div>

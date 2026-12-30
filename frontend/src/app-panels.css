@@ -6,6 +6,7 @@
   overflow-x: hidden;
 }
 .blueprint-stage {
+  container-type: inline-size;
   width: 100%;
   max-width: 1180px;
   margin-inline: auto;
@@ -13,10 +14,23 @@
 }
 .blueprint-heading {
   display: grid;
-  grid-template: "title actions" "summary summary" / minmax(0, 1fr) auto;
+  grid-template: "picture title actions" auto "picture summary summary" 1fr / 176px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px 24px;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
+}
+/* The page that the app starts with, at half the size of the pictures in the gallery. */
+.blueprint-heading__picture {
+  grid-area: picture;
+  align-self: start;
+  overflow: hidden;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius-lg);
+}
+.blueprint-heading__picture > .app-cover {
+  width: 200%;
+  transform: scale(0.5);
+  transform-origin: 0 0;
 }
 .blueprint-heading__title {
   grid-area: title;
@@ -52,6 +66,7 @@
 }
 .project-summary {
   grid-area: summary;
+  align-self: start;
   position: relative;
   max-width: 92ch;
   color: var(--color-text-2);
@@ -91,6 +106,21 @@
 .blueprint-actions .blueprint-actions__more {
   width: 40px;
   padding-inline: 0;
+}
+/* Without enough room next to the name, the buttons go below a text of one line, so that the tabs stay high up. */
+@container (max-width: 1040px) {
+  .blueprint-heading {
+    grid-template: "picture title" auto "picture summary" auto "picture actions" 1fr / 176px minmax(0, 1fr);
+  }
+  .project-summary > .is-short {
+    -webkit-line-clamp: 1;
+  }
+  .project-summary > .skeleton + .skeleton {
+    display: none;
+  }
+  .blueprint-actions {
+    margin-top: 4px;
+  }
 }
 .tab-bar-sticky {
   position: sticky;
@@ -164,12 +194,22 @@
     padding: 16px 16px 32px;
   }
   .blueprint-heading {
-    grid-template: "title" "summary" "actions" / minmax(0, 1fr);
-    gap: 8px;
+    grid-template: "picture title" "summary summary" "actions actions" / 88px minmax(0, 1fr);
+    gap: 12px;
     margin-bottom: 8px;
   }
+  .blueprint-heading__picture > .app-cover {
+    width: 400%;
+    transform: scale(0.25);
+  }
+  .project-summary > .is-short {
+    -webkit-line-clamp: 2;
+  }
+  .project-summary > .skeleton + .skeleton {
+    display: block;
+  }
   .blueprint-actions {
-    margin-top: 6px;
+    margin-top: 0;
   }
   .blueprint-actions .ui-button {
     flex: 1 1 auto;
@@ -215,6 +255,7 @@
 }
 .panel-text {
   max-width: 84ch;
+  overflow-wrap: break-word;
   color: var(--color-text-2);
   font-size: var(--text-ui);
   line-height: 1.6;
@@ -247,6 +288,36 @@
 .panel-rows h4 {
   color: var(--color-text-1);
   font-weight: 500;
+}
+/* What the app is for stands out, and the rest follows in quieter lists. */
+.core-features ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 32px;
+  margin-bottom: -12px;
+}
+.core-features li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 12px 0;
+  border-top: 1px solid var(--white-3);
+  color: var(--color-text-1);
+  font: 500 var(--text-sm)/1.45 var(--font-sans);
+}
+.core-features li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.core-features svg {
+  flex-shrink: 0;
+  color: var(--color-accent-text);
+}
+.feature-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px;
 }
 .panel-tags {
   display: flex;
@@ -288,22 +359,93 @@
   margin-top: 2px;
   color: var(--color-success);
 }
+/* The phases of a plan stand on a line, one after the other. Their names stay in sight next to long lists. */
+.plan-phases {
+  display: grid;
+}
+.plan-phase {
+  position: relative;
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 0 24px;
+  padding: 0 0 20px 24px;
+}
+.plan-phase::before,
+.plan-phase::after {
+  content: "";
+  position: absolute;
+  top: 24px;
+  left: 0;
+}
+.plan-phase::before {
+  bottom: -24px;
+  left: 4px;
+  border-left: 1px solid var(--color-line-solid);
+}
+.plan-phase:last-child {
+  padding-bottom: 0;
+}
+.plan-phase:last-child::before {
+  content: none;
+}
+.plan-phase::after {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--color-accent);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-0);
+}
+.plan-phase__name {
+  position: sticky;
+  top: 48px;
+  align-self: start;
+  padding-top: 16px;
+}
+.plan-phase__name h4 {
+  color: var(--color-text-1);
+  font: 600 var(--text-sm)/1.6 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.plan-phase__name p {
+  color: var(--color-text-3);
+  font-size: var(--text-xs);
+}
+.blueprint-content .plan-phase > .panel-card {
+  align-self: start;
+  height: auto;
+}
 .plan-task {
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr) auto;
-  gap: 12px;
+  gap: 4px 12px;
 }
 .plan-task__id {
   color: var(--color-text-3);
   font: var(--text-xs)/1.7 var(--font-mono);
 }
-.plan-task__hours {
-  display: inline-flex;
-  align-items: center;
-  align-self: start;
+.plan-task__what {
+  display: grid;
   gap: 6px;
+}
+.plan-task :is(h4, h5) {
+  color: var(--color-text-1);
+  font-weight: 500;
+}
+.plan-task__when {
+  display: flex;
+  flex-wrap: wrap;
+  align-self: start;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  max-width: 200px;
   color: var(--color-text-3);
   font-size: var(--text-xs);
+  line-height: 1.7;
+}
+.plan-task__when > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .health-score {
   display: flex;
@@ -341,9 +483,10 @@
   background: var(--color-surface-1);
 }
 .architecture-layers > div {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
-  gap: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
   padding: 12px 20px;
   border-top: 1px solid var(--white-2);
   font-size: var(--text-ui);
@@ -353,48 +496,65 @@
   border-top: 0;
 }
 .architecture-layers dt {
+  width: 120px;
   color: var(--color-text-3);
 }
 .architecture-layers dd {
+  padding: 2px 10px;
+  border-radius: var(--radius-md);
+  background: var(--white-2);
   color: var(--color-text-1);
   overflow-wrap: anywhere;
 }
 .arch-flow-step {
-  flex: 1 0 160px;
+  flex: 1 0 140px;
   align-self: stretch;
-  max-width: 260px;
-  padding: 16px;
+  padding: 20px;
   border: 1px solid var(--white-3);
   border-radius: var(--radius-xl);
   background: var(--color-surface-1);
 }
-.arch-flow-step__role {
-  margin-bottom: 6px;
-  color: var(--color-text-1);
-  font-size: var(--text-ui);
-  font-weight: 600;
+.arch-flow-step > svg {
+  color: var(--color-accent-text);
 }
 .arch-flow-step__title {
-  color: var(--color-text-2);
-  font-size: var(--text-ui);
-  line-height: 1.55;
+  margin-top: 16px;
+  color: var(--color-text-1);
+  font: 600 var(--text-base)/1.4 var(--font-sans);
   overflow-wrap: anywhere;
 }
-.screen-definition h3 {
+.arch-flow-step__role {
+  margin-top: 2px;
+  color: var(--color-text-3);
+  font-size: var(--text-xs);
+}
+/* A screen looks like a project in the gallery: its picture, and what it is below. */
+.screen-definition {
+  min-width: 0;
+}
+.screen-definition__head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  margin: 12px 0 4px;
+}
+.screen-definition h3 {
+  min-width: 0;
   color: var(--color-text-1);
-  font: 600 var(--text-sm)/1.4 var(--font-sans);
+  font: 600 var(--text-base)/1.4 var(--font-sans);
   overflow-wrap: anywhere;
 }
-.screen-definition h3 > svg {
-  flex-shrink: 0;
-  color: var(--color-text-3);
-}
 .screen-definition .ui-button {
-  margin-top: 12px;
+  flex-shrink: 0;
+}
+.screen-definition:has(.ui-button) .app-cover {
+  cursor: pointer;
+}
+.screen-definition:has(.ui-button:hover, .ui-button:focus-visible) .app-cover,
+.screen-definition:has(.ui-button) .app-cover:hover {
+  box-shadow: 0 0 0 2px var(--color-accent-border);
 }
 .blueprint-card-grid.effort-metrics {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -708,8 +868,6 @@
 .arch-flow-row {
   display: flex;
   align-items: center;
-  width: max-content;
-  min-width: 100%;
 }
 .arch-flow-connector {
   flex: 0 0 38px;
@@ -737,7 +895,7 @@
 .screen-definition-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 32px 24px;
 }
 /* Refine bar: one line below the scroll area, in line with the page above it. */
 .refine-chat {
@@ -1136,10 +1294,21 @@ button.codegen-file__label:hover {
     font-size: var(--text-ui);
     letter-spacing: 0;
   }
+  .core-features li {
+    min-height: 56px;
+  }
+  .plan-phase {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding-left: 20px;
+  }
+  .plan-phase__name {
+    position: static;
+  }
   .plan-task {
     grid-template-columns: minmax(0, 1fr) auto;
   }
-  .plan-task > div {
+  .plan-task__what {
     grid-column: 1 / -1;
     grid-row: 2;
   }
@@ -1147,14 +1316,23 @@ button.codegen-file__label:hover {
     align-items: flex-start;
     flex-direction: column;
   }
-  .architecture-layers > div {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
+  .architecture-layers dt {
+    width: 100%;
   }
   .arch-flow-step {
     flex: auto;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 0 16px;
     width: 100%;
-    max-width: none;
+    padding: 16px;
+  }
+  .arch-flow-step > svg {
+    grid-row: span 2;
+  }
+  .arch-flow-step__title {
+    margin-top: 0;
   }
   .feature-uses {
     grid-template-columns: minmax(0, 1fr);
@@ -1169,7 +1347,6 @@ button.codegen-file__label:hover {
   }
   .arch-flow-row {
     flex-direction: column;
-    width: 100%;
   }
   .arch-flow-connector {
     flex: auto;
@@ -1346,10 +1523,11 @@ button.codegen-file__label:hover {
   .api-explorer { grid-template-columns: minmax(0, 1fr); }
   .api-inspector { position: static; }
   .blueprint-card-grid.effort-metrics,
+  .core-features ul,
   .screen-definition-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container (max-width: 520px) {
-  .blueprint-card-grid, .screen-definition-grid { grid-template-columns: minmax(0, 1fr); }
+  .blueprint-card-grid, .core-features ul, .screen-definition-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 639px) {
   .blueprint-card-grid { grid-template-columns: minmax(0, 1fr); }
@@ -1575,86 +1753,6 @@ button.codegen-file__label:hover {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
-}
-
-.ui-mini-wireframe {
-  padding: 8px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--white-3);
-  background: var(--color-editor);
-  margin-bottom: 16px;
-}
-.ui-mini-wireframe__bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-.ui-mini-wireframe__bar span {
-  height: 4px;
-  width: 28px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-a5);
-}
-.ui-mini-wireframe__bar i {
-  height: 4px;
-  width: 12px;
-  border-radius: var(--radius-sm);
-  background: var(--white-4);
-}
-.ui-mini-wireframe__kpis {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.ui-mini-wireframe__kpis span {
-  height: 12px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-a2);
-}
-.ui-mini-wireframe__bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  height: 26px;
-}
-.ui-mini-wireframe__bars b {
-  flex: 1;
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
-  background: linear-gradient(180deg, var(--color-info), var(--accent-a4));
-}
-.ui-mini-wireframe__dash {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ui-mini-wireframe__form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ui-mini-wireframe__form span {
-  height: 11px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--white-3);
-  background: var(--white-1);
-}
-.ui-mini-wireframe__form b {
-  height: 13px;
-  width: 44%;
-  border-radius: var(--radius-sm);
-  background: var(--accent-a4);
-}
-.ui-mini-wireframe__rows {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ui-mini-wireframe__rows span {
-  height: 11px;
-  border-radius: var(--radius-sm);
-  background: var(--white-2);
 }
 
 .effort-bar-track {

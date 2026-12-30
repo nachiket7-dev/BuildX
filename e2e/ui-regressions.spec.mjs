@@ -401,8 +401,10 @@ test('a refinement can be stopped, and then changes nothing', async ({ page, req
   expect(await features()).toEqual(before);
 
   await scriptModel(request);
+  const redrawn = page.waitForResponse((answer) => answer.url().endsWith(`/api/blueprint/${id}/pictures`));
   await ask('Add a waiting list');
   await expect(chat.getByText(/has been applied/)).toBeVisible({ timeout: 20_000 });
+  expect((await redrawn).ok(), 'the pictures follow a change').toBe(true);
   expect(await features()).toEqual([...before, 'Waiting list from the scripted model']);
 });
 
@@ -551,6 +553,15 @@ test('the gallery shows what each app looks like, and visitors can try it or sta
   // The whole card opens the project, also the picture.
   await own.locator('.app-cover').click({ force: true });
   await expect(page).toHaveURL(new RegExp(`/blueprint/${id}$`));
+
+  // Its page starts with the same picture, and every screen has one that opens it.
+  await expect(page.locator('.blueprint-heading .app-cover.is-drawn')).toContainText('Items');
+  await page.getByRole('tab', { name: /^Screens/ }).click();
+  await page.locator('.screen-definition .app-cover.is-drawn').first().click();
+  const screen = page.getByRole('dialog');
+  await expect(screen.frameLocator('iframe').getByRole('heading', { name: 'Items', exact: true })).toBeVisible({ timeout: 20_000 });
+  await page.keyboard.press('Escape');
+  await expect(screen).toHaveCount(0);
 
   const changed = await page.evaluate(async (address) => {
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('buildx_token')}` };
